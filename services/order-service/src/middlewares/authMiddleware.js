@@ -1,6 +1,19 @@
 const crypto = require('crypto');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+const INSECURE_DEFAULT_JWT_SECRET = 'super_secret_jwt_key_123';
+
+function resolveJwtSecret(env = process.env) {
+  const secret = env?.JWT_SECRET ? String(env.JWT_SECRET).trim() : '';
+  if (env?.NODE_ENV === 'production') {
+    if (!secret || secret === INSECURE_DEFAULT_JWT_SECRET) {
+      throw new Error('FATAL: JWT_SECRET phải được cấu hình bằng chuỗi bí mật mạnh trên môi trường production.');
+    }
+    return secret;
+  }
+  return secret || INSECURE_DEFAULT_JWT_SECRET;
+}
+
+const JWT_SECRET = resolveJwtSecret();
 
 /**
  * Hàm giải mã và xác thực JWT HS256 chuẩn Native Node.js (chống Timing Attacks & không phụ thuộc external lib)
@@ -95,8 +108,31 @@ const optionalAuth = (req, res, next) => {
   next();
 };
 
+/**
+ * Cho phép truy cập bằng khóa nội bộ liên dịch vụ (x-internal-secret) HOẶC JWT hợp lệ
+ */
+const verifyTokenOrInternal = (req, res, next) => {
+  const configuredSecret = process.env.INTERNAL_API_SECRET ? String(process.env.INTERNAL_API_SECRET).trim() : '';
+  const providedSecret = req.headers['x-internal-secret'] ? String(req.headers['x-internal-secret']).trim() : '';
+
+  if (configuredSecret && providedSecret) {
+    const a = Buffer.from(configuredSecret, 'utf-8');
+    const b = Buffer.from(providedSecret, 'utf-8');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      req.isInternal = true;
+      req.user = { userId: 'internal_service', role: 'INTERNAL' };
+      return next();
+    }
+  }
+
+  return verifyToken(req, res, next);
+};
+
 module.exports = {
   verifyToken,
+  verifyTokenOrInternal,
   optionalAuth,
-  verifyJwtToken
+  verifyJwtToken,
+  resolveJwtSecret,
+  JWT_SECRET
 };

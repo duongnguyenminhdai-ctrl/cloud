@@ -119,6 +119,14 @@ const orderSchema = new mongoose.Schema(
     groupOrderInfo: {
       type: Object,
       default: null
+    },
+    settlement: {
+      type: Object,
+      default: null
+    },
+    cancelReason: {
+      type: String,
+      default: ''
     }
   },
   {

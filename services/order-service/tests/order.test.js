@@ -1,4 +1,15 @@
 const request = require('supertest');
+const crypto = require('crypto');
+
+function signTestToken(userId = 'cust_456', role = 'CUSTOMER') {
+  const secret = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ userId, role, exp: Math.floor(Date.now() / 1000) + 3600 })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+  return `${header}.${payload}.${sig}`;
+}
 
 // 1. Mocking RabbitMQ và Model Order
 jest.mock('../src/rabbitmq', () => ({
@@ -60,6 +71,7 @@ describe('Order Service - Unit Tests (Jest + Supertest)', () => {
 
       const res = await request(app)
         .post('/api/v1/orders')
+        .set('Authorization', `Bearer ${signTestToken('cust_456', 'CUSTOMER')}`)
         .send(orderPayload);
 
       expect(res.statusCode).toBe(201);
@@ -91,6 +103,7 @@ describe('Order Service - Unit Tests (Jest + Supertest)', () => {
 
       const res = await request(app)
         .post('/api/v1/orders')
+        .set('Authorization', `Bearer ${signTestToken('cust_456', 'CUSTOMER')}`)
         .send(invalidPayload);
 
       expect(res.statusCode).toBe(400);
@@ -112,7 +125,9 @@ describe('Order Service - Unit Tests (Jest + Supertest)', () => {
         items: [{ name: 'Burger Bò', price: 50000, quantity: 2 }]
       });
 
-      const res = await request(app).get('/api/v1/orders/65f111222333444555666777');
+      const res = await request(app)
+        .get('/api/v1/orders/65f111222333444555666777')
+        .set('Authorization', `Bearer ${signTestToken('cust_456', 'CUSTOMER')}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);

@@ -1,5 +1,16 @@
 const request = require('supertest');
 const EventEmitter = require('events');
+const crypto = require('crypto');
+
+function signMerchantToken(userId = 'owner_001', role = 'RESTAURANT_OWNER') {
+  const secret = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ userId, role, exp: Math.floor(Date.now() / 1000) + 3600 })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+  return `${header}.${payload}.${sig}`;
+}
 
 jest.mock('../src/rabbitmq', () => ({
   publishEvent: jest.fn().mockResolvedValue(true),
@@ -64,6 +75,7 @@ describe('Order Service - Realtime SSE Stream & Event Emission', () => {
 
     const res = await request(app)
       .put('/api/v1/orders/ord_rt_001/status')
+      .set('Authorization', `Bearer ${signMerchantToken()}`)
       .send({ status: 'PREPARING' });
 
     expect(res.statusCode).toBe(200);
