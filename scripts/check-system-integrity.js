@@ -20,7 +20,7 @@ try {
 
 const BASE_CLUSTER_URI =
   process.env.MONGO_URI ||
-  'mongodb+srv://daiduongtest2_db_user:jUj4KmB1KBnfewW6@cluster1.1aa64fz.mongodb.net';
+  'mongodb://127.0.0.1:27017';
 
 const DB_URIS = {
   auth: process.env.MONGO_URI_AUTH || `${BASE_CLUSTER_URI}/auth_db?retryWrites=true&w=majority`,

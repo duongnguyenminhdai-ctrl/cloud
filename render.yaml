@@ -25,6 +25,12 @@ services:
         sync: false
       - key: JWT_SECRET
         sync: false
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: REQUIRE_PHONE_VERIFICATION
+        value: "true"
+      - key: ALLOW_DEV_OTP
+        value: "false"
       - key: REDIS_URL
         sync: false
       - key: EMAIL_USER
@@ -70,6 +76,14 @@ services:
         sync: false
       - key: MONGO_URI_RESTAURANT
         sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: REQUIRE_PHONE_VERIFICATION
+        value: "true"
+      - key: AUTH_SERVICE_URL
+        sync: false
       - key: REDIS_URL
         sync: false
       - key: RABBITMQ_URL
@@ -101,6 +115,14 @@ services:
         sync: false
       - key: MONGO_URI_ORDER
         sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: AUTH_SERVICE_URL
+        sync: false
+      - key: RESTAURANT_SERVICE_URL
+        sync: false
       - key: RABBITMQ_URL
         sync: false
       - key: CLOUDINARY_CLOUD_NAME
@@ -129,6 +151,12 @@ services:
       - key: MONGO_URI
         sync: false
       - key: MONGO_URI_PAYMENT
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: ORDER_SERVICE_URL
         sync: false
       - key: RABBITMQ_URL
         sync: false
@@ -166,6 +194,10 @@ services:
       - key: MONGO_URI
         sync: false
       - key: MONGO_URI_DELIVERY
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_API_SECRET
         sync: false
       - key: RABBITMQ_URL
         sync: false
