@@ -31,5 +31,7 @@ Thumbs.db
 .idea/
 .agents/
 graphify-out/
+.archify/
+.security-audit/
 
 

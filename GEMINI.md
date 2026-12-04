@@ -8,7 +8,7 @@
 - **Thương hiệu chính thức:** **FoodFast** *(tuyệt đối không dùng tên bên thứ ba như ShopeeFood / Shopee Partner trong giao diện, email, API response hay nội dung mới)*.
 - **Frontend:** React 18 + Vite + TailwindCSS (`frontend/`, dev `5173`, Docker `3000`, deploy Vercel qua [`vercel.json`](vercel.json) & [`frontend/vercel.json`](frontend/vercel.json)).
 - **Giao diện & Icon chuẩn TMĐT:** Tuyệt đối không dùng các icon ngôi sao 4 cánh (`Sparkles` / logo Gemini AI) trong giao diện để tránh cảm giác "AI". Thay bằng các icon chuẩn ứng dụng ẩm thực & thương mại điện tử thực tế như `Star`, `Flame`, `Tag`, `Coins`, `Zap`.
-- **API Gateway:** Nginx (`gateway/nginx.conf`, Docker host port `8080 -> 80`), chuyển tiếp `/api/v1/auth`, `/api/v1/restaurants`, `/api/v1/orders`, `/api/v1/payments`, `/api/v1/deliveries`, `/socket.io/`.
+- **API Gateway:** Nginx (`gateway/nginx.conf`, Docker host port `8080 -> 80`), chuyển tiếp `/api/v1/auth`, `/api/v1/restaurants`, `/api/v1/notifications`, `/api/v1/orders`, `/api/v1/payments`, `/api/v1/deliveries`.
 - **Hạ tầng dữ liệu:** MongoDB Atlas (`cluster1.1aa64fz.mongodb.net`), Redis, RabbitMQ (`foodfast_events`), Firebase Phone Authentication (`foodfast-38ac0`).
 
 ---
@@ -21,7 +21,7 @@
 | **Restaurant Service** | `services/restaurant-service` | `3001` | `restaurant_db` | Quán ăn, Thực đơn, Voucher, Đánh giá, Ví đối tác & Quyết toán, Admin tặng tiền ví, Thông báo chuông & SSE |
 | **Order Service** | `services/order-service` | `3002` | `order_db` | Tạo/quản lý đơn hàng (`order.created`), tính quyết toán (`settlementEngine.js`), SSE đơn hàng |
 | **Payment Service** | `services/payment-service` | `3003` | `payment_db` | Thanh toán VNPay Sandbox & COD, bắn event thanh toán RabbitMQ |
-| **Delivery Service** | `services/delivery-service` | `3004` | `delivery_db` | Điều phối giao hàng & WebSocket `/socket.io/` realtime |
+| **Delivery Service** | `services/delivery-service` | `3004` | `delivery_db` | Điều phối giao hàng, tính cước & worker RabbitMQ (`deliveryWorker.js`) |
 
 ---
 
@@ -52,21 +52,31 @@
   - Test từng service riêng: `npm test --prefix services/auth-service` (hoặc `restaurant-service`, `order-service`, `payment-service`, `delivery-service`)
   - Build frontend kiểm tra lỗi bundle: `npm run build --prefix frontend`
 - **Deploy:** Backend cấu hình theo [`render.yaml`](render.yaml) (`auth-service` và `restaurant-service` dùng chung `JWT_SECRET` và `REQUIRE_PHONE_VERIFICATION=true`); Frontend deploy Vercel.
+- **Knowledge Graph & Sơ đồ/Chẩn đoán kiến trúc:** Tra cứu kiến trúc qua `graphify` (`graphify-out/`). Khi cần vẽ sơ đồ HTML/SVG hoặc chẩn đoán coupling/cycle/complexity, dùng skill `archify` (`.agents/skills/archify/SKILL.md`, output đặt trong `.archify/`).
+- **Đồng bộ ngữ cảnh dự án:** Sau khi hoàn tất thay đổi lớn về nghiệp vụ hoặc kiến trúc, luôn cập nhật lại mục 5 của [`GEMINI.md`](GEMINI.md) (và tài liệu tổng quan liên quan như [`report.md`](report.md)) kèm `graphify update .` để giữ ngữ cảnh luôn chính xác.
+- **Kiểm toán bảo mật (`security-audit`):** Dùng skill `security-audit` (`.agents/skills/security-audit/SKILL.md`, rule `.agents/rules/security-audit.md`) trỏ tới `D:\aKTS\github\security-audit-skill-main\skills\security-audit`; mặc định chạy `Guidance mode` và chỉ lưu output trong repo vào `.security-audit/` khi được yêu cầu.
 
 ---
 
 ## 5. Trạng thái dự án & Tính năng gần nhất (Handover Context)
-- **Hệ thống Đánh giá & Xu thưởng (Shopee-style) — Commit `91fdb24` & Bản nâng cấp mới:**
-  - **Dọn sạch 100% đánh giá ảo:** Đã xóa toàn bộ review ảo trong DB và reset rating/review_count của các quán ăn về dữ liệu thật.
-  - **Giao diện Đánh giá Shop chuẩn Shopee:**
-    - Khung điểm số trung bình (ví dụ `4.9 trên 5` kèm 5 sao đỏ/cam `#EE4D2D`).
-    - Dãy nút bộ lọc: `Tất Cả`, `5 Sao`, `4 Sao`, `3 Sao`, `2 Sao`, `1 Sao`, `Có Hình Ảnh`, `Có Bình Luận`.
-    - Thẻ chi tiết đánh giá: Avatar, Username, Ngày giờ & Phân loại hàng, Tiêu chí chi tiết (Hương vị, Đóng gói, Tốc độ giao), Bình luận, Album ảnh tải lên (click phóng to xem ảnh lớn Lightbox), Thẻ món ăn đã mua (Purchased Item Card), Nút "👍 Hữu ích?".
-    - Khách nhận hàng thành công (`DELIVERED`) đánh giá nhận ngay **1.000 Xu FoodFast** lưu vào DB thật (`User.coins` trong `auth_db`).
-    - Thông báo và quyền đánh giá nhận xu có thời hạn **7 ngày** (sử dụng MongoDB Native TTL Index tự động dọn dẹp và xóa bản ghi).
-    - Chặn hoàn toàn việc tạo mã đơn hàng ảo `ord_${Date.now()}`; loại bỏ text kỹ thuật RabbitMQ trong Modal đánh giá quán.
-- **Voucher & Popup Khuyến mãi:**
-  - Popup Flash Sale tại trang chủ [`PromotionPopupModal.jsx`](frontend/src/components/PromotionPopupModal.jsx).
-  - Voucher mặc định hệ thống: `FREESHIP50`, `QUANNGON20`, `FOODFAST10`. Có thể nâng cấp kết nối API Admin quản trị banner popup động từ MongoDB.
+- **Hòm Món Ngon ("Hôm nay ăn gì?") — Commits `615376d`, `8cbb6fb`, `635c2a4`:**
+  - Giao diện băng chuyền trượt ngang mở hòm tại [`FoodRouletteModal.jsx`](frontend/src/components/FoodRouletteModal.jsx) sử dụng React Portal (`z-[99999]`) và header cố định (`shrink-0`) để không bị Navbar che.
+  - Vận hành theo cơ chế **gợi ý món ăn thuần giải trí**: **không giới hạn lượt quay**, **không yêu cầu đăng nhập**, **không gắn link cứng vào quán** và **đã bỏ hoàn toàn cơ chế thưởng x2 Xu / đếm ngược phiên** (cả trên UI `Navbar.jsx`, `Home.jsx`, `Checkout.jsx` lẫn backend `rouletteController.js`, `orderController.js`).
+  - **Quản trị Admin:** Tab **"Hòm Quay Món Ngon"** trên [`AdminDashboard.jsx`](frontend/src/pages/AdminDashboard.jsx) cho phép Admin thêm/sửa/xóa, bật/tắt hoặc khôi phục danh sách món tiêu biểu trong hòm (`RouletteConfig` tại `restaurant_db`, API `GET/PUT /api/v1/restaurants/roulette/config`).
+- **Sổ Tay Ký Họa Ẩm Thực Ba Miền & Tự động Scroll — Commit `c239434`:**
+  - Khi mở Trang Chủ `/` ở trạng thái mặc định (không có query `?search=`, `?dish=`, `?tab=`, `?filter=`), [`HomeSketchbookSection.jsx`](frontend/src/components/HomeSketchbookSection.jsx) tự động cuộn mượt để căn giữa cuốn sách dưới Navbar (`72px`), sau đó gửi tín hiệu `FOODFAST_PLAY_INTRO_RIFFLE` sang [`meng-to-sketchbook.html`](frontend/public/landing-pages/meng-to-sketchbook.html) để chạy hiệu ứng lật sách 3D ngay trong tầm nhìn (tự hủy nếu người dùng tự cuộn tay).
+  - [`PromotionPopupModal.jsx`](frontend/src/components/PromotionPopupModal.jsx) hoãn hiện popup lần đầu `3200ms` để tránh che khuất cuốn sách lúc đang chạy hiệu ứng lật trang.
+- **Giao diện Checkout & Voucher — Commit `615376d`:**
+  - Đã khắc phục lỗi tràn nút **"Áp dụng"** ở card Mã Giảm Giá / Voucher trên [`Checkout.jsx`](frontend/src/pages/Checkout.jsx) (`min-w-0`, `shrink-0`, `overflow-hidden`).
+  - Voucher mặc định hệ thống: `FREESHIP50`, `QUANNGON20`, `FOODFAST10`.
+- **Hệ thống Đánh giá & Xu thưởng (Shopee-style) — Commit `91fdb24`:**
+  - **Dọn sạch 100% đánh giá ảo:** Reset rating/review_count của các quán ăn về dữ liệu thật.
+  - **Giao diện Đánh giá Shop chuẩn Shopee:** Khung điểm số trung bình (`4.9 trên 5` + 5 sao `#EE4D2D`), bộ lọc (`Tất Cả`, `5 Sao`..`1 Sao`, `Có Hình Ảnh`, `Có Bình Luận`), tiêu chí chi tiết (Hương vị, Đóng gói, Tốc độ giao), Lightbox ảnh, thẻ món đã mua, nút "👍 Hữu ích?".
+  - Khách nhận hàng thành công (`DELIVERED`) đánh giá nhận ngay **1.000 Xu FoodFast** lưu vào DB thật (`User.coins` trong `auth_db`); quyền đánh giá và thông báo có thời hạn **7 ngày** (MongoDB TTL Index).
+  - Chặn hoàn toàn việc tạo mã đơn hàng ảo `ord_${Date.now()}`; loại bỏ text kỹ thuật RabbitMQ trong Modal đánh giá quán.
+- **Phân quyền Nhân viên Quán, Xử lý Đơn Đối tác & Hoàn thiện E2E (Local uncommitted):**
+  - Chuẩn hóa phân quyền nhân viên cửa hàng (`OWNER`, `MANAGER`, `CASHIER`, `CHEF`, `STAFF`) qua [`storeAccess.js`](services/restaurant-service/src/utils/storeAccess.js), vô hiệu hóa cache Redis/localStorage khi nhận lời mời hoặc xóa nhân viên, và ẩn/khóa UI theo vai trò tại [`MerchantDashboard.jsx`](frontend/src/pages/MerchantDashboard.jsx).
+  - Cho phép Chủ quán & Nhân viên `ACTIVE` cập nhật trạng thái/sửa món đơn hàng tại [`orderController.js`](services/order-service/src/controllers/orderController.js) dù JWT mang role `CUSTOMER`/`USER`, đồng bộ trạng thái `READY` / `FINDING_DRIVER`.
+  - Bổ sung proxy `/api/v1/notifications` trên [`vite.config.js`](frontend/vite.config.js), [`vercel.json`](vercel.json), [`frontend/vercel.json`](frontend/vercel.json), auto-retry kết nối MongoDB trong `db.js` của 4 service còn lại, chống lỗi HTTP 500 `CastError` cho non-ObjectId trên `getRestaurantById` / `getStoreReviews`, và sửa tràn/đè Navbar Mobile `390px` + tương phản tiêu đề banner [`RestaurantDetail.jsx`](frontend/src/pages/RestaurantDetail.jsx).
 
 

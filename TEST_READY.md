@@ -3,8 +3,10 @@
 > **Tài liệu nghiệm thu kiểm thử tự động toàn diện (Test Readiness Attestation)**  
 > **Dự án:** FoodFast (`foodorders`) — "Hôm nay ăn gì?" (Decision Roulette) & "Lập kèo ăn trưa" (Group Order)  
 > **Milestone:** Milestone 4 (E2E Integration, Full System Verification & Regression Lead)  
-> **Trạng thái:** ✅ **SẴN SÀNG CHO PRODUCTION (TEST READY - EXIT CODE 0)**  
-> **Ngày phê duyệt:** 15/11/2026 (UTC: 2026-11-15T12:44:00Z)  
+> **Trạng thái tại thời điểm lập (15/11/2026):** ✅ **Đạt nghiệm thu Milestone 4**  
+>
+> [!NOTE]
+> **Cập nhật sau Milestone 4 (từ commit `635c2a4`, 25/11/2026):** Tính năng **"Hôm nay ăn gì?" (Roulette)** đã được đơn giản hóa sang chế độ gợi ý giải trí (bỏ giới hạn 3 lượt/ngày, bỏ session x2 Xu, thêm Admin CRUD tại `RouletteConfig`) và unit tests của `restaurant-service` + `order-service` đã được cập nhật tương ứng. Tài liệu dưới đây giữ lại làm hồ sơ kiểm thử gốc của Milestone 4 (bộ `tests/e2e/decisionRouletteAndGroupOrder.test.js` vẫn phản ánh đặc tả Milestone 4).  
 
 ---
 
