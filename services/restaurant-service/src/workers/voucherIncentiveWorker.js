@@ -2,7 +2,7 @@ const { consumeEvent } = require('../rabbitmq');
 const Voucher = require('../models/Voucher');
 const CustomerNotification = require('../models/CustomerNotification');
 const Restaurant = require('../models/Restaurant');
-const { setQuota } = require('../../redis');
+const { setQuota } = require('../config/redis');
 const { emitStoreUpdate, broadcastAdminEvent, emitUserEvent } = require('../utils/realtimeHub');
 
 /**

@@ -111,10 +111,10 @@ export default function Navbar() {
 
   return (
     <>
-      <header className="sticky top-0 z-[60] bg-[#f7f4ee]/95 dark:bg-[#1c1916]/95 backdrop-blur-md border-b border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] text-[#2b2721] dark:text-[#ede6d8] shadow-2xs transition-colors duration-200 w-full">
-        <div className="max-w-7xl mx-auto px-2.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-1.5 sm:gap-3 w-full">
+      <header className="sticky top-0 z-[60] bg-[#f7f4ee]/95 dark:bg-[#1c1916]/95 backdrop-blur-md border-b border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] text-[#2b2721] dark:text-[#ede6d8] shadow-2xs transition-colors duration-200 w-full overflow-x-clip">
+        <div className="max-w-7xl mx-auto px-2 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-1 sm:gap-3 w-full">
           {/* CỤM 1 (TRÁI): Brand Logo & City Selector */}
-          <div className="flex items-center gap-1.5 sm:gap-3.5 shrink-0 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-3.5 shrink-0">
             <Link to="/" className="flex items-center gap-1.5 sm:gap-2.5 group shrink-0">
               <div className="relative w-8 h-8 sm:w-10 sm:h-10 rounded-full overflow-hidden flex items-center justify-center group-hover:scale-105 transition-transform shrink-0 drop-shadow-xs">
                 <img
@@ -123,7 +123,7 @@ export default function Navbar() {
                   className="w-full h-full object-contain"
                 />
               </div>
-              <div className="flex items-center">
+              <div className="hidden min-[430px]:flex items-center">
                 <span className="font-serif text-base sm:text-2xl font-normal tracking-wide text-[#2b2721] dark:text-[#ede6d8] group-hover:text-[#9a6a3e] dark:group-hover:text-[#e5b887] transition-colors leading-none">
                   FoodFast
                 </span>
@@ -171,7 +171,7 @@ export default function Navbar() {
             <button
               type="button"
               onClick={() => setShowRouletteModal(true)}
-              className="flex items-center gap-1.5 px-2.5 sm:px-3 h-8 sm:h-9 rounded-xl border border-[#EE4D2D]/30 bg-gradient-to-r from-[#EE4D2D]/10 to-orange-500/10 hover:from-[#EE4D2D]/20 hover:to-orange-500/20 text-[#EE4D2D] dark:text-[#ff6b4a] font-bold text-xs transition-all shadow-2xs cursor-pointer group shrink-0"
+              className="flex items-center justify-center gap-1.5 w-8 sm:w-auto px-0 sm:px-3 h-8 sm:h-9 rounded-lg sm:rounded-xl border border-[#EE4D2D]/30 bg-gradient-to-r from-[#EE4D2D]/10 to-orange-500/10 hover:from-[#EE4D2D]/20 hover:to-orange-500/20 text-[#EE4D2D] dark:text-[#ff6b4a] font-bold text-xs transition-all shadow-2xs cursor-pointer group shrink-0"
               title="Hòm món ngon ngẫu nhiên — Gợi ý ăn gì hôm nay?"
             >
               <Compass className="w-3.5 h-3.5 text-[#EE4D2D] group-hover:rotate-45 transition-transform shrink-0" />
@@ -249,7 +249,7 @@ export default function Navbar() {
             </div>
 
             {/* Divider giữa nhóm Tiện ích và User Hub */}
-            <div className="w-px h-4 sm:h-5 bg-[rgba(43,39,33,0.14)] dark:bg-[rgba(240,234,224,0.12)] shrink-0" />
+            <div className="hidden sm:block w-px h-5 bg-[rgba(43,39,33,0.14)] dark:bg-[rgba(240,234,224,0.12)] shrink-0" />
 
             {/* 4. User Profile Hub hoặc Đăng nhập / Đăng ký */}
             {isAuthenticated ? (
@@ -290,13 +290,13 @@ export default function Navbar() {
               <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                 <Link
                   to="/login"
-                  className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg sm:rounded-xl flex items-center text-xs font-semibold text-[#2b2721] dark:text-[#ede6d8] hover:text-[#9a6a3e] dark:hover:text-[#e5b887] hover:bg-[#ece7dc]/60 dark:hover:bg-[#2b2520]/60 transition-colors"
+                  className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg sm:rounded-xl flex items-center text-[11px] sm:text-xs font-semibold text-[#2b2721] dark:text-[#ede6d8] hover:text-[#9a6a3e] dark:hover:text-[#e5b887] hover:bg-[#ece7dc]/60 dark:hover:bg-[#2b2520]/60 transition-colors whitespace-nowrap"
                 >
                   Đăng nhập
                 </Link>
                 <Link
                   to="/register"
-                  className="h-8 sm:h-9 px-3 sm:px-3.5 rounded-lg sm:rounded-xl flex items-center text-xs font-bold text-white bg-[#9a6a3e] hover:bg-[#845831] shadow-2xs transition-all"
+                  className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl flex items-center text-[11px] sm:text-xs font-bold text-white bg-[#9a6a3e] hover:bg-[#845831] shadow-2xs transition-all whitespace-nowrap"
                 >
                   Đăng ký
                 </Link>

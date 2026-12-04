@@ -1,7 +1,11 @@
 const mongoose = require('mongoose');
 const Voucher = require('../models/Voucher');
-const Restaurant = require('../models/Restaurant');
-const { client, decrQuota, incrQuota, setQuota } = require('../../redis');
+const {
+  ALL_STORE_ROLES,
+  MANAGER_ROLES,
+  requireStoreAccess
+} = require('../utils/storeAccess');
+const { client, decrQuota, incrQuota, setQuota } = require('../config/redis');
 const { broadcastAdminEvent, emitStoreUpdate } = require('../utils/realtimeHub');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 
@@ -119,7 +123,13 @@ async function seedDefaultVouchers() {
   }
 }
 
-seedDefaultVouchers().catch(() => {});
+if (mongoose.connection && mongoose.connection.readyState === 1) {
+  seedDefaultVouchers().catch(() => {});
+} else if (mongoose.connection && typeof mongoose.connection.once === 'function') {
+  mongoose.connection.once('connected', () => {
+    seedDefaultVouchers().catch(() => {});
+  });
+}
 
 /**
  * 2. POST /api/v1/vouchers/apply
@@ -787,11 +797,9 @@ exports.adminDeleteVoucher = async (req, res) => {
 // 10. GET /api/v1/stores/my-store/vouchers - Lấy danh sách voucher riêng của Quán
 exports.merchantGetVouchers = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng của bạn.' });
-    }
+    const access = await requireStoreAccess(req, res, ALL_STORE_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const vouchers = await Voucher.find({
       store_id: store._id,
@@ -820,11 +828,9 @@ exports.merchantGetVouchers = async (req, res) => {
 // 11. POST /api/v1/stores/my-store/vouchers - Chủ quán tự tạo Voucher khuyến mãi (0đ phí khởi tạo)
 exports.merchantCreateVoucher = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng của bạn.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const {
       code,
@@ -915,12 +921,10 @@ exports.merchantCreateVoucher = async (req, res) => {
 // 12. PUT /api/v1/stores/my-store/vouchers/:voucherId - Chủ quán cập nhật Voucher của mình
 exports.merchantUpdateVoucher = async (req, res) => {
   try {
-    const userId = req.user.userId;
     const { voucherId } = req.params;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const voucher = await Voucher.findOne({
       _id: voucherId,
@@ -1012,12 +1016,10 @@ exports.merchantUpdateVoucher = async (req, res) => {
 // 13. PATCH /api/v1/stores/my-store/vouchers/:voucherId/toggle - Bật/tắt voucher của quán
 exports.merchantToggleVoucher = async (req, res) => {
   try {
-    const userId = req.user.userId;
     const { voucherId } = req.params;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const voucher = await Voucher.findOne({
       _id: voucherId,
@@ -1045,12 +1047,10 @@ exports.merchantToggleVoucher = async (req, res) => {
 // 14. DELETE /api/v1/stores/my-store/vouchers/:voucherId - Xóa voucher của quán
 exports.merchantDeleteVoucher = async (req, res) => {
   try {
-    const userId = req.user.userId;
     const { voucherId } = req.params;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const voucher = await Voucher.findOne({
       _id: voucherId,

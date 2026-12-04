@@ -546,7 +546,7 @@ export default function RestaurantDetail() {
             />
             <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
             <div className="absolute bottom-4 left-6 right-6 text-white">
-              <h1 className="sketch-title text-3xl sm:text-4xl font-bold drop-shadow">{restaurant.name}</h1>
+              <h1 className="sketch-title !text-white text-3xl sm:text-4xl font-bold drop-shadow-md">{restaurant.name}</h1>
               <p className="text-xs sm:text-sm text-gray-200 flex items-center gap-1.5 mt-1">
                 <MapPin className="w-4 h-4 text-orange-400 shrink-0" />
                 {restaurant.address}

@@ -1,4 +1,4 @@
-jest.mock('../redis', () => ({
+jest.mock('../src/config/redis', () => ({
   setQuota: jest.fn().mockResolvedValue(true)
 }));
 
@@ -7,7 +7,7 @@ jest.mock('../src/rabbitmq', () => ({
   consumeEvent: jest.fn()
 }));
 
-const { setQuota } = require('../redis');
+const { setQuota } = require('../src/config/redis');
 const Voucher = require('../src/models/Voucher');
 const { consumeEvent } = require('../src/rabbitmq');
 const { startVoucherIncentiveWorker } = require('../src/workers/voucherIncentiveWorker');

@@ -1,6 +1,38 @@
 const Order = require('../models/Order');
+const mongoose = require('mongoose');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 const { subscribe, emitOrderEvent } = require('../utils/realtimeHub');
+
+/**
+ * Kiểm tra userId có phải Chủ quán (ownerId) hoặc Nhân viên ACTIVE của cửa hàng không
+ */
+async function isStoreOwnerOrActiveStaff(userId, restaurantId) {
+  if (!userId || !restaurantId) return false;
+  try {
+    if (!mongoose.connection || mongoose.connection.readyState !== 1) return false;
+    const restDb = mongoose.connection.useDb('restaurant_db');
+    const restaurantsCol = restDb.collection('restaurants');
+    const idFilters = [{ _id: String(restaurantId) }];
+    if (mongoose.isValidObjectId(restaurantId)) {
+      idFilters.push({ _id: new mongoose.Types.ObjectId(String(restaurantId)) });
+    }
+    const uid = String(userId).trim();
+    const matchedStore = await restaurantsCol.findOne({
+      $and: [
+        { $or: idFilters },
+        {
+          $or: [
+            { ownerId: uid },
+            { staff: { $elemMatch: { userId: uid, status: 'ACTIVE' } } }
+          ]
+        }
+      ]
+    });
+    return Boolean(matchedStore);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Hàm helper kiểm tra độ tương đồng tên món ăn (cho ưu đãi vòng quay Roulette)
@@ -504,6 +536,20 @@ exports.updateOrderStatus = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng' });
     }
 
+    if (req.user) {
+      const userRole = req.user.role || req.user.userRole;
+      const userId = req.user.userId || req.user.id || req.user._id;
+      if (userRole === 'CUSTOMER' || userRole === 'USER') {
+        const isStoreMember = await isStoreOwnerOrActiveStaff(userId, order.restaurantId);
+        if (!isStoreMember) {
+          return res.status(403).json({
+            success: false,
+            message: 'Chỉ chủ cửa hàng hoặc nhân viên được phân quyền mới có thể chỉnh sửa đơn hàng!'
+          });
+        }
+      }
+    }
+
     // Bảo mật STRIDE (Tampering): Whitelist các trạng thái hợp lệ
     const validStatuses = [
       'PENDING', 'CONFIRMED', 'PREPARING', 'READY',
@@ -520,26 +566,29 @@ exports.updateOrderStatus = async (req, res) => {
     // Bảo mật STRIDE (Elevation of Privilege): Kiểm tra quyền nếu có token định danh
     if (req.user) {
       const userRole = req.user.role || req.user.userRole;
-      const userId = req.user.userId || req.user.id;
-      // Khách hàng thông thường chỉ có thể hủy đơn (CANCELLED) khi đơn đang ở PENDING
+      const userId = req.user.userId || req.user.id || req.user._id;
+      // Tài khoản thường (CUSTOMER/USER) chỉ được phép xử lý đơn nếu là Chủ quán/Nhân viên ACTIVE của quán, ngược lại chỉ được hủy đơn PENDING của chính mình
       if (userRole === 'CUSTOMER' || userRole === 'USER') {
-        if (order.customerId && String(order.customerId) !== String(userId)) {
-          return res.status(403).json({
-            success: false,
-            message: 'Bạn không có quyền can thiệp vào đơn hàng của người khác!'
-          });
-        }
-        if (status !== 'CANCELLED') {
-          return res.status(403).json({
-            success: false,
-            message: 'Khách hàng chỉ được phép hủy đơn hàng!'
-          });
-        }
-        if (order.status !== 'PENDING') {
-          return res.status(400).json({
-            success: false,
-            message: 'Đơn hàng đã được quán xác nhận hoặc đang chuẩn bị, không thể tự hủy!'
-          });
+        const isStoreMember = await isStoreOwnerOrActiveStaff(userId, order.restaurantId);
+        if (!isStoreMember) {
+          if (order.customerId && String(order.customerId) !== String(userId)) {
+            return res.status(403).json({
+              success: false,
+              message: 'Bạn không có quyền can thiệp vào đơn hàng của người khác!'
+            });
+          }
+          if (status !== 'CANCELLED') {
+            return res.status(403).json({
+              success: false,
+              message: 'Khách hàng chỉ được phép hủy đơn hàng!'
+            });
+          }
+          if (order.status !== 'PENDING') {
+            return res.status(400).json({
+              success: false,
+              message: 'Đơn hàng đã được quán xác nhận hoặc đang chuẩn bị, không thể tự hủy!'
+            });
+          }
         }
       }
     }
@@ -585,6 +634,20 @@ exports.modifyOrderItems = async (req, res) => {
     const order = await Order.findById(id);
     if (!order) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng' });
+    }
+
+    if (req.user) {
+      const userRole = req.user.role || req.user.userRole;
+      const userId = req.user.userId || req.user.id || req.user._id;
+      if (userRole === 'CUSTOMER' || userRole === 'USER') {
+        const isStoreMember = await isStoreOwnerOrActiveStaff(userId, order.restaurantId);
+        if (!isStoreMember) {
+          return res.status(403).json({
+            success: false,
+            message: 'Chỉ chủ cửa hàng hoặc nhân viên được phân quyền mới có thể chỉnh sửa đơn hàng!'
+          });
+        }
+      }
     }
 
     if (order.isModifiedByMerchant) {

@@ -2,7 +2,7 @@ const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
 
-jest.mock('../redis', () => ({
+jest.mock('../src/config/redis', () => ({
   client: { isOpen: false },
   getCache: jest.fn(),
   setCache: jest.fn(),

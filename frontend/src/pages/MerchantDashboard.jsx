@@ -75,12 +75,24 @@ const formatVND = (amount) => {
   return new Intl.NumberFormat('vi-VN').format(Math.round(amount || 0)) + ' đ';
 };
 
+// Nhãn vai trò tại cửa hàng
+const STORE_ROLE_LABELS = {
+  OWNER: 'Chủ quán',
+  MANAGER: 'Quản lý',
+  CASHIER: 'Thu ngân',
+  CHEF: 'Đầu bếp',
+  STAFF: 'Nhân viên'
+};
+
 export default function MerchantDashboard() {
   const { user, isAuthenticated } = useAuth();
   const navigate = useNavigate();
 
-  // Dữ liệu cửa hàng
+  // Dữ liệu cửa hàng & vai trò tài khoản trong cửa hàng
   const [store, setStore] = useState(null);
+  const [userRoleInStore, setUserRoleInStore] = useState('OWNER');
+  const isStoreOwner = userRoleInStore === 'OWNER';
+  const canManageStore = ['OWNER', 'MANAGER'].includes(userRoleInStore);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [successToast, setSuccessToast] = useState('');
@@ -278,6 +290,8 @@ export default function MerchantDashboard() {
       if (res.data?.success) {
         const storeData = res.data.data;
         setStore(storeData);
+        const roleFromServer = res.data.userRoleInStore || (res.data.isOwner === false ? 'STAFF' : 'OWNER');
+        setUserRoleInStore(roleFromServer);
         const currentUserId = user?.id || user?._id || user?.userId;
         if (currentUserId && storeData.status) {
           localStorage.setItem(`foodfast_store_status_${currentUserId}`, storeData.status);
@@ -308,6 +322,10 @@ export default function MerchantDashboard() {
     } catch (err) {
       if (!silent) {
         if (err.response?.status === 404) {
+          const currentUserId = user?.id || user?._id || user?.userId;
+          if (currentUserId) {
+            localStorage.removeItem(`foodfast_store_status_${currentUserId}`);
+          }
           navigate('/merchant/status');
         } else {
           setErrorMsg(err.response?.data?.message || err.message || 'Lỗi tải thông tin quán');
@@ -400,6 +418,14 @@ export default function MerchantDashboard() {
   useEffect(() => {
     showCategoryModalRef.current = showCategoryOrderModal;
   }, [showCategoryOrderModal]);
+
+  useEffect(() => {
+    if (!isStoreOwner && activeMainTab === 'wallet') {
+      setActiveMainTab('orders');
+    } else if (!canManageStore && activeMainTab === 'staff') {
+      setActiveMainTab('orders');
+    }
+  }, [isStoreOwner, canManageStore, activeMainTab]);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -543,7 +569,7 @@ export default function MerchantDashboard() {
     if (orderSubTab === 'all') return orders;
     if (orderSubTab === 'new') return orders.filter((o) => ['PENDING', 'NEW'].includes(o.status));
     if (orderSubTab === 'preparing') return orders.filter((o) => ['CONFIRMED', 'PREPARING'].includes(o.status));
-    if (orderSubTab === 'delivering') return orders.filter((o) => ['FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status));
+    if (orderSubTab === 'delivering') return orders.filter((o) => ['READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status));
     if (orderSubTab === 'history') return orders.filter((o) => ['COMPLETED', 'DELIVERED', 'CANCELLED'].includes(o.status));
     return orders;
   }, [orders, orderSubTab]);
@@ -690,13 +716,13 @@ export default function MerchantDashboard() {
     }
   };
 
-  // Báo đã nấu xong món -> chuyển sang READY
+  // Báo đã nấu xong món -> chuyển sang FINDING_DRIVER để điều phối tài xế
   const handleReadyOrder = async (orderId) => {
     try {
-      await orderApi.updateStatus(orderId, { status: 'READY' });
+      await orderApi.updateStatus(orderId, { status: 'FINDING_DRIVER' });
       showToast('Đã báo hoàn tất làm món! Đang chờ tài xế đến nhận.');
       fetchOrders();
-      publishRealtimeSignal('order', { type: 'order.updated', orderId, status: 'READY' });
+      publishRealtimeSignal('order', { type: 'order.updated', orderId, status: 'FINDING_DRIVER' });
     } catch (err) {
       alert('Lỗi cập nhật: ' + (err.response?.data?.message || err.message));
     }
@@ -1587,6 +1613,9 @@ export default function MerchantDashboard() {
                     Đã đóng cửa
                   </span>
                 )}
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#f2ece1] dark:bg-slate-800 text-[#845831] dark:text-orange-300 border border-[rgba(154,106,62,0.25)] dark:border-slate-700 shrink-0">
+                  {STORE_ROLE_LABELS[userRoleInStore] || userRoleInStore}
+                </span>
                 <span
                   className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-500/30"
                   title="Tự động đồng bộ thông báo, đơn hàng, ví và số liệu theo thời gian thực"
@@ -1603,25 +1632,27 @@ export default function MerchantDashboard() {
 
           {/* Quick Actions Trạng thái quán & Chuông thông báo */}
           <div className="flex items-center gap-2.5 shrink-0">
-            {/* Nút bật/tắt Mở cửa / Đóng cửa */}
-            <button
-              onClick={handleToggleStoreOpen}
-              disabled={isStoreBanned}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border shadow-xs ${
-                isStoreBanned
-                  ? 'bg-red-500/10 text-red-400/60 border-red-500/20 cursor-not-allowed opacity-60'
-                  : isStoreOpen
-                  ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border-rose-500/30'
-                  : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
-              }`}
-              title={isStoreBanned ? 'Quán đang trong thời gian bị khóa hoạt động' : undefined}
-            >
-              <Clock className="w-3.5 h-3.5" />
-              <span>{isStoreBanned ? 'Bị tạm khóa' : isStoreOpen ? 'Đóng cửa quán' : 'Mở cửa ngay'}</span>
-            </button>
+            {/* Nút bật/tắt Mở cửa / Đóng cửa (Chủ quán & Quản lý) */}
+            {canManageStore && (
+              <button
+                onClick={handleToggleStoreOpen}
+                disabled={isStoreBanned}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border shadow-xs ${
+                  isStoreBanned
+                    ? 'bg-red-500/10 text-red-400/60 border-red-500/20 cursor-not-allowed opacity-60'
+                    : isStoreOpen
+                    ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                    : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                }`}
+                title={isStoreBanned ? 'Quán đang trong thời gian bị khóa hoạt động' : undefined}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>{isStoreBanned ? 'Bị tạm khóa' : isStoreOpen ? 'Đóng cửa quán' : 'Mở cửa ngay'}</span>
+              </button>
+            )}
 
             {/* Nút Quán bận */}
-            {!isStoreBanned && (
+            {canManageStore && !isStoreBanned && (
               <button
                 onClick={() => setShowBusyModal(true)}
                 className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 transition-all flex items-center gap-1.5"
@@ -1763,16 +1794,16 @@ export default function MerchantDashboard() {
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-800/80 p-4 rounded-2xl border border-[rgba(154,106,62,0.18)] dark:border-slate-700 shadow-2xs flex items-center justify-between cursor-pointer hover:border-orange-500/50 transition-all"
-            onClick={() => setActiveMainTab('wallet')}
+          <div className={`bg-white dark:bg-slate-800/80 p-4 rounded-2xl border border-[rgba(154,106,62,0.18)] dark:border-slate-700 shadow-2xs flex items-center justify-between transition-all ${isStoreOwner ? 'cursor-pointer hover:border-orange-500/50' : ''}`}
+            onClick={() => { if (isStoreOwner) setActiveMainTab('wallet'); }}
           >
             <div>
               <p className="text-xs text-[#7d7165] dark:text-slate-400 font-medium">Số dư Ví đối tác</p>
               <p className="text-lg sm:text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-                {formatVND(realMetrics.availableBalance)}
+                {isStoreOwner ? formatVND(realMetrics.availableBalance) : '•••••• đ'}
               </p>
               <p className="text-[10px] text-[#9c8e7f] dark:text-slate-500 mt-0.5">
-                {realTransactions.length} giao dịch ghi nhận
+                {isStoreOwner ? `${realTransactions.length} giao dịch ghi nhận` : 'Chỉ Chủ quán xem ví'}
               </p>
             </div>
             <div className="w-10 h-10 rounded-xl bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
@@ -1782,17 +1813,17 @@ export default function MerchantDashboard() {
         </div>
 
         {/* ===================================================================== */}
-        {/* 3. THANH ĐIỀU HƯỚNG 6 TABS CHUẨN FOODFAST PARTNER */}
+        {/* 3. THANH ĐIỀU HƯỚNG PHÂN HỆ CHUẨN FOODFAST PARTNER */}
         {/* ===================================================================== */}
         <div className="flex items-center gap-2 border-b border-[rgba(154,106,62,0.2)] dark:border-slate-800 pb-3 overflow-x-auto">
           {[
-            { id: 'orders', label: '1. Đơn hàng (Live Orders)', icon: ShoppingBag, badge: orders.filter((o) => ['PENDING', 'NEW'].includes(o.status)).length },
-            { id: 'menu', label: '2. Thực đơn & Topping', icon: UtensilsCrossed, badge: store.menuItems?.length || 0 },
-            { id: 'operations', label: '3. Giờ mở cửa & Quán bận', icon: Clock },
-            { id: 'staff', label: '4. Quản lý Nhân viên', icon: Users, badge: store.staff?.length || 0 },
-            { id: 'vouchers', label: '5. Voucher của Quán', icon: Ticket, badge: merchantVouchers.filter((v) => v.is_active).length },
-            { id: 'wallet', label: '6. Tài chính & Ví đối tác', icon: Wallet }
-          ].map((tab) => {
+            { id: 'orders', label: '1. Đơn hàng (Live Orders)', icon: ShoppingBag, badge: orders.filter((o) => ['PENDING', 'NEW'].includes(o.status)).length, visible: true },
+            { id: 'menu', label: '2. Thực đơn & Topping', icon: UtensilsCrossed, badge: store.menuItems?.length || 0, visible: true },
+            { id: 'operations', label: '3. Giờ mở cửa & Quán bận', icon: Clock, visible: canManageStore },
+            { id: 'staff', label: '4. Quản lý Nhân viên', icon: Users, badge: store.staff?.length || 0, visible: canManageStore },
+            { id: 'vouchers', label: '5. Voucher của Quán', icon: Ticket, badge: merchantVouchers.filter((v) => v.is_active).length, visible: true },
+            { id: 'wallet', label: '6. Tài chính & Ví đối tác', icon: Wallet, visible: isStoreOwner }
+          ].filter((t) => t.visible).map((tab) => {
             const Icon = tab.icon;
             const isActive = activeMainTab === tab.id;
             return (
@@ -1828,7 +1859,7 @@ export default function MerchantDashboard() {
                 {[
                   { id: 'new', label: 'Đơn mới', count: orders.filter((o) => ['PENDING', 'NEW'].includes(o.status)).length },
                   { id: 'preparing', label: 'Đang chuẩn bị', count: orders.filter((o) => ['CONFIRMED', 'PREPARING'].includes(o.status)).length },
-                  { id: 'delivering', label: 'Đang giao', count: orders.filter((o) => ['FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status)).length },
+                  { id: 'delivering', label: 'Đang giao', count: orders.filter((o) => ['READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status)).length },
                   { id: 'history', label: 'Lịch sử', count: orders.filter((o) => ['COMPLETED', 'DELIVERED', 'CANCELLED'].includes(o.status)).length },
                   { id: 'all', label: 'Tất cả', count: orders.length }
                 ].map((st) => (
@@ -1867,7 +1898,7 @@ export default function MerchantDashboard() {
                   {paginatedOrders.map((ord) => {
                   const isNew = ['PENDING', 'NEW'].includes(ord.status);
                   const isPreparing = ['CONFIRMED', 'PREPARING'].includes(ord.status);
-                  const isDelivering = ['FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(ord.status);
+                  const isDelivering = ['READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(ord.status);
                   const isDelivered = ['COMPLETED', 'DELIVERED'].includes(ord.status);
 
                   // Tính tài chính đơn hàng theo công thức FoodFast Partner & Thuế Hộ Kinh Doanh
@@ -2128,7 +2159,7 @@ export default function MerchantDashboard() {
                 </button>
               </div>
 
-              {menuSubTab === 'items' && (
+              {canManageStore && menuSubTab === 'items' && (
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => setShowCategoryOrderModal(true)}
@@ -2147,7 +2178,7 @@ export default function MerchantDashboard() {
                 </div>
               )}
 
-              {menuSubTab === 'topping_groups' && (
+              {canManageStore && menuSubTab === 'topping_groups' && (
                 <button
                   onClick={handleOpenAddToppingGroupModal}
                   className="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors flex items-center gap-1.5 cursor-pointer"
@@ -2247,22 +2278,24 @@ export default function MerchantDashboard() {
                             </label>
 
                             {/* Buttons Sửa / Xóa */}
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                onClick={() => handleOpenEditItemModal(item)}
-                                className="p-1.5 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 transition-colors"
-                                title="Chỉnh sửa món"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => handleDeleteMenuItem(item._id, item.name)}
-                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition-colors"
-                                title="Xóa món"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                            {canManageStore && (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  onClick={() => handleOpenEditItemModal(item)}
+                                  className="p-1.5 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 transition-colors"
+                                  title="Chỉnh sửa món"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteMenuItem(item._id, item.name)}
+                                  className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition-colors"
+                                  title="Xóa món"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );
@@ -2324,22 +2357,24 @@ export default function MerchantDashboard() {
                               </span>
                             </div>
                           </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              onClick={() => handleOpenEditToppingGroupModal(group)}
-                              className="p-1.5 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 transition-colors"
-                              title="Sửa nhóm topping"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteToppingGroup(group.id, group.name)}
-                              className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition-colors"
-                              title="Xóa nhóm topping"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                          {canManageStore && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                onClick={() => handleOpenEditToppingGroupModal(group)}
+                                className="p-1.5 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 transition-colors"
+                                title="Sửa nhóm topping"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => handleDeleteToppingGroup(group.id, group.name)}
+                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition-colors"
+                                title="Xóa nhóm topping"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         {/* Danh sách Topping trong nhóm */}
@@ -2704,13 +2739,15 @@ export default function MerchantDashboard() {
                   Tự tạo mã giảm giá thu hút khách hàng — 0đ phí khởi tạo, chỉ trừ khi có đơn giao thành công.
                 </p>
               </div>
-              <button
-                onClick={handleOpenCreateVoucher}
-                className="px-4 py-2.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-orange-600/25 flex items-center gap-1.5 transition cursor-pointer shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Tạo Voucher Quán Mới</span>
-              </button>
+              {canManageStore && (
+                <button
+                  onClick={handleOpenCreateVoucher}
+                  className="px-4 py-2.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-orange-600/25 flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Tạo Voucher Quán Mới</span>
+                </button>
+              )}
             </div>
 
             {/* Banner Chính sách Tài chính & Giảm trừ thuế Hộ Kinh Doanh */}
@@ -2815,8 +2852,11 @@ export default function MerchantDashboard() {
                         </div>
 
                         <button
-                          onClick={() => handleToggleVoucher(v._id)}
-                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold border transition cursor-pointer shrink-0 ${
+                          onClick={() => canManageStore && handleToggleVoucher(v._id)}
+                          disabled={!canManageStore}
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold border transition shrink-0 ${
+                            !canManageStore ? 'cursor-default opacity-80' : 'cursor-pointer'
+                          } ${
                             v.is_active
                               ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
                               : 'bg-[#f2ece1] dark:bg-slate-700 text-[#7d7165] dark:text-slate-400 border-[rgba(154,106,62,0.2)] dark:border-slate-600'
@@ -2865,20 +2905,22 @@ export default function MerchantDashboard() {
                         <span className="text-[11px] text-[#7d7165] dark:text-slate-400">
                           HSD: {v.end_date ? new Date(v.end_date).toLocaleDateString('vi-VN') : 'Vô thời hạn'}
                         </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            onClick={() => handleOpenEditVoucher(v)}
-                            className="px-2.5 py-1 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 font-semibold flex items-center gap-1"
-                          >
-                            <Edit2 className="w-3 h-3" /> Sửa
-                          </button>
-                          <button
-                            onClick={() => handleDeleteVoucher(v._id, v.code)}
-                            className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-1"
-                          >
-                            <Trash2 className="w-3 h-3" /> Xóa
-                          </button>
-                        </div>
+                        {canManageStore && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              onClick={() => handleOpenEditVoucher(v)}
+                              className="px-2.5 py-1 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 font-semibold flex items-center gap-1"
+                            >
+                              <Edit2 className="w-3 h-3" /> Sửa
+                            </button>
+                            <button
+                              onClick={() => handleDeleteVoucher(v._id, v.code)}
+                              className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-1"
+                            >
+                              <Trash2 className="w-3 h-3" /> Xóa
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );

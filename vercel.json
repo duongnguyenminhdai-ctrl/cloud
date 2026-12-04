@@ -45,6 +45,14 @@
       "destination": "https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/stores/:path*"
     },
     {
+      "source": "/api/v1/notifications",
+      "destination": "https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/notifications"
+    },
+    {
+      "source": "/api/v1/notifications/:path*",
+      "destination": "https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/notifications/:path*"
+    },
+    {
       "source": "/api/v1/restaurants",
       "destination": "https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/restaurants"
     },

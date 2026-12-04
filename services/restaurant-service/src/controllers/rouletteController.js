@@ -9,7 +9,7 @@ const RouletteConfig = require('../models/RouletteConfig');
  */
 const FALLBACK_CONFIG_ITEMS = [
   { name: 'Bánh Mì Thịt Nướng', description: 'Bánh mì giòn nhân thịt nướng thơm', image: 'https://images.unsplash.com/photo-1549611016-3a70d82b5040?w=400&auto=format&fit=crop', priceRange: '25.000đ - 35.000đ', rarity: 'COMMON' },
-  { name: 'Trà Sữa Trân Châu', description: 'Trà sữa trân châu ấm dẻo thơm ngon', image: 'https://images.unsplash.com/photo-1558857563-b37cf5290a1?w=400&auto=format&fit=crop', priceRange: '30.000đ - 45.000đ', rarity: 'COMMON' },
+  { name: 'Trà Sữa Trân Châu', description: 'Trà sữa trân châu ấm dẻo thơm ngon', image: 'https://images.unsplash.com/photo-1556679343-c7306c1976bc?w=400&auto=format&fit=crop', priceRange: '30.000đ - 45.000đ', rarity: 'COMMON' },
   { name: 'Bún Thịt Nướng Chả Giò', description: 'Bún thịt nướng kèm chả giò giòn rụm', image: 'https://images.unsplash.com/photo-1559847844-5315695dadae?w=400&auto=format&fit=crop', priceRange: '40.000đ - 55.000đ', rarity: 'COMMON' },
   { name: 'Cơm Tấm Sườn Bì Chả', description: 'Cơm tấm sườn bì chả trứng ốp la', image: 'https://images.unsplash.com/photo-1544025162-d76694265947?w=400&auto=format&fit=crop', priceRange: '45.000đ - 65.000đ', rarity: 'RARE' },
   { name: 'Phở Bò Tái Nạm Gầu', description: 'Phở bò truyền thống với nước dùng đậm đà', image: 'https://images.unsplash.com/photo-1582878826629-29b7ad1cdc43?w=400&auto=format&fit=crop', priceRange: '55.000đ - 70.000đ', rarity: 'RARE' },

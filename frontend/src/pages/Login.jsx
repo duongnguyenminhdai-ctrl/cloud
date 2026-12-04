@@ -74,7 +74,7 @@ export default function Login() {
   return (
     <FlashlightAuthCard
       title="Đăng Nhập Tài Khoản"
-      subtitle="Khám phá ẩm thực 9 miền giao nhanh trong 15 phút"
+      subtitle="Khám phá ẩm thực 3 miền giao nhanh trong 15 phút"
       sceneTitle="FOODFAST"
       sceneDesc="Sổ tay ký họa ẩm thực & ngàn món ngon giao tận cửa."
       passwordValue={password}

@@ -29,9 +29,13 @@ mongoose.connection.on('disconnected', () => {
 
 const connectDB = async () => {
   try {
-    await mongoose.connect(MONGO_URI);
+    await mongoose.connect(MONGO_URI, {
+      serverSelectionTimeoutMS: 15000,
+      socketTimeoutMS: 45000
+    });
   } catch (error) {
     console.error(`[${SERVICE_NAME}] ❌ Khởi tạo kết nối MongoDB thất bại: ${error.message}`);
+    setTimeout(connectDB, 5000);
   }
 };
 

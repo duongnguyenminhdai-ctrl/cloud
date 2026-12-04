@@ -1,7 +1,7 @@
 const request = require('supertest');
 
 // Mock Redis và Models
-jest.mock('../redis', () => ({
+jest.mock('../src/config/redis', () => ({
   client: { isOpen: true, exists: jest.fn().mockResolvedValue(true) },
   getCache: jest.fn(),
   setCache: jest.fn(),
@@ -23,7 +23,7 @@ jest.mock('../src/rabbitmq', () => ({
   consumeEvent: jest.fn().mockResolvedValue({})
 }));
 
-const { getCache, setCache, decrQuota, incrQuota } = require('../redis');
+const { getCache, setCache, decrQuota, incrQuota } = require('../src/config/redis');
 const Restaurant = require('../src/models/Restaurant');
 const Voucher = require('../src/models/Voucher');
 const Review = require('../src/models/Review');

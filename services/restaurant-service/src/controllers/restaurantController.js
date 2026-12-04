@@ -2,11 +2,19 @@ const Restaurant = require('../models/Restaurant');
 const CustomerNotification = require('../models/CustomerNotification');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
-const { getCache, setCache, deleteCache, invalidateRestaurantCache, TTL } = require('../../redis');
+const { getCache, setCache, deleteCache, invalidateRestaurantCache, TTL } = require('../config/redis');
 const { calculateMerchantSettlement } = require('../utils/settlementEngine');
 const { subscribe, emitStoreUpdate, emitUserEvent, broadcastAdminEvent, broadcastPublicEvent } = require('../utils/realtimeHub');
 const { JWT_SECRET } = require('../middlewares/authMiddleware');
 const { uploadToCloudinary } = require('../utils/cloudinary');
+const {
+  ALL_STORE_ROLES,
+  MANAGER_ROLES,
+  OWNER_ONLY_ROLES,
+  getAuthenticatedUserId,
+  findStoreByUserAccess,
+  requireStoreAccess
+} = require('../utils/storeAccess');
 
 function normalizeVietnamPhone(rawPhone) {
   if (!rawPhone || typeof rawPhone !== 'string') {
@@ -26,10 +34,6 @@ function normalizeVietnamPhone(rawPhone) {
     };
   }
   return { valid: true, local: cleaned, reason: '' };
-}
-
-function getAuthenticatedUserId(req) {
-  return String(req.user?.userId || req.user?.id || req.user?._id || '').trim();
 }
 
 function buildNotification({ type = 'INFO', title, content, meta = {} }) {
@@ -161,6 +165,12 @@ exports.getRestaurantById = async (req, res) => {
     }
 
     // 2.2 Cache Miss: Truy vấn từ MongoDB Atlas
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(404).json({
+        success: false,
+        message: `Không tìm thấy nhà hàng với ID: ${id}`
+      });
+    }
     console.log(`[restaurantController] 🔍 [Cache Miss] Truy vấn quán [${id}] từ MongoDB Atlas...`);
     const restaurant = await Restaurant.findById(id);
 
@@ -634,11 +644,9 @@ exports.getMyStore = async (req, res) => {
 // 8. Cập nhật thông tin quán của người dùng hiện tại
 exports.updateMyStore = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng của bạn.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     if (req.body.image && typeof req.body.image === 'string' && req.body.image.startsWith('data:image/')) {
       try {
@@ -685,11 +693,9 @@ exports.updateMyStore = async (req, res) => {
 // 9. Thêm món ăn vào thực đơn quán của tôi (kèm cấu hình kích cỡ & tùy chọn do quán thiết lập)
 exports.addMenuItem = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng của bạn.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const { name, price, description, image, customization, categoryId, sellingHours, linkedToppingGroupIds } = req.body;
     if (!name || price === undefined) {
@@ -744,12 +750,10 @@ exports.addMenuItem = async (req, res) => {
 // 10. Sửa món ăn trong thực đơn quán (cập nhật thông tin, kích cỡ, topping do quán quy định)
 exports.updateMenuItem = async (req, res) => {
   try {
-    const userId = req.user.userId;
     const { itemId } = req.params;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const item = store.menuItems.id(itemId);
     if (!item) {
@@ -795,12 +799,10 @@ exports.updateMenuItem = async (req, res) => {
 // 11. Xóa món ăn khỏi thực đơn quán
 exports.deleteMenuItem = async (req, res) => {
   try {
-    const userId = req.user.userId;
     const { itemId } = req.params;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     store.menuItems.pull({ _id: itemId });
     await store.save();
@@ -1102,11 +1104,9 @@ exports.adminWarnRestaurant = async (req, res) => {
 // 14.4. Chủ quán lấy danh sách thông báo & cảnh báo
 exports.getStoreNotifications = async (req, res) => {
   try {
-    const ownerId = getAuthenticatedUserId(req);
-    const store = await Restaurant.findOne({ ownerId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng của bạn.' });
-    }
+    const access = await requireStoreAccess(req, res, ALL_STORE_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     await applyAutoUnbanIfExpired(store);
     const normalized = normalizeStoreNotifications(store.notifications);
@@ -1125,11 +1125,9 @@ exports.getStoreNotifications = async (req, res) => {
 // 14.5. Chủ quán đánh dấu đã đọc thông báo
 exports.markStoreNotificationsRead = async (req, res) => {
   try {
-    const ownerId = getAuthenticatedUserId(req);
-    const store = await Restaurant.findOne({ ownerId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng của bạn.' });
-    }
+    const access = await requireStoreAccess(req, res, ALL_STORE_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const targetIds = Array.isArray(req.body?.notificationIds)
       ? req.body.notificationIds.map((x) => String(x))
@@ -1172,11 +1170,14 @@ exports.markStoreNotificationsRead = async (req, res) => {
 // 14.6. Kênh SSE Realtime cho Chủ quán, Admin và Khách hàng Public
 exports.streamMyStore = async (req, res) => {
   try {
-    const ownerId = getAuthenticatedUserId(req);
-    const channels = ownerId ? [`merchant:${ownerId}`] : [];
-    const store = ownerId ? await Restaurant.findOne({ ownerId }).select('_id') : null;
+    const userId = getAuthenticatedUserId(req);
+    const channels = userId ? [`merchant:${userId}`] : [];
+    const { store } = userId ? await findStoreByUserAccess(userId, ALL_STORE_ROLES) : { store: null };
     if (store && store._id) {
       channels.push(`store:${store._id.toString()}`);
+      if (store.ownerId && String(store.ownerId) !== userId) {
+        channels.push(`merchant:${store.ownerId}`);
+      }
     }
     return subscribe(req, res, channels);
   } catch {
@@ -1225,12 +1226,10 @@ exports.adminDeleteRestaurant = async (req, res) => {
 // 16. Bật/Tắt nhanh trạng thái Còn món / Hết món (1-Touch Availability Toggle)
 exports.toggleMenuItemAvailability = async (req, res) => {
   try {
-    const userId = req.user.userId;
     const { itemId } = req.params;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, ALL_STORE_ROLES);
+    if (!access) return;
+    const { store } = access;
     const item = store.menuItems.id(itemId);
     if (!item) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy món ăn.' });
@@ -1258,11 +1257,9 @@ exports.toggleMenuItemAvailability = async (req, res) => {
 // 17. Cập nhật Trạng thái hoạt động, Chế độ Quán Bận & Lịch hoạt động (Module 3)
 exports.updateStoreOperations = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
     const { operatingStatus, weeklySchedule, specialSchedules } = req.body;
     if (operatingStatus) {
       store.operatingStatus = {
@@ -1301,11 +1298,9 @@ exports.updateStoreOperations = async (req, res) => {
 // 18. Quản lý Danh mục món & Thứ tự danh mục (Module 2)
 exports.manageCategories = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
     const { categories } = req.body;
     if (categories && Array.isArray(categories)) {
       store.categories = categories;
@@ -1326,11 +1321,9 @@ exports.manageCategories = async (req, res) => {
 // 19. Quản lý Nhóm Topping & Tùy chọn độc lập của Quán (Module 2)
 exports.manageToppingGroups = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
     const { toppingGroups } = req.body;
     if (toppingGroups && Array.isArray(toppingGroups)) {
       store.toppingGroups = toppingGroups;
@@ -1393,11 +1386,9 @@ exports.lookupStaffUser = async (req, res) => {
 // 20.2 Gửi lời mời làm nhân viên tới người dùng thật sở hữu SĐT (POST /my-store/staff/invite)
 exports.inviteStaff = async (req, res) => {
   try {
-    const userId = getAuthenticatedUserId(req);
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const { phone, role = 'STAFF', scope = 'ALL' } = req.body;
     const norm = normalizeVietnamPhone(String(phone || ''));
@@ -1573,6 +1564,7 @@ exports.respondStaffInvitation = async (req, res) => {
       });
 
       await store.save();
+      await deleteCache(`store_status:${userId}`);
 
       // Cập nhật CustomerNotification
       await CustomerNotification.updateMany(
@@ -1625,23 +1617,24 @@ exports.respondStaffInvitation = async (req, res) => {
 // 20.4 Xóa quyền nhân viên hoặc Hủy lời mời đang chờ (DELETE /my-store/staff/:staffId)
 exports.deleteStaff = async (req, res) => {
   try {
-    const userId = getAuthenticatedUserId(req);
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const { staffId } = req.params;
     if (!Array.isArray(store.staff)) store.staff = [];
 
-    const prevLen = store.staff.length;
-    store.staff = store.staff.filter((s) => s.id !== staffId && String(s._id) !== staffId);
-
-    if (store.staff.length === prevLen) {
+    const removedStaff = store.staff.find((s) => s.id === staffId || String(s._id) === staffId);
+    if (!removedStaff) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy nhân viên cần xóa.' });
     }
 
+    store.staff = store.staff.filter((s) => s.id !== staffId && String(s._id) !== staffId);
+
     await store.save();
+    if (removedStaff.userId) {
+      await deleteCache(`store_status:${removedStaff.userId}`);
+    }
     emitStoreUpdate({ store, event: 'store.staff_updated' });
 
     return res.status(200).json({
@@ -1697,16 +1690,21 @@ exports.getMyStaffInvitations = async (req, res) => {
 // 20.6 Quản lý Nhân viên của Quán (Module 4) - Cập nhật đồng bộ & dọn sạch nhân viên ảo
 exports.manageStaff = async (req, res) => {
   try {
-    const userId = getAuthenticatedUserId(req);
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
     const { staff } = req.body;
+    const prevUserIds = new Set((Array.isArray(store.staff) ? store.staff : []).map((s) => String(s.userId || '')).filter(Boolean));
     if (staff && Array.isArray(staff)) {
       // Giữ lại các nhân viên hợp lệ (có userId thật trên hệ thống)
       store.staff = staff.filter((s) => s.userId && !s.userId.startsWith('staff_'));
       await store.save();
+      const nextUserIds = new Set(store.staff.map((s) => String(s.userId || '')).filter(Boolean));
+      for (const uid of prevUserIds) {
+        if (!nextUserIds.has(uid)) {
+          await deleteCache(`store_status:${uid}`);
+        }
+      }
       emitStoreUpdate({ store, event: 'store.staff_updated' });
     } else {
       // Dọn sạch nhân viên ảo cũ không có userId thật
@@ -1731,11 +1729,9 @@ exports.manageStaff = async (req, res) => {
 // 21. Quản lý Ví đối tác, Rút tiền thủ công & PIN bảo mật (Module 5)
 exports.manageWallet = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, OWNER_ONLY_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     if (!store.wallet) {
       store.wallet = {
@@ -1947,11 +1943,9 @@ exports.getFavoriteRestaurants = async (req, res) => {
 // 22. Đồng bộ doanh thu thật & quyết toán đơn hàng hoàn tất vào Ví đối tác (Idempotent)
 exports.syncMyStoreSettlements = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, ALL_STORE_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     if (!store.wallet) {
       store.wallet = { availableBalance: 0, pendingBalance: 0, walletPinHash: '', failedPinAttempts: 0 };

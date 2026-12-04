@@ -3,7 +3,7 @@ import { Bell, Gift, Check, Trash2, Clock, Star, X, CheckCircle2, Camera, Upload
 import { notificationApi, reviewApi, storeApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { compressReviewImage } from '../utils/imageHelpers';
-import { playNotificationChime } from '../utils/realtimeSync';
+import { playNotificationChime, publishRealtimeSignal } from '../utils/realtimeSync';
 
 export default function NotificationBell({ onReviewOrder }) {
   const { user, isAuthenticated, updateUserProfile } = useAuth();
@@ -36,6 +36,15 @@ export default function NotificationBell({ onReviewOrder }) {
         action
       });
       if (res.data?.success) {
+        const currentUserId = user?.id || user?.userId || user?._id;
+        if (currentUserId) {
+          if (action === 'ACCEPT') {
+            localStorage.setItem(`foodfast_store_status_${currentUserId}`, 'ACTIVE');
+          } else {
+            localStorage.removeItem(`foodfast_store_status_${currentUserId}`);
+          }
+        }
+        publishRealtimeSignal('restaurant', { type: 'store.staff_updated', action });
         alert(res.data.message || (action === 'ACCEPT' ? 'Đã đồng ý gia nhập quán!' : 'Đã từ chối lời mời.'));
         await fetchNotifications();
       } else {

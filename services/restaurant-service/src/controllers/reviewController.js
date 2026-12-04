@@ -3,7 +3,7 @@ const Review = require('../models/Review');
 const Restaurant = require('../models/Restaurant');
 const CustomerNotification = require('../models/CustomerNotification');
 const { publishEvent } = require('../rabbitmq');
-const { invalidateRestaurantCache } = require('../../redis');
+const { invalidateRestaurantCache } = require('../config/redis');
 const { emitStoreUpdate, emitUserEvent } = require('../utils/realtimeHub');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 
@@ -234,6 +234,27 @@ exports.getStoreReviews = async (req, res) => {
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10) || 20));
     const skip = (pageNum - 1) * limitNum;
+
+    if (!mongoose.isValidObjectId(storeId)) {
+      return res.status(200).json({
+        success: true,
+        summary: {
+          avgRating: 0,
+          totalReviews: 0,
+          starCounts: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 },
+          withCommentsCount: 0,
+          withPhotosCount: 0
+        },
+        pagination: {
+          page: pageNum,
+          limit: limitNum,
+          total: 0,
+          totalPages: 1
+        },
+        count: 0,
+        data: []
+      });
+    }
 
     // 2.1 Lấy toàn bộ đánh giá của quán để tính toán breakdown chỉ số thống kê
     const allStoreReviews = await Review.find({ store_id: storeId }).sort({ createdAt: -1 });

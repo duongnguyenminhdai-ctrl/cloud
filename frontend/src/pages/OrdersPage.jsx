@@ -179,7 +179,7 @@ export default function OrdersPage({ initialTab }) {
             // Các đơn tạo > 45 giây trước mà vẫn ở trạng thái chưa hoàn tất -> hoàn tất sang DELIVERED
             const orderAgeMs = now - new Date(o.createdAt || now).getTime();
             const isStale = orderAgeMs > 45 * 1000;
-            const isUndelivered = ['PENDING', 'CONFIRMED', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status);
+            const isUndelivered = ['PENDING', 'CONFIRMED', 'PREPARING', 'READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status);
 
             if (isStale && isUndelivered) {
               changed = true;
@@ -928,8 +928,8 @@ export default function OrdersPage({ initialTab }) {
               <>
                 <div className="space-y-3">
                   {paginatedDealsOrders.map((ord) => {
-                const isDelivered = ord.status === 'DELIVERED';
-                const isDelivering = ord.status === 'DELIVERING' || ord.status === 'FINDING_DRIVER' || ord.status === 'DRIVER_ASSIGNED';
+                const isDelivered = ord.status === 'DELIVERED' || ord.status === 'COMPLETED';
+                const isDelivering = ['CONFIRMED', 'PREPARING', 'READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(ord.status);
                 const isCancelled = ord.status === 'CANCELLED';
 
                 return (

@@ -1,6 +1,6 @@
 const request = require('supertest');
 
-jest.mock('../redis', () => ({
+jest.mock('../src/config/redis', () => ({
   client: { isOpen: true, exists: jest.fn().mockResolvedValue(true) },
   getCache: jest.fn(),
   setCache: jest.fn(),
