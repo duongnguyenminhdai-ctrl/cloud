@@ -8,9 +8,10 @@ const uploadController = require('../controllers/uploadController');
 const rouletteRoutes = require('./rouletteRoutes');
 const { verifyToken, requireAdmin } = require('../middlewares/authMiddleware');
 
-// 0. Cloudinary Media Upload API
+// 0. Cloudinary Media Upload API (Yêu cầu xác thực JWT)
 router.post(
   ['/upload', '/stores/upload', '/restaurants/upload', '/api/v1/upload', '/api/v1/restaurants/upload'],
+  verifyToken,
   uploadController.uploadImage
 );
 

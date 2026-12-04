@@ -1350,6 +1350,37 @@ exports.manageToppingGroups = async (req, res) => {
 
 // 20. Quản lý Nhân viên của Quán (Module 4 - Người dùng thật & Xác nhận gia nhập)
 
+async function lookupUserByPhoneViaAuth(localPhone) {
+  const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 4000);
+  try {
+    const headers = { Accept: 'application/json' };
+    if (process.env.INTERNAL_API_SECRET) {
+      headers['x-internal-secret'] = process.env.INTERNAL_API_SECRET;
+    }
+    const resp = await fetch(
+      `${authUrl}/api/v1/auth/internal/users/by-phone?phone=${encodeURIComponent(localPhone)}`,
+      { headers, signal: controller.signal }
+    );
+    clearTimeout(timeoutId);
+    if (resp.status === 404) {
+      return { notFound: true, user: null };
+    }
+    if (!resp.ok) {
+      return { error: `Auth Service phản hồi HTTP ${resp.status}`, statusCode: 503 };
+    }
+    const payload = await resp.json();
+    if (!payload?.success || !payload?.data) {
+      return { notFound: true, user: null };
+    }
+    return { notFound: false, user: payload.data };
+  } catch (err) {
+    clearTimeout(timeoutId);
+    return { error: 'Không thể kết nối Auth Service để tra cứu tài khoản: ' + err.message, statusCode: 503 };
+  }
+}
+
 // 20.1 Tra cứu thông tin người dùng thật theo Số Điện Thoại trước khi gửi lời mời (GET /my-store/staff/lookup)
 exports.lookupStaffUser = async (req, res) => {
   try {
@@ -1359,25 +1390,22 @@ exports.lookupStaffUser = async (req, res) => {
       return res.status(400).json({ success: false, message: norm.reason });
     }
 
-    if (!mongoose.connection || mongoose.connection.readyState !== 1) {
-      return res.status(503).json({ success: false, message: 'Chưa kết nối cơ sở dữ liệu.' });
+    const lookup = await lookupUserByPhoneViaAuth(norm.local);
+    if (lookup.error) {
+      return res.status(lookup.statusCode || 503).json({ success: false, message: lookup.error });
     }
-
-    const authDb = mongoose.connection.useDb('auth_db');
-    const usersCol = authDb.collection('users');
-    const userDoc = await usersCol.findOne({ phone: norm.local });
-
-    if (!userDoc) {
+    if (lookup.notFound || !lookup.user) {
       return res.status(404).json({
         success: false,
         message: `Không tìm thấy tài khoản người dùng với số điện thoại ${norm.local}. Vui lòng yêu cầu nhân viên đăng ký tài khoản FoodFast trước.`
       });
     }
 
+    const userDoc = lookup.user;
     return res.status(200).json({
       success: true,
       data: {
-        userId: userDoc._id.toString(),
+        userId: String(userDoc.userId || userDoc._id),
         name: userDoc.name || 'Người dùng',
         phone: userDoc.phone,
         email: userDoc.email || '',
@@ -1405,18 +1433,20 @@ exports.inviteStaff = async (req, res) => {
       return res.status(400).json({ success: false, message: norm.reason });
     }
 
-    const authDb = mongoose.connection.useDb('auth_db');
-    const usersCol = authDb.collection('users');
-    const targetUser = await usersCol.findOne({ phone: norm.local });
+    const lookup = await lookupUserByPhoneViaAuth(norm.local);
+    if (lookup.error) {
+      return res.status(lookup.statusCode || 503).json({ success: false, message: lookup.error });
+    }
+    const targetUser = lookup.user;
 
-    if (!targetUser) {
+    if (lookup.notFound || !targetUser) {
       return res.status(404).json({
         success: false,
         message: `Không tìm thấy tài khoản người dùng với số điện thoại ${norm.local}. Vui lòng yêu cầu nhân viên đăng ký tài khoản FoodFast trước.`
       });
     }
 
-    const targetUserIdStr = targetUser._id.toString();
+    const targetUserIdStr = String(targetUser.userId || targetUser._id);
     if (targetUserIdStr === store.ownerId.toString()) {
       return res.status(400).json({
         success: false,
@@ -1981,7 +2011,13 @@ exports.syncMyStoreSettlements = async (req, res) => {
           (tx) => tx.type === 'ORDER_SETTLEMENT' && String(tx.orderId) === String(ord._id)
         );
         if (!alreadySettled) {
-          const s = calculateMerchantSettlement(ord, store);
+          const hasCustomStoreRate =
+            (store?.commissionRate !== undefined && store?.commissionRate !== null && Number(store.commissionRate) !== 0.25) ||
+            (store?.merchantType && store.merchantType !== 'HOUSEHOLD');
+          const s =
+            !hasCustomStoreRate && ord.settlement && typeof ord.settlement.netMerchant === 'number'
+              ? ord.settlement
+              : calculateMerchantSettlement(ord, store);
           store.wallet.availableBalance = (store.wallet.availableBalance || 0) + s.netMerchant;
           store.walletTransactions.unshift({
             id: 'TX_ORD_' + String(ord._id).slice(-8),
@@ -2010,7 +2046,11 @@ exports.syncMyStoreSettlements = async (req, res) => {
     if (Array.isArray(pendingOrders)) {
       const realPending = pendingOrders.reduce((sum, ord) => {
         if (String(ord.restaurantId) !== String(store._id)) return sum;
-        return sum + calculateMerchantSettlement(ord, store).netMerchant;
+        const net =
+          ord.settlement && typeof ord.settlement.netMerchant === 'number'
+            ? ord.settlement.netMerchant
+            : calculateMerchantSettlement(ord, store).netMerchant;
+        return sum + net;
       }, 0);
       store.wallet.pendingBalance = realPending;
     }

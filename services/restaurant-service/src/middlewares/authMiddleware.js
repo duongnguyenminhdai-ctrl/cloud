@@ -1,6 +1,19 @@
 const jwt = require('jsonwebtoken');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+const INSECURE_DEFAULT_JWT_SECRET = 'super_secret_jwt_key_123';
+
+function resolveJwtSecret(env = process.env) {
+  const secret = env?.JWT_SECRET ? String(env.JWT_SECRET).trim() : '';
+  if (env?.NODE_ENV === 'production') {
+    if (!secret || secret === INSECURE_DEFAULT_JWT_SECRET) {
+      throw new Error('FATAL: JWT_SECRET phải được cấu hình bằng chuỗi bí mật mạnh trên môi trường production.');
+    }
+    return secret;
+  }
+  return secret || INSECURE_DEFAULT_JWT_SECRET;
+}
+
+const JWT_SECRET = resolveJwtSecret();
 
 /**
  * Middleware xác thực JWT Token từ Header Authorization
@@ -50,6 +63,7 @@ const requireAdmin = (req, res, next) => {
 module.exports = {
   verifyToken,
   requireAdmin,
+  resolveJwtSecret,
   JWT_SECRET
 };
 

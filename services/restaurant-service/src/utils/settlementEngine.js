@@ -43,6 +43,7 @@ function calculateMerchantSettlement(order = {}, store = {}) {
 
   const vatRate = isTaxWithheld ? HOUSEHOLD_VAT_RATE : 0;
   const pitRate = isTaxWithheld ? HOUSEHOLD_PIT_RATE : 0;
+  const totalTaxRate = vatRate + pitRate;
   const vatAmount = Math.round(taxableRevenue * vatRate);
   const pitAmount = Math.round(taxableRevenue * pitRate);
   const withholdingTax = vatAmount + pitAmount;
@@ -64,6 +65,9 @@ function calculateMerchantSettlement(order = {}, store = {}) {
     beforeTaxAmount,
     merchantType,
     isTaxWithheld,
+    vatRate,
+    pitRate,
+    totalTaxRate,
     vatAmount,
     pitAmount,
     withholdingTax,
@@ -76,5 +80,7 @@ function calculateMerchantSettlement(order = {}, store = {}) {
 
 module.exports = {
   DEFAULT_COMMISSION_RATE,
+  HOUSEHOLD_VAT_RATE,
+  HOUSEHOLD_PIT_RATE,
   calculateMerchantSettlement
 };

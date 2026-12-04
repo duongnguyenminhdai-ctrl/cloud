@@ -387,6 +387,29 @@ exports.createVoucher = async (req, res) => {
       });
     }
 
+    const isAdmin = req.user && req.user.role === 'ADMIN';
+    let resolvedIssuerType = issuer_type || 'PLATFORM';
+    let resolvedStoreId = store_id || null;
+
+    if (!isAdmin) {
+      if (!store_id) {
+        return res.status(403).json({
+          success: false,
+          message: 'Chỉ Quản trị viên (ADMIN) mới được phép tạo Voucher toàn sàn (PLATFORM).'
+        });
+      }
+      const targetStore = await Restaurant.findById(store_id);
+      const callerId = String(req.user?.userId || req.user?.id || '');
+      if (!targetStore || String(targetStore.ownerId) !== callerId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Bạn không có quyền tạo mã giảm giá cho cửa hàng này.'
+        });
+      }
+      resolvedIssuerType = 'STORE';
+      resolvedStoreId = targetStore._id;
+    }
+
     const cleanCode = code.trim().toUpperCase();
     const existing = await Voucher.findOne({ code: cleanCode });
     if (existing) {
@@ -399,8 +422,8 @@ exports.createVoucher = async (req, res) => {
     const newVoucher = new Voucher({
       code: cleanCode,
       title: title || `Giảm ${discount_value}${discount_type === 'PERCENTAGE' ? '%' : 'đ'}`,
-      issuer_type: issuer_type || 'PLATFORM',
-      store_id: store_id || null,
+      issuer_type: resolvedIssuerType,
+      store_id: resolvedStoreId,
       city_code: (req.body.city_code || 'ALL').toLowerCase().trim(),
       discount_type,
       discount_value: Number(discount_value),

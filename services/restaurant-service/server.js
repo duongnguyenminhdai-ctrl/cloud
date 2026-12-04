@@ -1,5 +1,5 @@
 const app = require('./app');
-const connectDB = require('./db');
+const connectDB = require('./src/config/db');
 const { connectRabbitMQ } = require('./src/rabbitmq');
 const { startVoucherIncentiveWorker, startRealtimeOrderRelayWorker } = require('./src/workers/voucherIncentiveWorker');
 

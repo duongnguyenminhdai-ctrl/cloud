@@ -8,35 +8,21 @@ const { emitStoreUpdate, emitUserEvent } = require('../utils/realtimeHub');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 
 /**
- * Hàm hỗ trợ cộng 1.000 Xu cho người dùng (Thực hiện trực tiếp trên Atlas auth_db hoặc qua API)
+ * Hàm hỗ trợ cộng 1.000 Xu cho người dùng qua API nội bộ của Auth Service (x-internal-secret)
  */
 async function creditUserCoins(userId, amount = 1000, reason = 'REVIEW_REWARD', orderId = null) {
   if (process.env.NODE_ENV === 'test') {
     return 1000;
   }
   try {
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const authDb = mongoose.connection.useDb('auth_db');
-      const usersCol = authDb.collection('users');
-      const query = mongoose.isValidObjectId(userId) ? { _id: new mongoose.Types.ObjectId(userId) } : { _id: userId };
-      const updated = await usersCol.findOneAndUpdate(
-        query,
-        { $inc: { coins: amount } },
-        { returnDocument: 'after' }
-      );
-      if (updated && (updated.value?.coins !== undefined || updated.coins !== undefined)) {
-        return updated.value?.coins ?? updated.coins;
-      }
-    }
-  } catch (dbErr) {
-    console.warn('[Review] Cập nhật coins trực tiếp qua DB thất bại, fallback sang API:', dbErr.message);
-  }
-
-  try {
     const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
+    const headers = { 'Content-Type': 'application/json' };
+    if (process.env.INTERNAL_API_SECRET) {
+      headers['x-internal-secret'] = process.env.INTERNAL_API_SECRET;
+    }
     const resp = await fetch(`${authUrl}/api/v1/auth/coins/reward`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ userId, amount, reason, orderId })
     });
     const data = await resp.json();
@@ -66,7 +52,13 @@ exports.createReview = async (req, res) => {
       images,
       purchasedItem
     } = req.body;
-    const userId = (req.user && (req.user.userId || req.user.id)) || req.body.user_id || 'guest_user';
+    const userId = String(req.user?.userId || req.user?.id || '');
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Vui lòng đăng nhập tài khoản để gửi đánh giá.'
+      });
+    }
     const authorName = (req.user && req.user.name) || userName || 'Khách hàng FoodFast';
     const authorAvatar = (req.user && req.user.avatar) || userAvatar || '';
 
@@ -307,7 +299,10 @@ exports.getStoreReviews = async (req, res) => {
 exports.toggleLikeReview = async (req, res) => {
   try {
     const { reviewId } = req.params;
-    const userId = (req.user && (req.user.userId || req.user.id)) || req.body.user_id || 'anonymous';
+    const userId = String(req.user?.userId || req.user?.id || '');
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để thao tác.' });
+    }
 
     const review = await Review.findById(reviewId);
     if (!review) {
@@ -365,6 +360,17 @@ exports.replyReview = async (req, res) => {
     const review = await Review.findById(reviewId);
     if (!review) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy đánh giá' });
+    }
+
+    const callerId = String(req.user?.userId || req.user?.id || '');
+    if (req.user?.role !== 'ADMIN') {
+      const store = await Restaurant.findById(review.store_id);
+      if (!store || String(store.ownerId) !== callerId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Chỉ chủ cửa hàng của quán này mới có quyền phản hồi đánh giá.'
+        });
+      }
     }
 
     review.sellerReply = {

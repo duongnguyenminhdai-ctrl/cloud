@@ -212,13 +212,19 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
       Review.find = jest.fn().mockResolvedValue([{ rating: 5 }]);
       Restaurant.findByIdAndUpdate = jest.fn().mockResolvedValue({});
 
-      const res = await request(app).post('/api/v1/reviews').send({
-        order_id: 'ord_123456',
-        store_id: '65f9876543210fedcba54321',
-        user_id: 'user_001',
-        rating: 5,
-        comment: 'Món ăn rất ngon, giao nhanh!'
-      });
+      const jwt = require('jsonwebtoken');
+      const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
+      const reviewToken = jwt.sign({ userId: 'user_001', role: 'CUSTOMER', name: 'Khách A' }, JWT_SECRET);
+
+      const res = await request(app)
+        .post('/api/v1/reviews')
+        .set('Authorization', `Bearer ${reviewToken}`)
+        .send({
+          order_id: 'ord_123456',
+          store_id: '65f9876543210fedcba54321',
+          rating: 5,
+          comment: 'Món ăn rất ngon, giao nhanh!'
+        });
 
       expect(res.statusCode).toBe(201);
       expect(res.body.success).toBe(true);
