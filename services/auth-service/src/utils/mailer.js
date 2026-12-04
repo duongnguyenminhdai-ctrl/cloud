@@ -1,7 +1,8 @@
 const nodemailer = require('nodemailer');
+const crypto = require('crypto');
 
-const EMAIL_USER = process.env.EMAIL_USER || 'nguyenminhdaiduongtest1@gmail.com';
-const EMAIL_PASS = process.env.EMAIL_APP_PASS || process.env.EMAIL_APP_PASSWORD || 'nlqn ezsz ggjt wmnj';
+const EMAIL_USER = process.env.EMAIL_USER || '';
+const EMAIL_PASS = process.env.EMAIL_APP_PASS || process.env.EMAIL_APP_PASSWORD || '';
 
 // Google Apps Script Webhook URL (Bảo mật: Đọc từ biến môi trường, không lưu cứng trên Git)
 const GOOGLE_SCRIPT_WEBHOOK_URL = process.env.GOOGLE_SCRIPT_WEBHOOK_URL;
@@ -28,7 +29,7 @@ const transporter = nodemailer.createTransport({
  * Sinh ngẫu nhiên chuỗi OTP 6 chữ số (100000 - 999999)
  */
 function generateOTP() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 }
 
 /**

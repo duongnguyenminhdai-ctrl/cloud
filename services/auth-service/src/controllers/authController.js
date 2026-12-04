@@ -11,8 +11,31 @@ const {
 } = require('../utils/firebaseAdmin');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+const { resolveJwtSecret } = require('../middlewares/authMiddleware');
+const JWT_SECRET = resolveJwtSecret();
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '24h';
+const MAX_OTP_ATTEMPTS = 5;
+const otpFailedAttempts = new Map();
+
+function getOtpAttemptKey(type, email) {
+  return `${type}:${String(email).toLowerCase().trim()}`;
+}
+
+function resetOtpAttempts(type, email) {
+  otpFailedAttempts.delete(getOtpAttemptKey(type, email));
+}
+
+function recordFailedOtpAttempt(type, email) {
+  const key = getOtpAttemptKey(type, email);
+  const now = Date.now();
+  const entry = otpFailedAttempts.get(key);
+  if (!entry || entry.expireAt <= now) {
+    otpFailedAttempts.set(key, { count: 1, expireAt: now + 5 * 60 * 1000 });
+    return 1;
+  }
+  entry.count += 1;
+  return entry.count;
+}
 
 // Chuẩn hóa thông tin user trả về cho Client
 const formatAuthUser = (user) => ({
@@ -111,8 +134,9 @@ exports.sendOTP = async (req, res) => {
 
     // Lưu vào Redis / Memory Cache với TTL = 300 giây (5 phút)
     await saveOTP(otpType, cleanEmail, otp, 300);
+    resetOtpAttempts(otpType, cleanEmail);
 
-    // Gửi email qua Nodemailer Gmail (có timeout guard chống treo)
+    // Gửi email qua Nodemailer Gmail / Google Apps Script HTTPS (có timeout guard chống treo)
     let emailSent = false;
     try {
       const mailRes = await sendOTPEmail(cleanEmail, otp, otpType);
@@ -130,15 +154,22 @@ exports.sendOTP = async (req, res) => {
       });
     }
 
-    // Nếu môi trường máy chủ (như Render Cloud Free) chặn cổng SMTP ra ngoài:
-    console.log(`[authController] ℹ️ SMTP bị hạn chế trên máy chủ, cấp mã OTP trực tiếp cho ${cleanEmail}: [${otp}]`);
-    return res.status(200).json({
-      success: true,
-      message: `Hệ thống đã tạo mã OTP thành công cho ${cleanEmail}. Mã OTP: ${otp} (Thời hạn 5 phút).`,
-      email: cleanEmail,
-      type: otpType,
-      devOtp: otp,
-      smtpBlocked: true
+    // Chỉ cho phép trả devOtp khi bật rõ ràng ALLOW_DEV_OTP=true trên môi trường dev
+    if (process.env.ALLOW_DEV_OTP === 'true' && process.env.NODE_ENV !== 'production') {
+      return res.status(200).json({
+        success: true,
+        message: `[DEV MODE] Đã tạo mã OTP cho ${cleanEmail} (Thời hạn 5 phút).`,
+        email: cleanEmail,
+        type: otpType,
+        devOtp: otp,
+        smtpBlocked: true
+      });
+    }
+
+    await deleteOTP(otpType, cleanEmail);
+    return res.status(503).json({
+      success: false,
+      message: 'Hệ thống gửi email xác thực đang tạm gián đoạn. Vui lòng thử lại sau ít phút.'
     });
   } catch (error) {
     console.error('[authController] ❌ Lỗi gửi mã OTP:', error.message);
@@ -172,12 +203,22 @@ exports.verifyOTP = async (req, res) => {
     }
 
     if (storedOTP !== otp.toString().trim()) {
+      const attempts = recordFailedOtpAttempt(type, cleanEmail);
+      if (attempts >= MAX_OTP_ATTEMPTS) {
+        await deleteOTP(type, cleanEmail);
+        resetOtpAttempts(type, cleanEmail);
+        return res.status(429).json({
+          success: false,
+          message: 'Bạn đã nhập sai mã OTP quá 5 lần. Mã OTP đã bị hủy, vui lòng yêu cầu gửi lại mã mới.'
+        });
+      }
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không chính xác. Vui lòng kiểm tra lại.'
       });
     }
 
+    resetOtpAttempts(type, cleanEmail);
     return res.status(200).json({
       success: true,
       message: 'Xác thực mã OTP thành công!'
@@ -222,11 +263,22 @@ exports.register = async (req, res) => {
     }
 
     if (storedOTP !== otp.toString().trim()) {
+      const attempts = recordFailedOtpAttempt('REGISTER', cleanEmail);
+      if (attempts >= MAX_OTP_ATTEMPTS) {
+        await deleteOTP('REGISTER', cleanEmail);
+        resetOtpAttempts('REGISTER', cleanEmail);
+        return res.status(429).json({
+          success: false,
+          message: 'Bạn đã nhập sai mã OTP quá 5 lần. Mã OTP đã bị hủy, vui lòng yêu cầu gửi lại mã mới.'
+        });
+      }
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không chính xác. Vui lòng kiểm tra lại hòm thư.'
       });
     }
+
+    resetOtpAttempts('REGISTER', cleanEmail);
 
     // Kiểm tra trùng email trong MongoDB
     const existingUser = await User.findOne({ email: cleanEmail });
@@ -358,11 +410,22 @@ exports.resetPassword = async (req, res) => {
     }
 
     if (storedOTP !== otp.toString().trim()) {
+      const attempts = recordFailedOtpAttempt('FORGOT_PASSWORD', cleanEmail);
+      if (attempts >= MAX_OTP_ATTEMPTS) {
+        await deleteOTP('FORGOT_PASSWORD', cleanEmail);
+        resetOtpAttempts('FORGOT_PASSWORD', cleanEmail);
+        return res.status(429).json({
+          success: false,
+          message: 'Bạn đã nhập sai mã OTP quá 5 lần. Mã OTP đã bị hủy, vui lòng yêu cầu gửi lại mã mới.'
+        });
+      }
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không chính xác. Vui lòng kiểm tra lại.'
       });
     }
+
+    resetOtpAttempts('FORGOT_PASSWORD', cleanEmail);
 
     // Tìm kiếm user
     const user = await User.findOne({ email: cleanEmail });
@@ -1020,7 +1083,7 @@ exports.updateProfile = async (req, res) => {
           user.phone = norm.local;
 
           const isPhoneVerificationRequired = await getPhoneVerificationSetting();
-          if (!isPhoneVerificationRequired) {
+          if (!isPhoneVerificationRequired && !isFirebaseAdminConfigured()) {
             user.phoneVerified = true;
             user.phoneVerifiedAt = new Date();
             user.firebasePhoneUid = 'test_mode_' + norm.local;
@@ -1121,6 +1184,40 @@ exports.checkPhoneAvailable = async (req, res) => {
     });
   } catch (error) {
     return res.status(500).json({ success: false, available: false, message: 'Lỗi kiểm tra SĐT: ' + error.message });
+  }
+};
+
+// Nội bộ liên dịch vụ: Tra cứu người dùng theo SĐT (GET /api/v1/auth/internal/users/by-phone)
+exports.internalGetUserByPhone = async (req, res) => {
+  try {
+    const rawPhone = String(req.query.phone || '').trim();
+    const norm = normalizeVietnamPhone(rawPhone);
+    if (!norm.valid) {
+      return res.status(400).json({ success: false, message: norm.reason });
+    }
+
+    const userDoc = await User.findOne({ phone: norm.local });
+    if (!userDoc) {
+      return res.status(404).json({
+        success: false,
+        message: `Không tìm thấy tài khoản người dùng với số điện thoại ${norm.local}.`
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        _id: userDoc._id.toString(),
+        userId: userDoc._id.toString(),
+        name: userDoc.name || 'Người dùng',
+        phone: userDoc.phone,
+        email: userDoc.email || '',
+        avatar: userDoc.avatar || '',
+        phoneVerified: Boolean(userDoc.phoneVerified)
+      }
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi tra cứu người dùng nội bộ: ' + error.message });
   }
 };
 
@@ -1390,7 +1487,17 @@ exports.rewardCoins = async (req, res) => {
 // Sử dụng Xu trừ vào đơn hàng (POST /api/v1/auth/coins/deduct)
 exports.deductCoins = async (req, res) => {
   try {
-    const targetUserId = req.body.userId || req.user?.userId || req.user?.id;
+    const authUserId = req.user?.userId || req.user?.id;
+    const isAdmin = req.user?.role === 'ADMIN';
+
+    if (req.body.userId && String(req.body.userId) !== String(authUserId) && !isAdmin) {
+      return res.status(403).json({
+        success: false,
+        message: 'Quyền truy cập bị từ chối: Không được phép trừ xu của tài khoản khác.'
+      });
+    }
+
+    const targetUserId = isAdmin && req.body.userId ? req.body.userId : authUserId;
     const amount = Number(req.body.amount) || 0;
     const { orderId } = req.body;
 

@@ -42,7 +42,9 @@ async function connectRedis() {
   }
 }
 
-connectRedis().catch(() => {});
+if (process.env.NODE_ENV !== 'test') {
+  connectRedis().catch(() => {});
+}
 
 // Bộ nhớ đệm Memory Fallback phòng khi Redis gặp sự cố
 const memoryCache = new Map();

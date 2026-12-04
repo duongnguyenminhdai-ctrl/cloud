@@ -53,7 +53,7 @@ function createRateLimiter({ windowMs = 60000, max = 60, message = 'Quá nhiều
   const hits = new Map();
 
   // Dọn dẹp bộ nhớ định kỳ mỗi 5 phút
-  setInterval(() => {
+  const cleanupTimer = setInterval(() => {
     const now = Date.now();
     for (const [ip, data] of hits.entries()) {
       if (now - data.resetTime > windowMs) {
@@ -61,6 +61,9 @@ function createRateLimiter({ windowMs = 60000, max = 60, message = 'Quá nhiều
       }
     }
   }, 300000);
+  if (cleanupTimer && typeof cleanupTimer.unref === 'function') {
+    cleanupTimer.unref();
+  }
 
   return (req, res, next) => {
     // Không chặn test environment

@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const authController = require('../controllers/authController');
 const checkInController = require('../controllers/checkInController');
-const { verifyToken, requireAdmin } = require('../middlewares/authMiddleware');
+const { verifyToken, requireAdmin, verifyInternalOrAdmin } = require('../middlewares/authMiddleware');
 const { authRateLimiter, otpRateLimiter } = require('../middlewares/securityMiddleware');
 
 // 1. Gửi mã OTP (đăng ký hoặc quên mật khẩu) - Chống DoS OTP
@@ -186,6 +186,7 @@ router.get(
 
 router.post(
   ['/coins/reward', '/auth/coins/reward', '/api/auth/coins/reward', '/api/v1/auth/coins/reward'],
+  verifyInternalOrAdmin,
   authController.rewardCoins
 );
 
@@ -252,6 +253,18 @@ router.post(
 router.get(
   ['/checkin/verify-giam30k-eligibility', '/auth/checkin/verify-giam30k-eligibility', '/api/auth/checkin/verify-giam30k-eligibility', '/api/v1/auth/checkin/verify-giam30k-eligibility'],
   checkInController.verifyGiam30kEligibility
+);
+
+// Tra cứu thông tin user theo SĐT dành riêng cho giao tiếp nội bộ giữa các Microservices (như mời nhân viên quán)
+router.get(
+  [
+    '/internal/users/by-phone',
+    '/auth/internal/users/by-phone',
+    '/api/auth/internal/users/by-phone',
+    '/api/v1/auth/internal/users/by-phone'
+  ],
+  verifyInternalOrAdmin,
+  authController.internalGetUserByPhone
 );
 
 module.exports = router;
