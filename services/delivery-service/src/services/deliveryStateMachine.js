@@ -22,26 +22,6 @@ const VALID_TRANSITIONS = {
 };
 
 /**
- * Cập nhật trạng thái đơn hàng trực tiếp vào order_db nếu cùng kết nối MongoDB
- */
-async function updateOrderDirectly(orderId, status, driverInfo = null) {
-  try {
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const orderDb = mongoose.connection.useDb('order_db');
-      const updateData = { status, updatedAt: new Date() };
-      if (driverInfo) {
-        updateData.driver_info = driverInfo;
-      }
-      const query = mongoose.isValidObjectId(orderId) ? { _id: orderId } : { orderId: orderId.toString() };
-      await orderDb.collection('orders').updateOne(query, { $set: updateData });
-      console.log(`[delivery-service] 🔄 [DB Sync] Đã đồng bộ Order [${orderId}] sang [${status}]`);
-    }
-  } catch (err) {
-    console.warn(`[delivery-service] ⚠️ Không thể đồng bộ trực tiếp order_db:`, err.message);
-  }
-}
-
-/**
  * Tra cứu chuyến giao hàng theo ID bất kỳ (_id của Delivery hoặc order_id / orderId)
  */
 async function findDeliveryByAnyId(idOrOrderId) {
@@ -116,9 +96,6 @@ async function acceptDeliveryJob(idOrOrderId, driverData = {}) {
     throw error;
   }
 
-  // Đồng bộ order_db
-  await updateOrderDirectly(cleanId, 'DRIVER_ASSIGNED', driverInfoObj);
-
   // Bắn sự kiện RabbitMQ
   try {
     await publishEvent(DEFAULT_EXCHANGE, 'delivery.driver_assigned', {
@@ -157,9 +134,6 @@ async function pickUpDeliveryJob(idOrOrderId) {
     error.statusCode = 404;
     throw error;
   }
-
-  // Đồng bộ order_db
-  await updateOrderDirectly(cleanId, 'DELIVERING');
 
   // Bắn sự kiện RabbitMQ
   try {
@@ -200,9 +174,6 @@ async function completeDeliveryJob(idOrOrderId, options = {}) {
     error.statusCode = 404;
     throw error;
   }
-
-  // Đồng bộ order_db sang DELIVERED
-  await updateOrderDirectly(cleanId, 'DELIVERED');
 
   // Bắn sự kiện delivery.completed
   try {
@@ -277,7 +248,6 @@ module.exports = {
   pickUpDeliveryJob,
   completeDeliveryJob,
   updateDeliveryLocation,
-  updateOrderDirectly,
   DEFAULT_SIMULATED_DRIVER,
   VALID_TRANSITIONS
 };

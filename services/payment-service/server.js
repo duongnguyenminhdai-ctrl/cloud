@@ -1,6 +1,6 @@
 const app = require('./app');
 const mongoose = require('mongoose');
-const connectDB = require('./db');
+const connectDB = require('./src/config/db');
 const { connectRabbitMQ, publishEvent, consumeEvent, DEFAULT_EXCHANGE } = require('./src/rabbitmq');
 const Payment = require('./src/models/Payment');
 

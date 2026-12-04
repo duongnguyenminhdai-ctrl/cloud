@@ -1,4 +1,15 @@
 const request = require('supertest');
+const crypto = require('crypto');
+
+function signCustomerToken(userId = 'cust_pay_01', role = 'CUSTOMER') {
+  const secret = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ userId, role, exp: Math.floor(Date.now() / 1000) + 3600 })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+  return `${header}.${payload}.${sig}`;
+}
 
 // Mocking RabbitMQ, Payment Model và VNPay Service
 jest.mock('../src/rabbitmq', () => ({
@@ -45,6 +56,7 @@ describe('Payment Service - Unit Tests (Jest + Supertest)', () => {
     it('Sinh URL thanh toán VNPay hợp lệ (200)', async () => {
       const res = await request(app)
         .post('/api/v1/payments/create-vnpay-url')
+        .set('Authorization', `Bearer ${signCustomerToken()}`)
         .send({
           orderId: 'order_vnpay_123',
           amount: 150000,

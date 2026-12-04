@@ -5,7 +5,6 @@ const {
   acceptDeliveryJob,
   pickUpDeliveryJob,
   completeDeliveryJob,
-  updateOrderDirectly,
   DEFAULT_SIMULATED_DRIVER
 } = require('../services/deliveryStateMachine');
 
@@ -72,7 +71,6 @@ async function startDeliverySimulation(orderId, options = {}) {
   });
 
   const savedDelivery = await delivery.save();
-  await updateOrderDirectly(cleanOrderId, 'FINDING_DRIVER');
 
   try {
     await publishEvent(DEFAULT_EXCHANGE, 'delivery.created', {
@@ -151,7 +149,21 @@ async function startDeliverySimulation(orderId, options = {}) {
  */
 async function handleOrderPaid(eventData) {
   try {
-    const orderId = eventData.orderId || eventData.order_id || eventData._id;
+    const orderId = String(eventData.orderId || eventData.order_id || eventData._id || '').trim();
+    if (!orderId) return null;
+
+    // Chống tạo trùng bản ghi vận đơn khi nhận đồng thời order.paid & payment.success
+    if (typeof Delivery.findOne === 'function') {
+      const existingQuery = Delivery.findOne({ orderId });
+      const existing =
+        existingQuery && typeof existingQuery.lean === 'function'
+          ? await existingQuery.lean()
+          : await existingQuery;
+      if (existing && existing._id) {
+        return existing;
+      }
+    }
+
     console.log(`[delivery-service] 🔔 Nhận sự kiện order.paid: Đơn [${orderId}] kích hoạt quy trình giao hàng!`);
     return await startDeliverySimulation(orderId);
   } catch (err) {
@@ -168,6 +180,5 @@ module.exports = {
   handleOrderPaid,
   handlePaymentSuccess,
   startDeliverySimulation,
-  updateOrderDirectly,
   SIMULATED_DRIVERS
 };

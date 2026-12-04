@@ -2,12 +2,42 @@ const Payment = require('../models/Payment');
 const { createVNPayUrl, verifyVNPayReturn } = require('../services/vnpayService');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 
-// 1. Lấy danh sách lịch sử thanh toán (GET /payments)
+async function fetchOrderForVerification(orderId) {
+  if (!orderId || typeof fetch !== 'function') return null;
+  const orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:3002';
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3000);
+    const headers = { Accept: 'application/json' };
+    if (process.env.INTERNAL_API_SECRET) {
+      headers['x-internal-secret'] = process.env.INTERNAL_API_SECRET;
+    }
+    const resp = await fetch(`${orderServiceUrl}/api/v1/orders/${encodeURIComponent(String(orderId))}`, {
+      headers,
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+    if (resp && resp.ok) {
+      const payload = await resp.json();
+      return payload?.data || null;
+    }
+  } catch {}
+  return null;
+}
+
+// 1. Lấy danh sách lịch sử thanh toán (GET /payments - Chỉ ADMIN, có phân trang)
 exports.getAllPayments = async (req, res) => {
   try {
-    const payments = await Payment.find().sort({ createdAt: -1 });
+    const limit = Math.min(Math.max(1, Number(req.query.limit) || 50), 100);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const skip = (page - 1) * limit;
+
+    const query = Payment.find().sort({ createdAt: -1 });
+    const payments = typeof query.skip === 'function' ? await query.skip(skip).limit(limit) : await query;
     return res.status(200).json({
       success: true,
+      page,
+      limit,
       count: payments.length,
       data: payments
     });
@@ -58,10 +88,47 @@ exports.createVNPayPaymentUrl = async (req, res) => {
       });
     }
 
+    const requestedAmount = Number(amount);
+    if (isNaN(requestedAmount) || requestedAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Số tiền thanh toán phải lớn hơn 0'
+      });
+    }
+
+    // Đối chiếu tổng tiền đơn hàng thực tế từ order-service để chống sửa số tiền (Amount Tampering)
+    const verifiedOrder = await fetchOrderForVerification(orderId);
+    let authoritativeAmount = requestedAmount;
+    if (verifiedOrder) {
+      const callerId = String(req.user?.userId || req.user?.id || '');
+      if (
+        req.user?.role !== 'ADMIN' &&
+        verifiedOrder.customerId &&
+        callerId &&
+        String(verifiedOrder.customerId) !== callerId
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: 'Bạn không có quyền khởi tạo thanh toán cho đơn hàng của người khác.'
+        });
+      }
+
+      const orderTotal = Number(verifiedOrder.totalPrice);
+      if (!isNaN(orderTotal) && orderTotal > 0 && requestedAmount !== orderTotal) {
+        return res.status(400).json({
+          success: false,
+          message: `Số tiền thanh toán (${requestedAmount}đ) không khớp với tổng tiền đơn hàng thực tế (${orderTotal}đ).`
+        });
+      }
+      if (!isNaN(orderTotal) && orderTotal > 0) {
+        authoritativeAmount = orderTotal;
+      }
+    }
+
     // Tạo VNPay payment URL
     const paymentUrl = createVNPayUrl(req, {
       orderId,
-      amount,
+      amount: authoritativeAmount,
       orderInfo: orderInfo || `Thanh toan don hang ${orderId}`,
       bankCode
     });
@@ -71,7 +138,7 @@ exports.createVNPayPaymentUrl = async (req, res) => {
       { orderId: orderId.toString() },
       {
         orderId: orderId.toString(),
-        amount: Number(amount),
+        amount: authoritativeAmount,
         status: 'PENDING',
         paymentMethod: 'VNPAY',
         transactionId: `VNP-${Date.now()}`
@@ -86,7 +153,7 @@ exports.createVNPayPaymentUrl = async (req, res) => {
       message: 'Tạo URL thanh toán VNPay thành công',
       paymentUrl,
       orderId,
-      amount
+      amount: authoritativeAmount
     });
   } catch (error) {
     console.error('[paymentController] ❌ Lỗi tạo link thanh toán VNPay:', error.message);
@@ -120,6 +187,19 @@ exports.vnpayReturn = async (req, res) => {
     if (!isValid) {
       console.error('[paymentController] ❌ Sai chữ ký bảo mật (Checksum Failed)!');
       return res.redirect(`${frontendUrl}/orders/${orderId || 'unknown'}?payment=failed&reason=checksum_failed`);
+    }
+
+    // Đối chiếu số tiền từ VNPay callback với bản ghi Payment PENDING trong DB
+    const existingPayment = await Payment.findOne({ orderId: orderId.toString() });
+    if (
+      existingPayment &&
+      Number(existingPayment.amount) > 0 &&
+      Number(amount) !== Number(existingPayment.amount)
+    ) {
+      console.error(
+        `[paymentController] ❌ Sai lệch số tiền thanh toán đơn [${orderId}]: DB=${existingPayment.amount}, VNPay=${amount}`
+      );
+      return res.redirect(`${frontendUrl}/orders/${orderId}?payment=failed&reason=amount_mismatch`);
     }
 
     // vnp_ResponseCode === '00' là Thành công
