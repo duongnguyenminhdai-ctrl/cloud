@@ -6,8 +6,30 @@ const {
   pickUpDeliveryJob,
   completeDeliveryJob,
   updateOrderDirectly,
+  findDeliveryByAnyId,
   DEFAULT_SIMULATED_DRIVER
 } = require('../services/deliveryStateMachine');
+
+// Lưu giữ danh sách timer đang chạy theo orderId để có thể hủy ngay nếu đơn bị Hủy hoặc Tài xế nhận thủ công
+const activeSimTimers = new Map();
+
+function registerSimTimer(orderId, timerId) {
+  if (!orderId || !timerId) return;
+  const key = String(orderId);
+  const existing = activeSimTimers.get(key) || [];
+  existing.push(timerId);
+  activeSimTimers.set(key, existing);
+}
+
+function cancelDeliverySimulation(orderId) {
+  if (!orderId) return;
+  const key = String(orderId).trim();
+  const timers = activeSimTimers.get(key);
+  if (Array.isArray(timers)) {
+    timers.forEach((t) => clearTimeout(t));
+    activeSimTimers.delete(key);
+  }
+}
 
 // Danh sách tài xế đối tác giả lập
 const SIMULATED_DRIVERS = [
@@ -111,52 +133,187 @@ async function startDeliverySimulation(orderId, options = {}) {
   // =========================================================================
   // BƯỚC 2: Gán tài xế giả lập (sau 3 giây) -> DRIVER_ASSIGNED
   // =========================================================================
-  setTimeout(async () => {
-    try {
-      const selectedDriver = options.driver || SIMULATED_DRIVERS[0];
-      console.log(`[delivery-service] 🛵 [Bước 2 - +3s] Gán tài xế [${selectedDriver.name}] cho đơn [${cleanOrderId}]`);
-
-      await acceptDeliveryJob(cleanOrderId, selectedDriver);
-
-      // =======================================================================
-      // BƯỚC 3: Chuyển sang Đang giao hàng (sau 7 giây tiếp theo) -> DELIVERING
-      // =======================================================================
-      setTimeout(async () => {
-        try {
-          console.log(`[delivery-service] ⚡ [Bước 3 - +7s] Tài xế đang giao đơn [${cleanOrderId}]`);
-
-          await pickUpDeliveryJob(cleanOrderId);
-
-          // ===================================================================
-          // BƯỚC 4: Hoàn tất giao hàng (sau 10 giây tiếp theo) -> COMPLETED / DELIVERED
-          // ===================================================================
-          setTimeout(async () => {
-            try {
-              console.log(`[delivery-service] 🎉 [Bước 4 - +10s] Đã hoàn tất giao hàng đơn [${cleanOrderId}]!`);
-
-              const completeStatus = options.completeStatus || 'DELIVERED';
-              await completeDeliveryJob(cleanOrderId, { status: completeStatus });
-
-            } catch (err4) {
-              console.error(`[delivery-service] ❌ Lỗi Bước 4 (COMPLETED):`, err4.message);
-            }
-          }, step4Delay);
-
-        } catch (err3) {
-          console.error(`[delivery-service] ❌ Lỗi Bước 3 (DELIVERING):`, err3.message);
-        }
-      }, step3Delay);
-
-    } catch (err2) {
-      console.error(`[delivery-service] ❌ Lỗi Bước 2 (DRIVER_ASSIGNED):`, err2.message);
-    }
-  }, step2Delay);
+  scheduleRemainingSimulationSteps(cleanOrderId, options, step2Delay, step3Delay, step4Delay);
 
   return savedDelivery;
 }
 
+function scheduleRemainingSimulationSteps(cleanOrderId, options = {}, step2Delay = 3000, step3Delay = 7000, step4Delay = 10000) {
+  cancelDeliverySimulation(cleanOrderId);
+
+  const t2 = setTimeout(async () => {
+    try {
+      const selectedDriver = options.driver || SIMULATED_DRIVERS[0];
+      console.log(`[delivery-service] 🛵 [Bước 2] Gán tài xế [${selectedDriver.name}] cho đơn [${cleanOrderId}]`);
+
+      await acceptDeliveryJob(cleanOrderId, selectedDriver);
+
+      const t3 = setTimeout(async () => {
+        try {
+          console.log(`[delivery-service] ⚡ [Bước 3] Tài xế đang giao đơn [${cleanOrderId}]`);
+          await pickUpDeliveryJob(cleanOrderId);
+
+          const t4 = setTimeout(async () => {
+            try {
+              console.log(`[delivery-service] 🎉 [Bước 4] Đã hoàn tất giao hàng đơn [${cleanOrderId}]!`);
+              const completeStatus = options.completeStatus || 'DELIVERED';
+              await completeDeliveryJob(cleanOrderId, { status: completeStatus });
+            } catch (err4) {
+              console.error(`[delivery-service] ❌ Lỗi Bước 4 (COMPLETED):`, err4.message);
+            } finally {
+              activeSimTimers.delete(String(cleanOrderId));
+            }
+          }, step4Delay);
+          if (typeof t4.unref === 'function') t4.unref();
+          registerSimTimer(cleanOrderId, t4);
+        } catch (err3) {
+          console.error(`[delivery-service] ❌ Lỗi Bước 3 (DELIVERING):`, err3.message);
+        }
+      }, step3Delay);
+      if (typeof t3.unref === 'function') t3.unref();
+      registerSimTimer(cleanOrderId, t3);
+    } catch (err2) {
+      console.error(`[delivery-service] ❌ Lỗi Bước 2 (DRIVER_ASSIGNED):`, err2.message);
+    }
+  }, step2Delay);
+  if (typeof t2.unref === 'function') t2.unref();
+  registerSimTimer(cleanOrderId, t2);
+}
+
 /**
- * Handler khi nhận event order.paid hoặc payment.success từ RabbitMQ
+ * Kích hoạt mô phỏng tài xế theo yêu cầu (Phương án B - Admin/Driver bấm "Mô phỏng giao hàng")
+ */
+async function triggerSimulationForExistingDelivery(idOrOrderId, options = {}) {
+  const cleanId = (idOrOrderId || '').toString().trim();
+  let delivery = await findDeliveryByAnyId(cleanId);
+
+  if (!delivery) {
+    // Trường hợp đơn ở trạng thái FINDING_DRIVER nhưng chưa có bản ghi delivery (vd: đơn cũ hoặc RabbitMQ vừa reconnect)
+    const created = await startDeliverySimulation(cleanId, { enableSimulation: false });
+    delivery = created;
+  }
+
+  const resolvedOrderId = String(delivery.orderId || delivery.order_id || cleanId);
+  if (['COMPLETED', 'DELIVERED', 'CANCELLED'].includes(delivery.status)) {
+    const err = new Error(`Chuyến giao hàng đang ở trạng thái ${delivery.status}, không thể mô phỏng tiếp.`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  if (delivery.status === 'FINDING_DRIVER' || delivery.status === 'PENDING') {
+    scheduleRemainingSimulationSteps(
+      resolvedOrderId,
+      options,
+      options.step2Delay ?? 2000,
+      options.step3Delay ?? 4000,
+      options.step4Delay ?? 5000
+    );
+    return { delivery, scheduled: true, mode: 'FULL_FROM_FINDING' };
+  }
+
+  if (delivery.status === 'DRIVER_ASSIGNED') {
+    cancelDeliverySimulation(resolvedOrderId);
+    const t3 = setTimeout(async () => {
+      try {
+        await pickUpDeliveryJob(resolvedOrderId);
+        const t4 = setTimeout(async () => {
+          try {
+            await completeDeliveryJob(resolvedOrderId, { status: options.completeStatus || 'DELIVERED' });
+          } finally {
+            activeSimTimers.delete(resolvedOrderId);
+          }
+        }, options.step4Delay ?? 5000);
+        if (typeof t4.unref === 'function') t4.unref();
+        registerSimTimer(resolvedOrderId, t4);
+      } catch (e) {
+        console.error('[delivery-service] Lỗi mô phỏng từ DRIVER_ASSIGNED:', e.message);
+      }
+    }, options.step3Delay ?? 3000);
+    if (typeof t3.unref === 'function') t3.unref();
+    registerSimTimer(resolvedOrderId, t3);
+    return { delivery, scheduled: true, mode: 'FROM_ASSIGNED' };
+  }
+
+  if (delivery.status === 'PICKED_UP' || delivery.status === 'DELIVERING') {
+    cancelDeliverySimulation(resolvedOrderId);
+    const t4 = setTimeout(async () => {
+      try {
+        await completeDeliveryJob(resolvedOrderId, { status: options.completeStatus || 'DELIVERED' });
+      } finally {
+        activeSimTimers.delete(resolvedOrderId);
+      }
+    }, options.step4Delay ?? 4000);
+    if (typeof t4.unref === 'function') t4.unref();
+    registerSimTimer(resolvedOrderId, t4);
+    return { delivery, scheduled: true, mode: 'FROM_DELIVERING' };
+  }
+
+  return { delivery, scheduled: false };
+}
+
+/**
+ * Handler chính của Phương án B: Chỉ kích hoạt giao vận KHI Chủ quán báo đã nấu xong (order.ready)
+ */
+async function handleOrderReady(orderData = {}) {
+  try {
+    const orderId = orderData.orderId || orderData.order_id || orderData._id;
+    if (!orderId) return null;
+
+    const autoSimAfterReady =
+      String(process.env.ENABLE_DELIVERY_SIMULATION || '').toLowerCase() === 'true';
+
+    console.log(
+      `[delivery-service] 🍳 Nhận sự kiện order.ready cho đơn [${orderId}] -> Mở tìm tài xế (autoSim=${autoSimAfterReady})`
+    );
+
+    return await startDeliverySimulation(orderId, {
+      enableSimulation: autoSimAfterReady,
+      pickup_address: {
+        address: orderData.restaurantName || 'Cửa hàng đối tác FoodFast',
+        lat: 10.7769,
+        lng: 106.7009
+      },
+      dropoff_address: {
+        address: orderData.deliveryAddress || 'Địa chỉ nhận hàng',
+        lat: 10.7769,
+        lng: 106.7009
+      }
+    });
+  } catch (err) {
+    console.error('[delivery-service] ❌ Lỗi xử lý order.ready:', err.message);
+    throw err;
+  }
+}
+
+/**
+ * Handler khi nhận event order.cancelled -> Dừng mô phỏng & đóng chuyến Delivery nếu chưa lấy món
+ */
+async function handleOrderCancelled(cancelData = {}) {
+  try {
+    const orderId = cancelData.orderId || cancelData.order_id || cancelData._id;
+    if (!orderId) return null;
+    const cleanOrderId = String(orderId).trim();
+    cancelDeliverySimulation(cleanOrderId);
+
+    const existing = await findDeliveryByAnyId(cleanOrderId);
+    if (existing && ['PENDING', 'FINDING_DRIVER', 'DRIVER_ASSIGNED'].includes(existing.status)) {
+      const updated = await Delivery.findOneAndUpdate(
+        { _id: existing._id, status: { $in: ['PENDING', 'FINDING_DRIVER', 'DRIVER_ASSIGNED'] } },
+        { $set: { status: 'CANCELLED', updatedAt: new Date(), updated_at: new Date() } },
+        { new: true }
+      );
+      console.log(`[delivery-service] 🛑 Đã hủy chuyến giao cho đơn [${cleanOrderId}] do đơn bị hủy.`);
+      return updated;
+    }
+    return existing;
+  } catch (err) {
+    console.error('[delivery-service] ❌ Lỗi xử lý order.cancelled:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Handler tương thích ngược (chỉ dùng cho unit test legacy)
  */
 async function handleOrderPaid(eventData) {
   try {
@@ -174,9 +331,13 @@ async function handlePaymentSuccess(paymentData) {
 }
 
 module.exports = {
+  handleOrderReady,
+  handleOrderCancelled,
   handleOrderPaid,
   handlePaymentSuccess,
   startDeliverySimulation,
+  triggerSimulationForExistingDelivery,
+  cancelDeliverySimulation,
   updateOrderDirectly,
   SIMULATED_DRIVERS
 };

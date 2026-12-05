@@ -20,9 +20,11 @@ jest.mock('../src/rabbitmq', () => ({
 
 jest.mock('../src/models/Order', () => ({
   findById: jest.fn(),
-  find: jest.fn()
+  find: jest.fn(),
+  findOneAndUpdate: jest.fn().mockResolvedValue({ _id: 'ord_refund_ok', coinsRefunded: true })
 }));
 
+const { publishEvent, DEFAULT_EXCHANGE } = require('../src/rabbitmq');
 const Order = require('../src/models/Order');
 const app = require('../app');
 
@@ -35,13 +37,17 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
   const outsiderToken = signTestJwt({ userId: outsiderId, role: 'USER' });
 
   const mockRestaurantFindOne = jest.fn();
+  const mockUserFindOneAndUpdate = jest.fn().mockResolvedValue({ value: { coins: 5000 } });
 
   beforeEach(() => {
     jest.clearAllMocks();
     mongoose.connection.readyState = 1;
     mongoose.connection.useDb = jest.fn().mockReturnValue({
-      collection: jest.fn().mockReturnValue({
-        findOne: mockRestaurantFindOne
+      collection: jest.fn((name) => {
+        if (name === 'users') {
+          return { findOneAndUpdate: mockUserFindOneAndUpdate };
+        }
+        return { findOne: mockRestaurantFindOne };
       })
     });
   });
@@ -136,5 +142,131 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
     expect(resModify.statusCode).toBe(200);
     expect(orderDoc.isModifiedByMerchant).toBe(true);
     expect(orderDoc.totalPrice).toBe(65000);
+  });
+
+  it('Quán bấm Đã nấu xong (FINDING_DRIVER) phát sự kiện order.ready sang Delivery Service', async () => {
+    const orderDoc = {
+      _id: 'ord_ready_1',
+      restaurantId: storeId,
+      restaurantName: 'Quán Test',
+      customerId: 'buyer_99',
+      status: 'PREPARING',
+      paymentMethod: 'COD',
+      paymentStatus: 'COD',
+      deliveryAddress: '123 Lê Lợi',
+      items: [{ name: 'Cơm Tấm', price: 50000, quantity: 1 }],
+      save: jest.fn().mockResolvedValue(true)
+    };
+    Order.findById.mockResolvedValue(orderDoc);
+    mockRestaurantFindOne.mockResolvedValue({ _id: storeId, ownerId });
+
+    const res = await request(app)
+      .put('/api/v1/orders/ord_ready_1/status')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'FINDING_DRIVER' });
+
+    expect(res.statusCode).toBe(200);
+    expect(publishEvent).toHaveBeenCalledWith(
+      DEFAULT_EXCHANGE,
+      'order.ready',
+      expect.objectContaining({
+        orderId: 'ord_ready_1',
+        restaurantId: storeId,
+        deliveryAddress: '123 Lê Lợi'
+      })
+    );
+  });
+
+  it('Khách hàng hủy đơn khi PENDING được hoàn Xu và phát order.cancelled; bị chặn 400 nếu quán đã PREPARING', async () => {
+    const pendingOrder = {
+      _id: 'ord_cancel_cust_1',
+      restaurantId: storeId,
+      customerId: outsiderId,
+      status: 'PENDING',
+      paymentMethod: 'VNPAY',
+      paymentStatus: 'PAID',
+      coinDiscount: 2000,
+      coinsRefunded: false,
+      items: [{ name: 'Bún Bò', price: 50000, quantity: 1 }],
+      save: jest.fn().mockResolvedValue(true)
+    };
+    Order.findById.mockResolvedValue(pendingOrder);
+    mockRestaurantFindOne.mockResolvedValue(null);
+
+    const okRes = await request(app)
+      .put('/api/v1/orders/ord_cancel_cust_1/status')
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .send({ status: 'CANCELLED', cancelReason: 'Đặt nhầm món' });
+
+    expect(okRes.statusCode).toBe(200);
+    expect(pendingOrder.status).toBe('CANCELLED');
+    expect(pendingOrder.cancelledBy).toBe('CUSTOMER');
+    expect(pendingOrder.paymentStatus).toBe('REFUND_PENDING');
+    expect(pendingOrder.coinsRefunded).toBe(true);
+    expect(mockUserFindOneAndUpdate).toHaveBeenCalledWith(
+      expect.any(Object),
+      { $inc: { coins: 2000 } },
+      expect.any(Object)
+    );
+    expect(publishEvent).toHaveBeenCalledWith(
+      DEFAULT_EXCHANGE,
+      'order.cancelled',
+      expect.objectContaining({ orderId: 'ord_cancel_cust_1', cancelledBy: 'CUSTOMER' })
+    );
+
+    const preparingOrder = {
+      _id: 'ord_cancel_cust_2',
+      restaurantId: storeId,
+      customerId: outsiderId,
+      status: 'PREPARING',
+      save: jest.fn().mockResolvedValue(true)
+    };
+    Order.findById.mockResolvedValue(preparingOrder);
+    const blockedRes = await request(app)
+      .put('/api/v1/orders/ord_cancel_cust_2/status')
+      .set('Authorization', `Bearer ${outsiderToken}`)
+      .send({ status: 'CANCELLED' });
+
+    expect(blockedRes.statusCode).toBe(400);
+  });
+
+  it('Chủ quán từ chối đơn PENDING/PREPARING thành công, nhưng bị chặn 400 nếu tài xế đang DELIVERING', async () => {
+    const newOrder = {
+      _id: 'ord_cancel_merch_1',
+      restaurantId: storeId,
+      customerId: 'buyer_99',
+      status: 'PENDING',
+      paymentMethod: 'COD',
+      paymentStatus: 'COD',
+      coinDiscount: 0,
+      save: jest.fn().mockResolvedValue(true)
+    };
+    Order.findById.mockResolvedValue(newOrder);
+    mockRestaurantFindOne.mockResolvedValue({ _id: storeId, ownerId });
+
+    const resMerchantCancel = await request(app)
+      .put('/api/v1/orders/ord_cancel_merch_1/status')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'CANCELLED', cancelReason: 'Quán hết nguyên liệu' });
+
+    expect(resMerchantCancel.statusCode).toBe(200);
+    expect(newOrder.status).toBe('CANCELLED');
+    expect(newOrder.cancelledBy).toBe('MERCHANT');
+    expect(newOrder.cancelReason).toBe('Quán hết nguyên liệu');
+
+    const deliveringOrder = {
+      _id: 'ord_cancel_merch_2',
+      restaurantId: storeId,
+      customerId: 'buyer_99',
+      status: 'DELIVERING',
+      save: jest.fn().mockResolvedValue(true)
+    };
+    Order.findById.mockResolvedValue(deliveringOrder);
+    const blockedMerchant = await request(app)
+      .put('/api/v1/orders/ord_cancel_merch_2/status')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'CANCELLED' });
+
+    expect(blockedMerchant.statusCode).toBe(400);
   });
 });

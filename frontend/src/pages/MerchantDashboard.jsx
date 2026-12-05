@@ -30,6 +30,7 @@ import {
   HelpCircle,
   Eye,
   CheckCircle2,
+  XCircle,
   AlertTriangle,
   Lock,
   Wallet,
@@ -140,7 +141,10 @@ export default function MerchantDashboard() {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [showOrderModal, setShowOrderModal] = useState(false);
   const [showModifyModal, setShowModifyModal] = useState(false);
+  const [modifyModalMode, setModifyModalMode] = useState('modify'); // 'modify' | 'cancel'
   const [modifyReason, setModifyReason] = useState('Món đã hết'); // 'Món đã hết' | 'Sai giá món'
+  const [merchantCancelReason, setMerchantCancelReason] = useState('Quán hết món / hết nguyên liệu');
+  const [cancellingMerchantOrder, setCancellingMerchantOrder] = useState(false);
   const [modifyingItems, setModifyingItems] = useState([]);
 
   // =========================================================================
@@ -743,12 +747,40 @@ export default function MerchantDashboard() {
     }
   };
 
-  // Mở modal Chỉnh sửa đơn do Hết món / Sai giá (Image 2)
-  const handleOpenModifyModal = (order) => {
+  // Mở modal Chỉnh sửa đơn hoặc Từ chối / Hủy đơn
+  const handleOpenModifyModal = (order, defaultMode = 'modify') => {
     setSelectedOrder(order);
     setModifyingItems(order.items ? JSON.parse(JSON.stringify(order.items)) : []);
     setModifyReason('Món đã hết');
+    setMerchantCancelReason('Quán hết món / hết nguyên liệu');
+    setModifyModalMode(defaultMode);
     setShowModifyModal(true);
+  };
+
+  // Chủ quán xác nhận từ chối / hủy toàn bộ đơn hàng
+  const handleConfirmMerchantCancelOrder = async () => {
+    if (!selectedOrder) return;
+    setCancellingMerchantOrder(true);
+    try {
+      await orderApi.updateStatus(selectedOrder._id, {
+        status: 'CANCELLED',
+        cancelReason: merchantCancelReason.trim() || 'Quán từ chối đơn / Hết món'
+      });
+      showToast('Đã từ chối / hủy đơn hàng và thông báo hoàn trả cho khách hàng!');
+      setShowModifyModal(false);
+      setSelectedOrder(null);
+      fetchOrders();
+      fetchStoreData?.();
+      publishRealtimeSignal('order', {
+        type: 'order.updated',
+        orderId: selectedOrder._id,
+        status: 'CANCELLED'
+      });
+    } catch (err) {
+      alert('Không thể hủy đơn: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setCancellingMerchantOrder(false);
+    }
   };
 
   // Xóa một món hết khỏi đơn hàng
@@ -2082,6 +2114,7 @@ export default function MerchantDashboard() {
                   const isPreparing = ['CONFIRMED', 'PREPARING'].includes(ord.status);
                   const isDelivering = ['READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(ord.status);
                   const isDelivered = ['COMPLETED', 'DELIVERED'].includes(ord.status);
+                  const isCancelled = ord.status === 'CANCELLED';
 
                   // Tính tài chính đơn hàng theo công thức FoodFast Partner & Thuế Hộ Kinh Doanh
                   const settlement = calculateMerchantSettlement(ord, store);
@@ -2090,40 +2123,64 @@ export default function MerchantDashboard() {
                     <div
                       key={ord._id}
                       className={`bg-white dark:bg-slate-800/90 rounded-2xl p-4 border transition-all space-y-3.5 shadow-2xs ${
-                        isNew ? 'border-orange-500 shadow-orange-500/10' : 'border-[rgba(154,106,62,0.18)] dark:border-slate-700'
+                        isNew ? 'border-orange-500 shadow-orange-500/10' : isCancelled ? 'border-rose-500/30 opacity-85' : 'border-[rgba(154,106,62,0.18)] dark:border-slate-700'
                       }`}
                     >
                       {/* Header đơn */}
-                      <div className="flex items-center justify-between border-b border-[rgba(154,106,62,0.15)] dark:border-slate-700 pb-2.5">
-                        <div className="flex items-center gap-2">
+                      <div className="flex items-center justify-between border-b border-[rgba(154,106,62,0.15)] dark:border-slate-700 pb-2.5 gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="px-2 py-0.5 rounded-md bg-orange-500/20 text-orange-600 dark:text-orange-400 font-black text-xs">
                             #{ord._id?.slice(-6).toUpperCase()}
                           </span>
                           <span className="text-xs text-[#7d7165] dark:text-slate-400">
                             {new Date(ord.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#f2ece1] dark:bg-slate-700 text-[#6e5c4a] dark:text-slate-300">
+                            {ord.paymentMethod === 'COD' ? '💵 COD' : '💳 VNPay đã trả'}
+                          </span>
                         </div>
                         {isNew && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-orange-600 text-white text-[11px] font-bold animate-pulse">
+                          <span className="px-2.5 py-0.5 rounded-full bg-orange-600 text-white text-[11px] font-bold animate-pulse shrink-0">
                             Đơn mới cần nhận
                           </span>
                         )}
                         {isPreparing && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-700 dark:text-blue-400 text-[11px] font-bold">
+                          <span className="px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-700 dark:text-blue-400 text-[11px] font-bold shrink-0">
                             Đang làm món
                           </span>
                         )}
                         {isDelivering && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[11px] font-bold">
-                            Tài xế đang giao
+                          <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[11px] font-bold shrink-0">
+                            {ord.status === 'FINDING_DRIVER' || ord.status === 'READY'
+                              ? 'Đang tìm tài xế...'
+                              : ord.status === 'DRIVER_ASSIGNED'
+                              ? 'Tài xế đang tới lấy'
+                              : 'Tài xế đang giao'}
                           </span>
                         )}
                         {isDelivered && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold">
+                          <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold shrink-0">
                             Đã giao thành công
                           </span>
                         )}
+                        {isCancelled && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-700 dark:text-rose-400 text-[11px] font-bold shrink-0">
+                            Đã hủy
+                          </span>
+                        )}
                       </div>
+
+                      {isCancelled && ord.cancelReason && (
+                        <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2">
+                          <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                          <div>
+                            <span className="font-bold">
+                              {ord.cancelledBy === 'CUSTOMER' ? 'Khách hàng hủy: ' : ord.cancelledBy === 'MERCHANT' ? 'Quán đã từ chối: ' : 'Đã hủy: '}
+                            </span>
+                            <span>{ord.cancelReason}</span>
+                          </div>
+                        </div>
+                      )}
 
                       {/* Ghi chú của khách hàng (Đóng khung cam nổi bật - Image 1) */}
                       {ord.driverNote && (
@@ -2282,12 +2339,21 @@ export default function MerchantDashboard() {
                         )}
 
                         {isPreparing && (
-                          <button
-                            onClick={() => handleReadyOrder(ord._id)}
-                            className="w-full py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold text-xs shadow-md transition-all cursor-pointer"
-                          >
-                            Đã nấu xong - Báo tài xế lấy món
-                          </button>
+                          <>
+                            <button
+                              onClick={() => handleReadyOrder(ord._id)}
+                              className="flex-1 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold text-xs shadow-md transition-all cursor-pointer"
+                            >
+                              Đã nấu xong - Báo tài xế lấy món
+                            </button>
+                            <button
+                              onClick={() => handleOpenModifyModal(ord, 'cancel')}
+                              className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/50 dark:hover:bg-rose-950 dark:text-rose-400 border border-rose-200 dark:border-rose-800/50 rounded-xl font-bold text-xs transition-colors cursor-pointer shrink-0"
+                              title="Hủy đơn trong trường hợp bếp gặp sự cố"
+                            >
+                              Hủy đơn
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -3360,77 +3426,158 @@ export default function MerchantDashboard() {
       {/* ===================================================================== */}
       {showModifyModal && selectedOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
-                <h3 className="font-bold text-white text-base">Chỉnh sửa đơn hàng</h3>
+                <h3 className="font-bold text-white text-base">
+                  {modifyModalMode === 'cancel' ? 'Từ chối / Hủy đơn hàng' : 'Chỉnh sửa đơn hàng'}
+                </h3>
                 <p className="text-xs text-slate-400">Mã đơn: #{selectedOrder._id?.slice(-6).toUpperCase()}</p>
               </div>
-              <button onClick={() => setShowModifyModal(false)} className="text-slate-400 hover:text-white">
+              <button onClick={() => setShowModifyModal(false)} className="text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Cảnh báo nghiêm ngặt theo quy chuẩn FoodFast Partner */}
-            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs space-y-1">
-              <p className="font-bold flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Vui lòng gọi cho khách để thông báo thay đổi:</span>
-              </p>
-              <p>• Quán có thể bị phạt nếu không thông báo cho khách hàng trước.</p>
-              <p>• Đơn hàng chỉ được phép chỉnh sửa tối đa 1 lần duy nhất.</p>
+            {/* Thanh chuyển nhanh giữa Sửa món và Từ chối/Hủy toàn bộ đơn */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-800 border border-slate-700">
+              <button
+                type="button"
+                onClick={() => setModifyModalMode('modify')}
+                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modifyModalMode === 'modify'
+                    ? 'bg-orange-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Sửa món hết / Sai giá
+              </button>
+              <button
+                type="button"
+                onClick={() => setModifyModalMode('cancel')}
+                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modifyModalMode === 'cancel'
+                    ? 'bg-rose-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Từ chối / Hủy đơn
+              </button>
             </div>
 
-            {/* Chọn lý do chỉnh sửa (Image 2) */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-300">Lý do chỉnh sửa (*):</label>
-              <div className="grid grid-cols-2 gap-2">
-                {['Món đã hết', 'Sai giá món'].map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => setModifyReason(r)}
-                    className={`py-2 px-3 rounded-xl text-xs font-bold border text-center transition-all cursor-pointer ${
-                      modifyReason === r
-                        ? 'bg-orange-600/20 text-orange-400 border-orange-500'
-                        : 'bg-slate-800 text-slate-400 border-slate-700'
-                    }`}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </div>
-            </div>
+            {modifyModalMode === 'modify' ? (
+              <>
+                <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs space-y-1">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Vui lòng gọi cho khách để thông báo thay đổi:</span>
+                  </p>
+                  <p>• Quán có thể bị phạt nếu không thông báo cho khách hàng trước.</p>
+                  <p>• Đơn hàng chỉ được phép chỉnh sửa tối đa 1 lần duy nhất.</p>
+                </div>
 
-            {/* Danh sách món và nút xóa món đã hết */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-300">Danh sách món trong đơn:</label>
-              <div className="divide-y divide-slate-800 max-h-48 overflow-y-auto">
-                {modifyingItems.map((it, idx) => (
-                  <div key={idx} className="py-2 flex items-center justify-between text-xs">
-                    <div>
-                      <p className="font-bold text-white">{it.quantity || 1}x {it.name}</p>
-                      <p className="text-orange-400 font-semibold">{formatVND(it.price)}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveModifyingItem(idx)}
-                      className="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 font-bold transition-colors cursor-pointer"
-                    >
-                      Xóa món hết
-                    </button>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300">Lý do chỉnh sửa (*):</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {['Món đã hết', 'Sai giá món'].map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setModifyReason(r)}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border text-center transition-all cursor-pointer ${
+                          modifyReason === r
+                            ? 'bg-orange-600/20 text-orange-400 border-orange-500'
+                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    ))}
                   </div>
-                ))}
-              </div>
-            </div>
+                </div>
 
-            <button
-              onClick={handleConfirmModifyOrder}
-              disabled={modifyingItems.length === 0}
-              className="w-full py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl font-bold text-sm shadow-md transition-all cursor-pointer disabled:opacity-50"
-            >
-              Xác nhận chỉnh sửa đơn hàng
-            </button>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300">Danh sách món trong đơn:</label>
+                  <div className="divide-y divide-slate-800 max-h-48 overflow-y-auto">
+                    {modifyingItems.map((it, idx) => (
+                      <div key={idx} className="py-2 flex items-center justify-between text-xs">
+                        <div>
+                          <p className="font-bold text-white">{it.quantity || 1}x {it.name}</p>
+                          <p className="text-orange-400 font-semibold">{formatVND(it.price)}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveModifyingItem(idx)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 font-bold transition-colors cursor-pointer"
+                        >
+                          Xóa món hết
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  onClick={handleConfirmModifyOrder}
+                  disabled={modifyingItems.length === 0}
+                  className="w-full py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl font-bold text-sm shadow-md transition-all cursor-pointer disabled:opacity-50"
+                >
+                  Xác nhận chỉnh sửa đơn hàng
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs space-y-1">
+                  <p className="font-bold flex items-center gap-1.5 text-rose-300">
+                    <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span>Lưu ý khi hủy đơn hàng:</span>
+                  </p>
+                  <p>• Khách hàng sẽ nhận được thông báo ngay kèm lý do từ chối của quán.</p>
+                  <p>• Xu FoodFast và tiền VNPay (nếu đã thanh toán) sẽ được hoàn trả tự động.</p>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300">Chọn lý do từ chối / hủy (*):</label>
+                  <div className="grid grid-cols-1 gap-2">
+                    {[
+                      'Quán hết món / hết nguyên liệu',
+                      'Quán quá tải / sắp đóng cửa',
+                      'Không liên hệ được khách hàng',
+                      'Sự cố bếp đột xuất'
+                    ].map((reason) => (
+                      <button
+                        key={reason}
+                        type="button"
+                        onClick={() => setMerchantCancelReason(reason)}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border text-left transition-all cursor-pointer ${
+                          merchantCancelReason === reason
+                            ? 'bg-rose-600/20 text-rose-300 border-rose-500'
+                            : 'bg-slate-800 text-slate-400 border-slate-700 hover:border-slate-600'
+                        }`}
+                      >
+                        {reason}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    value={merchantCancelReason}
+                    onChange={(e) => setMerchantCancelReason(e.target.value)}
+                    placeholder="Hoặc nhập lý do chi tiết cho khách..."
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs focus:outline-none focus:border-rose-500"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={cancellingMerchantOrder}
+                  onClick={handleConfirmMerchantCancelOrder}
+                  className="w-full py-3 bg-rose-600 hover:bg-rose-500 text-white rounded-xl font-bold text-sm shadow-md transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {cancellingMerchantOrder ? 'Đang xử lý hủy đơn...' : 'Xác nhận từ chối / hủy đơn hàng'}
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

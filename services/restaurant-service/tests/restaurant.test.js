@@ -289,4 +289,61 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
       expect(res.body.success).toBe(false);
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // 6. Test Internal User <-> Store Sync & Delete Cascade
+  // ---------------------------------------------------------------------------
+  describe('Internal User <-> Store Sync Endpoints', () => {
+    it('DELETE /api/v1/stores/internal/by-owner/:ownerId chặn 401 khi thiếu key nội bộ và xóa quán + cache khi có key', async () => {
+      const { INTERNAL_SERVICE_SECRET } = require('../src/middlewares/authMiddleware');
+      const unauthRes = await request(app).delete('/api/v1/stores/internal/by-owner/user_del_1').send({});
+      expect(unauthRes.statusCode).toBe(401);
+
+      Restaurant.find = jest.fn().mockReturnValue({
+        select: jest.fn().mockResolvedValue([
+          { _id: 'store_orphan_1', name: 'Quán Xóa Theo TK', ownerId: 'user_del_1' }
+        ])
+      });
+      Restaurant.deleteMany = jest.fn().mockResolvedValue({ deletedCount: 1 });
+
+      const okRes = await request(app)
+        .delete('/api/v1/stores/internal/by-owner/user_del_1')
+        .set('x-internal-service-key', INTERNAL_SERVICE_SECRET)
+        .send({ email: 'deleted@foodfast.vn' });
+
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.body.success).toBe(true);
+      expect(okRes.body.deletedCount).toBe(1);
+      expect(Restaurant.deleteMany).toHaveBeenCalledWith({
+        _id: { $in: ['store_orphan_1'] }
+      });
+    });
+
+    it('POST /api/v1/stores/internal/sync-owner/:ownerId đồng bộ tên & SĐT chủ quán', async () => {
+      const { INTERNAL_SERVICE_SECRET } = require('../src/middlewares/authMiddleware');
+      const mockStore = {
+        _id: 'store_sync_owner_1',
+        ownerId: 'owner_sync_1',
+        representativeName: 'Tên Cũ',
+        repEmail: 'old@foodfast.vn',
+        repPhone: '',
+        phone: '',
+        save: jest.fn().mockResolvedValue(true)
+      };
+      Restaurant.findOne = jest.fn().mockResolvedValue(mockStore);
+
+      const res = await request(app)
+        .post('/api/v1/stores/internal/sync-owner/owner_sync_1')
+        .set('x-internal-service-key', INTERNAL_SERVICE_SECRET)
+        .send({ name: 'Tên Mới', email: 'new@foodfast.vn', phone: '0909123456' });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.synced).toBe(true);
+      expect(mockStore.representativeName).toBe('Tên Mới');
+      expect(mockStore.repEmail).toBe('new@foodfast.vn');
+      expect(mockStore.repPhone).toBe('0909123456');
+      expect(mockStore.phone).toBe('0909123456');
+      expect(mockStore.save).toHaveBeenCalled();
+    });
+  });
 });

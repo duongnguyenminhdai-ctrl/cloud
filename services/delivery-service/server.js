@@ -6,7 +6,7 @@ try {
 const app = require('./app');
 const connectDB = require('./db');
 const { connectRabbitMQ, consumeEvent, DEFAULT_EXCHANGE } = require('./src/rabbitmq');
-const { handleOrderPaid, handlePaymentSuccess } = require('./src/workers/deliveryWorker');
+const { handleOrderReady, handleOrderCancelled } = require('./src/workers/deliveryWorker');
 
 const Delivery = require('./src/models/Delivery');
 
@@ -44,33 +44,20 @@ connectDB().then(async () => {
 connectRabbitMQ().then(() => {
   console.log(`[${SERVICE_NAME}] 🛵 Worker đang lắng nghe các sự kiện điều phối giao hàng...`);
 
-  // Lắng nghe sự kiện order.paid từ RabbitMQ
+  // Phương án B: Chỉ mở điều phối tìm tài xế KHI Chủ quán đã nấu xong (order.ready)
   consumeEvent(
     DEFAULT_EXCHANGE,
-    'delivery_order_paid_queue',
-    'order.paid',
-    handleOrderPaid
+    'delivery_order_ready_queue',
+    'order.ready',
+    handleOrderReady
   );
 
-  // Lắng nghe sự kiện payment.success từ payment-service (tương đương order.paid)
+  // Hủy chuyến giao đang tìm tài xế khi đơn hàng bị Khách hoặc Chủ quán hủy
   consumeEvent(
     DEFAULT_EXCHANGE,
-    'delivery_payment_success_queue',
-    'payment.success',
-    handlePaymentSuccess
-  );
-
-  // Lắng nghe sự kiện order.created cho đơn thanh toán khi nhận hàng (COD)
-  consumeEvent(
-    DEFAULT_EXCHANGE,
-    'delivery_order_cod_queue',
-    'order.created',
-    async (orderData) => {
-      if (orderData.paymentMethod === 'COD') {
-        console.log(`[${SERVICE_NAME}] 💵 Nhận đơn COD [${orderData.orderId}] -> Tự động kích hoạt điều phối giao hàng!`);
-        await handleOrderPaid(orderData);
-      }
-    }
+    'delivery_order_cancelled_queue',
+    'order.cancelled',
+    handleOrderCancelled
   );
 });
 

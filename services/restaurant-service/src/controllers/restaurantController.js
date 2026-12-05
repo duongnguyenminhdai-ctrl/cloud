@@ -49,6 +49,36 @@ function normalizeVietnamPhone(rawPhone) {
   return { valid: true, local: cleaned, reason: '' };
 }
 
+/**
+ * Đồng bộ ngược thông tin cửa hàng (has_store, phone...) sang bảng users trong auth_db
+ */
+async function syncAuthUserStoreState(userId, patch = {}, { onlySetPhoneIfEmpty = false } = {}) {
+  if (!userId || !mongoose.connection || mongoose.connection.readyState !== 1 || typeof mongoose.connection.useDb !== 'function') {
+    return;
+  }
+  try {
+    const authDb = mongoose.connection.useDb('auth_db');
+    const usersCol = authDb.collection('users');
+    const uid = String(userId).trim();
+    const idFilters = [{ _id: uid }];
+    if (mongoose.isValidObjectId(uid)) {
+      idFilters.push({ _id: new mongoose.Types.ObjectId(uid) });
+    }
+    const { phone, ...restPatch } = patch || {};
+    if (Object.keys(restPatch).length > 0) {
+      await usersCol.updateOne({ $or: idFilters }, { $set: restPatch });
+    }
+    if (phone) {
+      const phoneQuery = onlySetPhoneIfEmpty
+        ? { $and: [{ $or: idFilters }, { $or: [{ phone: { $exists: false } }, { phone: null }, { phone: '' }] }] }
+        : { $or: idFilters };
+      await usersCol.updateOne(phoneQuery, { $set: { phone } });
+    }
+  } catch (syncErr) {
+    console.warn('[RestaurantSync] Lỗi đồng bộ user trong auth_db:', syncErr.message);
+  }
+}
+
 function buildNotification({ type = 'INFO', title, content, meta = {} }) {
   return {
     id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -586,6 +616,14 @@ exports.registerStore = async (req, res) => {
     });
 
     const savedStore = await newStore.save();
+    await syncAuthUserStoreState(
+      userId,
+      {
+        has_store: true,
+        ...(savedStore.phone ? { phone: savedStore.phone } : {})
+      },
+      { onlySetPhoneIfEmpty: true }
+    );
     await deleteCache(`store_status:${userId}`);
     await invalidateRestaurantCache(savedStore._id.toString());
     emitStoreUpdate({ store: savedStore, event: 'store.registered', includePublic: false });
@@ -833,6 +871,7 @@ exports.deleteMenuItem = async (req, res) => {
 // =============================================================================
 
 // 12. Admin lấy danh sách quán: phân trang, tìm kiếm, lọc theo status, sắp xếp
+// Tự động dọn quán mồ côi (có ownerId nhưng user trong auth_db đã bị xóa) & đính kèm ownerInfo
 exports.adminGetRestaurants = async (req, res) => {
   try {
     const page = Math.max(1, parseInt(req.query.page) || 1);
@@ -860,14 +899,72 @@ exports.adminGetRestaurants = async (req, res) => {
     const sort = {};
     sort[safeSortBy] = sortOrder === 'asc' ? 1 : -1;
 
+    // Đồng bộ dọn dẹp quán mồ côi khi kết nối MongoDB live (chỉ xóa quán có ownerId thật nhưng user đã bị xóa)
+    const ownerInfoMap = new Map();
+    if (mongoose.connection && mongoose.connection.readyState === 1 && typeof mongoose.connection.useDb === 'function') {
+      try {
+        const authDb = mongoose.connection.useDb('auth_db');
+        const usersCol = authDb.collection('users');
+        const storesWithOwner = await Restaurant.find({
+          ownerId: { $exists: true, $nin: [null, ''] }
+        })
+          .select('_id ownerId')
+          .lean();
+
+        const rawOwnerIds = [...new Set(storesWithOwner.map((s) => String(s.ownerId).trim()).filter(Boolean))];
+        if (rawOwnerIds.length > 0) {
+          const ownerIdFilters = rawOwnerIds.flatMap((oid) =>
+            mongoose.isValidObjectId(oid) ? [oid, new mongoose.Types.ObjectId(oid)] : [oid]
+          );
+          const existingUsers = await usersCol
+            .find({ _id: { $in: ownerIdFilters } }, { projection: { _id: 1, name: 1, email: 1, phone: 1, isActive: 1, phoneVerified: 1 } })
+            .toArray();
+          existingUsers.forEach((u) => {
+            ownerInfoMap.set(String(u._id), {
+              _id: String(u._id),
+              name: u.name,
+              email: u.email,
+              phone: u.phone || '',
+              isActive: u.isActive !== false,
+              phoneVerified: Boolean(u.phoneVerified)
+            });
+          });
+
+          const orphanStores = storesWithOwner.filter((s) => !ownerInfoMap.has(String(s.ownerId).trim()));
+          if (orphanStores.length > 0) {
+            const orphanIds = orphanStores.map((s) => s._id);
+            await Restaurant.deleteMany({ _id: { $in: orphanIds } });
+            await Promise.all(
+              orphanStores.map(async (os) => {
+                await invalidateRestaurantCache(String(os._id));
+                if (os.ownerId) await deleteCache(`store_status:${os.ownerId}`);
+              })
+            );
+            emitStoreUpdate({ event: 'store.deleted', includePublic: true, extra: { deletedIds: orphanIds.map(String) } });
+          }
+        }
+      } catch (syncErr) {
+        console.warn('[adminGetRestaurants] Bỏ qua đồng bộ owner auth_db:', syncErr.message);
+      }
+    }
+
     const [stores, total] = await Promise.all([
       Restaurant.find(query).sort(sort).skip(skip).limit(limit),
       Restaurant.countDocuments(query)
     ]);
 
+    const enrichedStores = stores.map((st) => {
+      const obj = typeof st.toObject === 'function' ? st.toObject() : { ...st };
+      const ownerIdStr = obj.ownerId ? String(obj.ownerId).trim() : '';
+      if (ownerIdStr && ownerInfoMap.has(ownerIdStr)) {
+        obj.ownerInfo = ownerInfoMap.get(ownerIdStr);
+      }
+      return obj;
+    });
+
     return res.status(200).json({
       success: true,
-      data: stores,
+      data: enrichedStores,
       pagination: {
         total,
         page,
@@ -1220,7 +1317,13 @@ exports.adminDeleteRestaurant = async (req, res) => {
     }
 
     await invalidateRestaurantCache(id);
-    if (store.ownerId) await deleteCache(`store_status:${store.ownerId}`);
+    if (store.ownerId) {
+      await deleteCache(`store_status:${store.ownerId}`);
+      const remaining = await Restaurant.countDocuments({ ownerId: String(store.ownerId) });
+      if (remaining === 0) {
+        await syncAuthUserStoreState(store.ownerId, { has_store: false });
+      }
+    }
     emitStoreUpdate({ store, storeId: id, event: 'store.deleted', includePublic: true });
 
     return res.status(200).json({
@@ -1229,6 +1332,96 @@ exports.adminDeleteRestaurant = async (req, res) => {
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Lỗi xóa quán: ' + error.message });
+  }
+};
+
+// 15.1. Internal: Xóa tất cả nhà hàng của 1 tài khoản & làm sạch Redis Cache khi User bị Admin xóa
+exports.internalDeleteStoresByOwner = async (req, res) => {
+  try {
+    const cleanOwnerId = String(req.params.ownerId || '').trim();
+    const { email, deletedStoreIds = [] } = req.body || {};
+    if (!cleanOwnerId) {
+      return res.status(400).json({ success: false, message: 'Thiếu ownerId' });
+    }
+
+    const orFilters = [{ ownerId: cleanOwnerId }];
+    if (email && typeof email === 'string') {
+      orFilters.push({
+        repEmail: email.toLowerCase().trim(),
+        ownerId: { $in: [null, '', cleanOwnerId] }
+      });
+    }
+
+    const matchingStores = await Restaurant.find({ $or: orFilters }).select('_id name ownerId');
+    const foundIds = matchingStores.map((s) => String(s._id));
+    if (foundIds.length > 0) {
+      await Restaurant.deleteMany({ _id: { $in: foundIds } });
+    }
+
+    const allAffectedIds = [...new Set([...foundIds, ...(Array.isArray(deletedStoreIds) ? deletedStoreIds.map(String) : [])])];
+    await deleteCache(`store_status:${cleanOwnerId}`);
+    for (const sid of allAffectedIds) {
+      await invalidateRestaurantCache(sid);
+      emitStoreUpdate({ storeId: sid, event: 'store.deleted', includePublic: true, extra: { ownerId: cleanOwnerId } });
+    }
+    if (allAffectedIds.length === 0) {
+      await invalidateRestaurantCache('all');
+    }
+
+    return res.status(200).json({
+      success: true,
+      deletedCount: allAffectedIds.length,
+      deletedStoreIds: allAffectedIds
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi xóa quán theo tài khoản: ' + error.message });
+  }
+};
+
+// 15.2. Internal: Đồng bộ thông tin Chủ quán (name, phone, email) & xóa cache khi User cập nhật
+exports.internalSyncOwnerDetails = async (req, res) => {
+  try {
+    const cleanOwnerId = String(req.params.ownerId || '').trim();
+    const { name, email, phone } = req.body || {};
+    if (!cleanOwnerId) {
+      return res.status(400).json({ success: false, message: 'Thiếu ownerId' });
+    }
+
+    const store = await Restaurant.findOne({ ownerId: cleanOwnerId });
+    if (!store) {
+      await deleteCache(`store_status:${cleanOwnerId}`);
+      return res.status(200).json({ success: true, synced: false });
+    }
+
+    let changed = false;
+    if (name && typeof name === 'string' && name.trim()) {
+      store.representativeName = name.trim();
+      changed = true;
+    }
+    if (email && typeof email === 'string' && email.trim()) {
+      store.repEmail = email.toLowerCase().trim();
+      changed = true;
+    }
+    if (phone && typeof phone === 'string' && phone.trim()) {
+      store.repPhone = phone.trim();
+      if (!store.phone) store.phone = phone.trim();
+      changed = true;
+    }
+
+    if (changed) {
+      await store.save();
+    }
+    await deleteCache(`store_status:${cleanOwnerId}`);
+    await invalidateRestaurantCache(String(store._id));
+    emitStoreUpdate({ store, event: 'store.updated', includePublic: false });
+
+    return res.status(200).json({
+      success: true,
+      synced: true,
+      storeId: String(store._id)
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi đồng bộ thông tin chủ quán: ' + error.message });
   }
 };
 
@@ -1790,7 +1983,11 @@ exports.syncMyStoreSettlements = async (req, res) => {
 
       const [dbCompleted, dbPending] = await Promise.all([
         ordersCol.find({ restaurantId: { $in: storeIdFilters }, status: { $in: ['DELIVERED', 'COMPLETED'] } }).toArray(),
-        ordersCol.find({ restaurantId: { $in: storeIdFilters }, status: { $nin: ['DELIVERED', 'COMPLETED', 'CANCELLED', 'FAILED'] } }).toArray()
+        ordersCol.find({
+          restaurantId: { $in: storeIdFilters },
+          status: { $nin: ['DELIVERED', 'COMPLETED', 'CANCELLED', 'FAILED'] },
+          $nor: [{ paymentMethod: 'VNPAY', paymentStatus: 'UNPAID' }]
+        }).toArray()
       ]);
       completedOrders = dbCompleted;
       pendingOrders = dbPending;

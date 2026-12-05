@@ -108,23 +108,79 @@ async function startRealtimeOrderRelayWorker() {
       const orderId = data?.orderId || data?._id;
       const status = data?.status || data?.newStatus;
       const customerId = data?.customerId || data?.userId;
+      const routingKey = msg?.fields?.routingKey || '';
 
-      if (storeId) {
-        emitStoreUpdate({
-          storeId: String(storeId),
-          event: 'order.updated',
-          extra: {
-            orderId,
-            status
-          }
+      // Không phát chuông / làm mới bếp cho đơn VNPay chưa thanh toán (UNPAID) lúc vừa bấm Checkout
+      const isUnpaidVnpayCreation =
+        routingKey === 'order.created' &&
+        String(data?.paymentMethod || '').toUpperCase() === 'VNPAY' &&
+        String(data?.paymentStatus || 'UNPAID').toUpperCase() === 'UNPAID';
+
+      if (!isUnpaidVnpayCreation) {
+        if (storeId) {
+          emitStoreUpdate({
+            storeId: String(storeId),
+            event: 'order.updated',
+            extra: {
+              orderId,
+              status,
+              paymentStatus: data?.paymentStatus,
+              cancelledBy: data?.cancelledBy,
+              cancelReason: data?.cancelReason
+            }
+          });
+        } else {
+          broadcastAdminEvent('order.updated', data);
+        }
+      }
+
+      // Khi Quán từ chối / hủy đơn -> gửi thông báo SYSTEM kèm lý do cho Khách hàng
+      const isOrderCancelled =
+        String(status || '').toUpperCase() === 'CANCELLED' || routingKey === 'order.cancelled';
+      if (isOrderCancelled && orderId && customerId && data?.cancelledBy === 'MERCHANT') {
+        const cleanOrderId = String(orderId);
+        const cleanCustomerId = String(customerId);
+        const existingCancelNotif = await CustomerNotification.findOne({
+          orderId: cleanOrderId,
+          userId: cleanCustomerId,
+          type: 'SYSTEM'
         });
-      } else {
-        broadcastAdminEvent('order.updated', data);
+        if (!existingCancelNotif) {
+          let storeName = data?.restaurantName || data?.storeName || 'Quán ăn FoodFast';
+          let storeImage = data?.restaurantImage || data?.storeImage || '';
+          if (storeId && (!data?.restaurantName || !storeImage)) {
+            try {
+              const storeDoc = await Restaurant.findById(storeId).select('name image logo');
+              if (storeDoc) {
+                storeName = storeDoc.name || storeName;
+                storeImage = storeImage || storeDoc.image || storeDoc.logo || '';
+              }
+            } catch {}
+          }
+          const createdCancelNotif = await CustomerNotification.create({
+            userId: cleanCustomerId,
+            orderId: cleanOrderId,
+            storeId: storeId || '000000000000000000000000',
+            storeName,
+            storeImage,
+            type: 'SYSTEM',
+            title: `Đơn #${cleanOrderId.slice(-6)} đã bị quán từ chối`,
+            content: `${storeName} không thể nhận đơn #${cleanOrderId.slice(-6)}${
+              data?.cancelReason ? ` (${data.cancelReason})` : ''
+            }. Nếu bạn đã dùng Xu hoặc VNPay, hệ thống đã ghi nhận hoàn trả.`,
+            rewardCoins: 0,
+            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+          });
+          emitUserEvent(cleanCustomerId, 'notification.created', {
+            notification: createdCancelNotif,
+            orderId: cleanOrderId
+          });
+        }
       }
 
       // Khi đơn hàng giao thành công (DELIVERED / COMPLETED): Gửi thông báo mời đánh giá nhận 1.000 Xu
       const isDelivered = ['DELIVERED', 'COMPLETED'].includes(String(status).toUpperCase()) ||
-        (msg && ['order.completed', 'delivery.completed'].includes(msg.fields?.routingKey));
+        (msg && ['order.completed', 'delivery.completed'].includes(routingKey));
 
       if (isDelivered && orderId && customerId) {
         const cleanOrderId = String(orderId);
@@ -133,7 +189,8 @@ async function startRealtimeOrderRelayWorker() {
         // Kiểm tra xem đã tạo thông báo mời đánh giá cho đơn này chưa
         const existingNotif = await CustomerNotification.findOne({
           orderId: cleanOrderId,
-          userId: cleanCustomerId
+          userId: cleanCustomerId,
+          type: 'ORDER_REVIEW_PROMPT'
         });
 
         if (!existingNotif) {
@@ -177,7 +234,7 @@ async function startRealtimeOrderRelayWorker() {
     }
   };
 
-  for (const routingKey of ['order.created', 'order.status_updated', 'order.completed', 'delivery.completed']) {
+  for (const routingKey of ['order.created', 'order.status_updated', 'order.completed', 'delivery.completed', 'order.cancelled']) {
     try {
       await consumeEvent(undefined, `q.restaurant_rt_${routingKey.replace(/\./g, '_')}`, routingKey, handleOrderRelayEvent);
     } catch {}

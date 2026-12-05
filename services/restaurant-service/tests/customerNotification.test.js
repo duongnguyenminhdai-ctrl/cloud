@@ -29,7 +29,8 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
     next();
   },
   optionalAuth: (req, res, next) => next(),
-  requireAdmin: (req, res, next) => next()
+  requireAdmin: (req, res, next) => next(),
+  verifyInternalService: (req, res, next) => next()
 }));
 
 const CustomerNotification = require('../src/models/CustomerNotification');

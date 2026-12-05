@@ -535,9 +535,13 @@ export const deliveryApi = {
   updateLocation: async (id, { lat, lng }) => {
     return await apiClient.patch(buildUrl(DELIVERY_SERVICE_URL, `/deliveries/${id}/location`), { lat, lng });
   },
-  // Lấy toàn bộ danh sách vận đơn
-  getAll: async () => {
-    return await apiClient.get(buildUrl(DELIVERY_SERVICE_URL, '/deliveries'));
+  // Kích hoạt mô phỏng tài xế tự giao cho 1 đơn đang chờ (Phương án B: POST /api/v1/deliveries/:id/simulate)
+  simulateDelivery: async (id, options = {}) => {
+    return await apiClient.post(buildUrl(DELIVERY_SERVICE_URL, `/deliveries/${id}/simulate`), options);
+  },
+  // Lấy toàn bộ danh sách vận đơn (hỗ trợ phân trang & lọc status)
+  getAll: async (params = {}) => {
+    return await apiClient.get(buildUrl(DELIVERY_SERVICE_URL, '/deliveries'), { params });
   },
   // Tính cước phí giao hàng động (Dynamic Surge Pricing theo giờ & thời tiết)
   getShippingFee: async ({ distanceKm, lat, lng, mockParams = {} }) => {

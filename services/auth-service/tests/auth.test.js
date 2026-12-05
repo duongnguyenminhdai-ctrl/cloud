@@ -268,4 +268,140 @@ describe('Auth Service - Unit Tests (Jest + Supertest)', () => {
       expect(mockUser.save).not.toHaveBeenCalled();
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // f. Test Admin Delete User Cascade & User <-> Store Sync
+  // ---------------------------------------------------------------------------
+  describe('Admin User <-> Restaurant Sync & Cascade Delete', () => {
+    it('DELETE /api/v1/auth/admin/users/:id tự động xóa nhà hàng liên kết trong restaurant_db', async () => {
+      const mongoose = require('mongoose');
+      const jwt = require('jsonwebtoken');
+      const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
+
+      const mockFindStores = jest.fn().mockReturnValue({
+        toArray: jest.fn().mockResolvedValue([
+          { _id: '65f999999999999999999991', name: 'Quán Chè Liên Kết' }
+        ])
+      });
+      const mockDeleteManyStores = jest.fn().mockResolvedValue({ deletedCount: 1 });
+      const prevReadyState = mongoose.connection.readyState;
+      const prevUseDb = mongoose.connection.useDb;
+
+      mongoose.connection.readyState = 1;
+      mongoose.connection.useDb = jest.fn().mockReturnValue({
+        collection: jest.fn().mockReturnValue({
+          find: mockFindStores,
+          deleteMany: mockDeleteManyStores
+        })
+      });
+      User.findById = jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            _id: 'admin_master_1',
+            role: 'ADMIN',
+            isActive: true,
+            tokenVersion: 0
+          })
+        })
+      });
+      User.findByIdAndDelete = jest.fn().mockResolvedValue({
+        _id: '65f111111111111111111111',
+        email: 'owner@foodfast.vn'
+      });
+
+      try {
+        const adminToken = jwt.sign({ userId: 'admin_master_1', role: 'ADMIN' }, JWT_SECRET);
+        const res = await request(app)
+          .delete('/api/v1/auth/admin/users/65f111111111111111111111')
+          .set('Authorization', `Bearer ${adminToken}`);
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.success).toBe(true);
+        expect(res.body.deletedStoreCount).toBe(1);
+        expect(res.body.deletedStoreIds).toEqual(['65f999999999999999999991']);
+        expect(mockDeleteManyStores).toHaveBeenCalledWith({
+          _id: { $in: ['65f999999999999999999991'] }
+        });
+      } finally {
+        mongoose.connection.readyState = prevReadyState;
+        mongoose.connection.useDb = prevUseDb;
+      }
+    });
+
+    it('GET /api/v1/auth/admin/users trả về linkedStore đồng bộ từ restaurant_db', async () => {
+      const mongoose = require('mongoose');
+      const jwt = require('jsonwebtoken');
+      const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
+
+      User.findById = jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            _id: 'admin_master_1',
+            role: 'ADMIN',
+            isActive: true,
+            tokenVersion: 0
+          })
+        })
+      });
+      User.find = jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          sort: jest.fn().mockReturnValue({
+            skip: jest.fn().mockReturnValue({
+              limit: jest.fn().mockResolvedValue([
+                {
+                  _id: 'user_sync_1',
+                  name: 'Chủ Quán A',
+                  email: 'ownerA@foodfast.vn',
+                  role: 'USER',
+                  has_store: false
+                }
+              ])
+            })
+          })
+        })
+      });
+      User.countDocuments = jest.fn().mockResolvedValue(1);
+      User.updateOne = jest.fn().mockResolvedValue({ modifiedCount: 1 });
+
+      const prevReadyState = mongoose.connection.readyState;
+      const prevUseDb = mongoose.connection.useDb;
+      mongoose.connection.readyState = 1;
+      mongoose.connection.useDb = jest.fn().mockReturnValue({
+        collection: jest.fn().mockReturnValue({
+          find: jest.fn().mockReturnValue({
+            toArray: jest.fn().mockResolvedValue([
+              {
+                _id: 'store_sync_1',
+                name: 'Quán Cơm A',
+                status: 'ACTIVE',
+                ownerId: 'user_sync_1',
+                phone: '0901234567',
+                city: 'TP. Hồ Chí Minh'
+              }
+            ])
+          })
+        })
+      });
+
+      try {
+        const adminToken = jwt.sign({ userId: 'admin_master_1', role: 'ADMIN' }, JWT_SECRET);
+        const res = await request(app)
+          .get('/api/v1/auth/admin/users')
+          .set('Authorization', `Bearer ${adminToken}`);
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.data[0].has_store).toBe(true);
+        expect(res.body.data[0].linkedStore).toEqual(
+          expect.objectContaining({
+            _id: 'store_sync_1',
+            name: 'Quán Cơm A',
+            status: 'ACTIVE'
+          })
+        );
+      } finally {
+        mongoose.connection.readyState = prevReadyState;
+        mongoose.connection.useDb = prevUseDb;
+      }
+    });
+  });
 });

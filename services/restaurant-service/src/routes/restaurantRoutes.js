@@ -6,7 +6,7 @@ const recommendationController = require('../controllers/recommendationControlle
 const reviewController = require('../controllers/reviewController');
 const uploadController = require('../controllers/uploadController');
 const rouletteRoutes = require('./rouletteRoutes');
-const { verifyToken, optionalAuth, requireAdmin } = require('../middlewares/authMiddleware');
+const { verifyToken, optionalAuth, requireAdmin, verifyInternalService } = require('../middlewares/authMiddleware');
 
 // 0. Cloudinary Media Upload API (Bắt buộc đăng nhập)
 router.post(
@@ -133,6 +133,18 @@ router.post(
   ['/my-store/sync-settlements', '/stores/my-store/sync-settlements'],
   verifyToken,
   restaurantController.syncMyStoreSettlements
+);
+
+// Nội bộ: Đồng bộ & Xóa nhà hàng khi Auth Service xóa/cập nhật tài khoản User
+router.delete(
+  ['/internal/by-owner/:ownerId', '/stores/internal/by-owner/:ownerId', '/api/v1/stores/internal/by-owner/:ownerId'],
+  verifyInternalService,
+  restaurantController.internalDeleteStoresByOwner
+);
+router.post(
+  ['/internal/sync-owner/:ownerId', '/stores/internal/sync-owner/:ownerId', '/api/v1/stores/internal/sync-owner/:ownerId'],
+  verifyInternalService,
+  restaurantController.internalSyncOwnerDetails
 );
 
 // -----------------------------------------------------------------------------

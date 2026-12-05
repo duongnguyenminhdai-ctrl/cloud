@@ -298,6 +298,7 @@ exports.createOrder = async (req, res) => {
       storeVoucherDiscount,
       platformVoucherDiscount,
       shippingFee,
+      deliveryAddress,
       isGroupOrder,
       groupOrderRoomCode,
       groupOrderInfo,
@@ -503,7 +504,10 @@ exports.createOrder = async (req, res) => {
           : 0;
     }
 
-    // Tạo đơn hàng trạng thái PENDING
+    // Tạo đơn hàng trạng thái PENDING (tách riêng paymentStatus: COD hoặc UNPAID cho VNPay)
+    const normalizedPayMethod = String(paymentMethod || 'VNPAY').trim().toUpperCase() || 'VNPAY';
+    const initialPaymentStatus = normalizedPayMethod === 'COD' ? 'COD' : 'UNPAID';
+
     const newOrder = new Order({
       restaurantId,
       customerId: String(resolvedCustomerId),
@@ -513,7 +517,9 @@ exports.createOrder = async (req, res) => {
       totalPrice: calculatedTotal,
       originalTotal: resolvedOriginalTotal,
       status: 'PENDING',
-      paymentMethod: paymentMethod || 'VNPAY',
+      paymentMethod: normalizedPayMethod,
+      paymentStatus: initialPaymentStatus,
+      deliveryAddress: typeof deliveryAddress === 'string' ? deliveryAddress.trim() : '',
       driverNote: driverNote || '',
       coinDiscount: resolvedCoinDiscount,
       voucherDiscount: totalVoucherDisc,
@@ -556,6 +562,8 @@ exports.createOrder = async (req, res) => {
       platformVoucherDiscount: savedOrder.platformVoucherDiscount,
       status: savedOrder.status,
       paymentMethod: savedOrder.paymentMethod,
+      paymentStatus: savedOrder.paymentStatus,
+      deliveryAddress: savedOrder.deliveryAddress || '',
       coinBonusMultiplier: savedOrder.coinBonusMultiplier,
       rouletteSessionId: savedOrder.rouletteSessionId,
       isGroupOrder: savedOrder.isGroupOrder,
@@ -663,6 +671,10 @@ exports.getAllOrders = async (req, res) => {
         });
       }
       filter.restaurantId = restId;
+      // Hàng đợi bếp của Quán mặc định ẩn các đơn VNPay chưa hoàn tất thanh toán (UNPAID)
+      if (req.query.includeUnpaid !== 'true') {
+        filter.$nor = [{ paymentMethod: 'VNPAY', paymentStatus: 'UNPAID' }];
+      }
     } else {
       filter.customerId = String(userId);
     }
@@ -743,7 +755,7 @@ exports.cleanupStaleOrders = async (req, res) => {
 exports.updateOrderStatus = async (req, res) => {
   try {
     const { id } = req.params;
-    const { status, note } = req.body;
+    const { status, note, cancelReason } = req.body;
     const userId = req.user && (req.user.userId || req.user.id || req.user._id);
     const userRole = String(req.user?.role || req.user?.userRole || '').toUpperCase();
     if (!userId) {
@@ -776,6 +788,7 @@ exports.updateOrderStatus = async (req, res) => {
       });
     }
 
+    let isStoreMember = false;
     // Bảo mật STRIDE (Elevation of Privilege): Kiểm tra chặt chẽ theo vai trò & sở hữu
     if (userRole === 'ADMIN') {
       // Admin có toàn quyền điều phối
@@ -787,7 +800,7 @@ exports.updateOrderStatus = async (req, res) => {
         });
       }
     } else {
-      const isStoreMember = await isStoreOwnerOrActiveStaff(userId, order.restaurantId);
+      isStoreMember = await isStoreOwnerOrActiveStaff(userId, order.restaurantId);
       if (!isStoreMember) {
         if (order.customerId && String(order.customerId) !== String(userId)) {
           return res.status(403).json({
@@ -807,11 +820,79 @@ exports.updateOrderStatus = async (req, res) => {
             message: 'Đơn hàng đã được quán xác nhận hoặc đang chuẩn bị, không thể tự hủy!'
           });
         }
+      } else if (status === 'CANCELLED') {
+        if (['PICKED_UP', 'DELIVERING', 'DELIVERED', 'COMPLETED'].includes(order.status)) {
+          return res.status(400).json({
+            success: false,
+            message: 'Đơn hàng đang giao hoặc đã hoàn tất, quán không thể tự hủy. Vui lòng liên hệ Admin!'
+          });
+        }
       }
+    }
+
+    if (status === 'CANCELLED' && order.status === 'CANCELLED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Đơn hàng này đã được hủy trước đó.'
+      });
     }
 
     if (status) order.status = status;
     if (note) order.driverNote = (order.driverNote ? order.driverNote + ' | ' : '') + note;
+
+    if (['CONFIRMED', 'PREPARING'].includes(order.status) && !order.confirmedAt) {
+      order.confirmedAt = new Date();
+    }
+    if (['READY', 'FINDING_DRIVER'].includes(order.status) && !order.readyAt) {
+      order.readyAt = new Date();
+    }
+    if (['DELIVERED', 'COMPLETED'].includes(order.status) && !order.deliveredAt) {
+      order.deliveredAt = new Date();
+    }
+
+    if (status === 'CANCELLED') {
+      const resolvedActor =
+        userRole === 'ADMIN' ? 'ADMIN' : isStoreMember ? 'MERCHANT' : 'CUSTOMER';
+      const defaultReason =
+        resolvedActor === 'MERCHANT'
+          ? 'Quán từ chối đơn / Hết món'
+          : resolvedActor === 'ADMIN'
+          ? 'Quản trị viên hủy đơn'
+          : 'Khách hàng hủy đơn';
+      const cleanCancelReason = String(cancelReason || note || defaultReason).trim().slice(0, 300);
+
+      order.cancelledBy = resolvedActor;
+      order.cancelledAt = new Date();
+      order.cancelReason = cleanCancelReason;
+
+      if (String(order.paymentMethod || '').toUpperCase() === 'VNPAY' && order.paymentStatus === 'PAID') {
+        order.paymentStatus = 'REFUND_PENDING';
+      } else if (order.paymentStatus === 'UNPAID') {
+        order.paymentStatus = 'FAILED';
+      }
+
+      // Hoàn Xu FoodFast nguyên tử nếu khách đã dùng Xu và chưa từng hoàn trước đó
+      if (Number(order.coinDiscount) > 0 && !order.coinsRefunded && order.customerId) {
+        let refundedClaimed = true;
+        if (mongoose.connection && mongoose.connection.readyState === 1 && typeof Order.findOneAndUpdate === 'function') {
+          const claimedDoc = await Order.findOneAndUpdate(
+            { _id: order._id, coinsRefunded: { $ne: true } },
+            { $set: { coinsRefunded: true } },
+            { new: true }
+          );
+          refundedClaimed = Boolean(claimedDoc);
+        }
+        if (refundedClaimed) {
+          order.coinsRefunded = true;
+          await creditUserCoins(
+            order.customerId,
+            Number(order.coinDiscount),
+            'ORDER_CANCEL_REFUND',
+            order._id
+          );
+        }
+      }
+    }
 
     // Tự động thưởng x2 Xu khi hoàn tất giao hàng thành công (DELIVERED / COMPLETED)
     if (['DELIVERED', 'COMPLETED'].includes(order.status)) {
@@ -828,9 +909,48 @@ exports.updateOrderStatus = async (req, res) => {
         restaurantId: order.restaurantId ? String(order.restaurantId) : null,
         customerId: order.customerId ? String(order.customerId) : null,
         status: order.status,
+        paymentMethod: order.paymentMethod,
+        paymentStatus: order.paymentStatus,
+        cancelledBy: order.cancelledBy || null,
+        cancelReason: order.cancelReason || '',
         coinBonusMultiplier: order.coinBonusMultiplier,
         rewardCoins: order.coinsRewardAmount || (order.coinBonusMultiplier > 1 ? 2000 : 1000)
       })).catch(() => {});
+
+      // Chỉ khi Chủ quán báo nấu xong (READY / FINDING_DRIVER) mới phát order.ready để kích hoạt Delivery Service
+      if (['READY', 'FINDING_DRIVER'].includes(order.status)) {
+        const lightweightItems = (order.items || []).map((it) => ({
+          ...it,
+          image: typeof it?.image === 'string' && !it.image.startsWith('data:') ? it.image : null
+        }));
+        Promise.resolve(publishEvent(DEFAULT_EXCHANGE, 'order.ready', {
+          orderId: order._id ? String(order._id) : id,
+          restaurantId: order.restaurantId ? String(order.restaurantId) : null,
+          restaurantName: order.restaurantName || null,
+          customerId: order.customerId ? String(order.customerId) : null,
+          items: lightweightItems,
+          totalPrice: order.totalPrice,
+          shippingFee: order.shippingFee,
+          deliveryAddress: order.deliveryAddress || '',
+          driverNote: order.driverNote || '',
+          paymentMethod: order.paymentMethod,
+          paymentStatus: order.paymentStatus,
+          readyAt: order.readyAt || new Date()
+        })).catch(() => {});
+      }
+
+      // Khi đơn bị hủy -> phát order.cancelled để Delivery Service đóng chuyến tìm tài xế nếu có
+      if (order.status === 'CANCELLED') {
+        Promise.resolve(publishEvent(DEFAULT_EXCHANGE, 'order.cancelled', {
+          orderId: order._id ? String(order._id) : id,
+          restaurantId: order.restaurantId ? String(order.restaurantId) : null,
+          customerId: order.customerId ? String(order.customerId) : null,
+          cancelledBy: order.cancelledBy || null,
+          cancelReason: order.cancelReason || '',
+          paymentStatus: order.paymentStatus || null,
+          cancelledAt: order.cancelledAt || new Date()
+        })).catch(() => {});
+      }
     }
 
     return res.status(200).json({

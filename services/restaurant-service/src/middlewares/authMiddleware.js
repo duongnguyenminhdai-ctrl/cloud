@@ -1,9 +1,30 @@
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 
 const JWT_SECRET =
   process.env.JWT_SECRET ||
   (process.env.NODE_ENV === 'test' ? 'super_secret_jwt_key_123' : '');
+const INTERNAL_SERVICE_SECRET =
+  process.env.INTERNAL_SERVICE_SECRET ||
+  JWT_SECRET ||
+  (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '');
+
+function safeCompareSecret(provided, expected) {
+  if (!provided || !expected || typeof provided !== 'string') return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+const verifyInternalService = (req, res, next) => {
+  const serviceKey = req.headers['x-internal-service-key'];
+  if (safeCompareSecret(serviceKey, INTERNAL_SERVICE_SECRET)) {
+    req.isInternalService = true;
+    return next();
+  }
+  return verifyToken(req, res, () => requireAdmin(req, res, next));
+};
 
 function extractToken(req) {
   if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
@@ -126,6 +147,8 @@ module.exports = {
   verifyToken,
   optionalAuth,
   requireAdmin,
-  JWT_SECRET
+  verifyInternalService,
+  JWT_SECRET,
+  INTERNAL_SERVICE_SECRET
 };
 

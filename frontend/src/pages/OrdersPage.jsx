@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
-import { orderApi, voucherApi, reviewApi } from '../api/client';
+import { orderApi, voucherApi, reviewApi, authApi } from '../api/client';
 import { getOrderDishImage, enrichOrderWithDishImages } from '../utils/menuImageSync';
 import { compressReviewImage } from '../utils/imageHelpers';
 import Pagination, { paginateList } from '../components/Pagination';
@@ -145,7 +145,48 @@ export default function OrdersPage({ initialTab }) {
   const [userSavedVouchers, setUserSavedVouchers] = useState([]);
   const [vouchersLoading, setVouchersLoading] = useState(false);
 
-  // Tải danh sách đơn hàng & Tự động xử lý dọn dẹp các đơn cũ bị treo
+  const [cancellingOrder, setCancellingOrder] = useState(null);
+  const [cancelReason, setCancelReason] = useState('Đặt nhầm món / Thay đổi ý định');
+  const [cancellingLoading, setCancellingLoading] = useState(false);
+
+  const handleCustomerCancel = async () => {
+    if (!cancellingOrder) return;
+    setCancellingLoading(true);
+    try {
+      const res = await orderApi.updateStatus(cancellingOrder._id, {
+        status: 'CANCELLED',
+        cancelReason: cancelReason || 'Khách hàng hủy đơn'
+      });
+      if (res.data?.success) {
+        if (userOrderKey) {
+          try {
+            const local = JSON.parse(localStorage.getItem(userOrderKey) || '[]');
+            const updated = local.map((o) =>
+              o._id === cancellingOrder._id ? { ...o, status: 'CANCELLED', cancelReason } : o
+            );
+            localStorage.setItem(userOrderKey, JSON.stringify(updated));
+          } catch {}
+        }
+        if (Number(cancellingOrder.coinDiscount) > 0 && typeof updateUserProfile === 'function') {
+          try {
+            const meRes = await authApi.getMe();
+            if (meRes.data?.success && meRes.data?.data?.coins !== undefined) {
+              updateUserProfile({ coins: meRes.data.data.coins });
+            }
+          } catch {}
+        }
+        publishRealtimeSignal('order', { type: 'order.updated', orderId: cancellingOrder._id, status: 'CANCELLED' });
+        setCancellingOrder(null);
+        fetchOrders({ silent: true });
+      }
+    } catch (err) {
+      alert('Không thể hủy đơn: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setCancellingLoading(false);
+    }
+  };
+
+  // Tải danh sách đơn hàng từ Backend (Order Service) & đồng bộ LocalStorage
   const fetchOrders = async ({ silent = false } = {}) => {
     // Nếu chưa đăng nhập: Tuyệt đối không hiển thị đơn của người khác và làm rỗng danh sách
     if (!isAuthenticated || (!currentUserId && !currentUserEmail)) {
@@ -157,14 +198,7 @@ export default function OrdersPage({ initialTab }) {
     if (!silent) setLoadingOrders(true);
     let allOrders = [];
 
-    // 1. Chỉ Admin mới gọi API quét dọn các đơn cũ bị kẹt trên server MongoDB
-    try {
-      if (orderApi.cleanupStale && String(user?.role || '').toUpperCase() === 'ADMIN') {
-        orderApi.cleanupStale().catch(() => {});
-      }
-    } catch (e) {}
-
-    // 2. Lấy từ LocalStorage theo userOrderKey và TỰ ĐỘNG CẬP NHẬT các đơn cũ sang DELIVERED
+    // 1. Lấy từ LocalStorage theo userOrderKey (KHÔNG tự ý đổi trạng thái PENDING/PREPARING sang DELIVERED)
     try {
       // Dọn dẹp key dùng chung cũ nếu còn sót
       localStorage.removeItem('my_orders');
@@ -172,33 +206,8 @@ export default function OrdersPage({ initialTab }) {
       if (userOrderKey) {
         const local = JSON.parse(localStorage.getItem(userOrderKey) || '[]');
         if (Array.isArray(local)) {
-          const now = Date.now();
-          let changed = false;
-
-          const updatedLocal = local.map((o) => {
-            // Các đơn tạo > 45 giây trước mà vẫn ở trạng thái chưa hoàn tất -> hoàn tất sang DELIVERED
-            const orderAgeMs = now - new Date(o.createdAt || now).getTime();
-            const isStale = orderAgeMs > 45 * 1000;
-            const isUndelivered = ['PENDING', 'CONFIRMED', 'PREPARING', 'READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status);
-
-            if (isStale && isUndelivered) {
-              changed = true;
-              return {
-                ...o,
-                status: 'DELIVERED',
-                driver_info: o.driver_info || {
-                  name: 'Trần Văn Vận Chuyển (Đối tác Cloud)',
-                  vehicle: 'Honda Wave Alpha • 59-X1 888.88',
-                  phone: '0908 123 456'
-                }
-              };
-            }
-            return o;
-          });
-
-          // Đồng bộ hình ảnh món ăn từ thực đơn vào từng đơn hàng lưu trữ
-          const enrichedLocal = updatedLocal.map((o) => enrichOrderWithDishImages(o));
-          if (changed || JSON.stringify(enrichedLocal) !== JSON.stringify(local)) {
+          const enrichedLocal = local.map((o) => enrichOrderWithDishImages(o));
+          if (JSON.stringify(enrichedLocal) !== JSON.stringify(local)) {
             localStorage.setItem(userOrderKey, JSON.stringify(enrichedLocal));
           }
           allOrders = [...enrichedLocal];
@@ -833,17 +842,36 @@ export default function OrdersPage({ initialTab }) {
                   <span className="text-xs text-gray-500 font-medium">
                     Đang có {activeOrders.length} đơn hàng đang thực hiện
                   </span>
-                  <button
-                    onClick={handleCompleteAllActiveOrders}
-                    className="text-[11px] font-bold text-emerald-600 hover:text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors cursor-pointer border border-emerald-200"
-                    title="Cập nhật tất cả đơn đang đến sang Đã giao thành công"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Hoàn tất các đơn này</span>
-                  </button>
+                  {String(user?.role || '').toUpperCase() === 'ADMIN' && (
+                    <button
+                      onClick={handleCompleteAllActiveOrders}
+                      className="text-[11px] font-bold text-emerald-600 hover:text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors cursor-pointer border border-emerald-200"
+                      title="Cập nhật tất cả đơn đang đến sang Đã giao thành công"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Hoàn tất các đơn này</span>
+                    </button>
+                  )}
                 </div>
 
-                {paginatedActiveOrders.items.map((ord) => (
+                {paginatedActiveOrders.items.map((ord) => {
+                  const statusLabelMap = {
+                    PENDING:
+                      ord.paymentMethod === 'VNPAY' && ord.paymentStatus === 'UNPAID'
+                        ? 'Chờ thanh toán VNPay'
+                        : 'Chờ quán xác nhận',
+                    CONFIRMED: 'Quán đã xác nhận',
+                    PREPARING: 'Quán đang chuẩn bị món',
+                    READY: 'Đã nấu xong • Đang tìm tài xế',
+                    FINDING_DRIVER: 'Đang tìm tài xế',
+                    DRIVER_ASSIGNED: 'Tài xế đang đến quán lấy món',
+                    PICKED_UP: 'Tài xế đang giao hàng',
+                    DELIVERING: 'Tài xế đang giao hàng'
+                  };
+                  const activeStatusLabel = statusLabelMap[ord.status] || 'Đang xử lý đơn hàng';
+                  const canCustomerCancel = ord.status === 'PENDING';
+
+                  return (
                   <div
                     key={ord._id}
                     className="p-4 bg-white dark:bg-[#1f1b18] rounded-2xl border border-orange-200 dark:border-orange-900/40 shadow-sm space-y-3 hover:border-orange-300 dark:hover:border-orange-800/60 transition-all"
@@ -857,11 +885,11 @@ export default function OrdersPage({ initialTab }) {
                         />
                       </div>
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-orange-600 dark:text-orange-400 flex items-center gap-1.5 animate-pulse">
-                            <Truck className="w-4 h-4" /> Đang điều phối & giao hàng
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-orange-600 dark:text-orange-400 flex items-center gap-1.5">
+                            <Truck className="w-4 h-4 shrink-0" /> {activeStatusLabel}
                           </span>
-                          <span className="text-xs font-extrabold text-gray-900 dark:text-[#ede6d8]">
+                          <span className="text-xs font-extrabold text-gray-900 dark:text-[#ede6d8] shrink-0">
                             {(ord.totalPrice || 0).toLocaleString('vi-VN')} đ
                           </span>
                         </div>
@@ -880,17 +908,23 @@ export default function OrdersPage({ initialTab }) {
                       >
                         Xem tiến độ trực tiếp (Live Tracking) →
                       </Link>
-                      <button
-                        onClick={() => handleCompleteSingleOrder(ord._id)}
-                        className="px-3 py-2 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 font-bold text-xs rounded-xl transition-colors shrink-0 flex items-center gap-1 border border-emerald-200 dark:border-emerald-800/60 cursor-pointer"
-                        title="Xác nhận đã nhận hàng"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Đã nhận hàng</span>
-                      </button>
+                      {canCustomerCancel && (
+                        <button
+                          onClick={() => {
+                            setCancellingOrder(ord);
+                            setCancelReason('Đặt nhầm món / Thay đổi ý định');
+                          }}
+                          className="px-3 py-2 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-600 dark:text-rose-400 font-bold text-xs rounded-xl transition-colors shrink-0 flex items-center gap-1 border border-rose-200 dark:border-rose-800/60 cursor-pointer"
+                          title="Hủy đơn khi quán chưa xác nhận"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Hủy đơn</span>
+                        </button>
+                      )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
 
                 <Pagination
                   currentPage={paginatedActiveOrders.page}
@@ -1871,6 +1905,69 @@ export default function OrdersPage({ initialTab }) {
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Hủy đơn hàng (Khách hàng chỉ hủy khi PENDING) */}
+      {cancellingOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white dark:bg-[#1f1b18] rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-gray-100 dark:border-stone-700">
+            <div className="flex items-center justify-between border-b border-gray-100 dark:border-stone-800 pb-3">
+              <h3 className="font-bold text-gray-900 dark:text-[#ede6d8] text-base">
+                Hủy đơn #{cancellingOrder._id?.slice(-6).toUpperCase()}
+              </h3>
+              <button onClick={() => setCancellingOrder(null)} className="text-gray-400 hover:text-gray-600 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-gray-500 dark:text-stone-400">
+              Chọn lý do hủy đơn (nếu đã dùng Xu, hệ thống sẽ hoàn trả tự động):
+            </p>
+            <div className="space-y-2">
+              {[
+                'Đặt nhầm món / Thay đổi ý định',
+                'Đổi địa chỉ hoặc SĐT nhận hàng',
+                'Chờ quán xác nhận quá lâu'
+              ].map((reason) => (
+                <button
+                  key={reason}
+                  type="button"
+                  onClick={() => setCancelReason(reason)}
+                  className={`w-full text-left px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                    cancelReason === reason
+                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-500 text-rose-700 dark:text-rose-300'
+                      : 'bg-gray-50 dark:bg-stone-800 border-gray-200 dark:border-stone-700 text-gray-700 dark:text-stone-300'
+                  }`}
+                >
+                  {reason}
+                </button>
+              ))}
+              <input
+                type="text"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Nhập lý do khác..."
+                className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-stone-700 bg-white dark:bg-stone-900 text-xs text-gray-800 dark:text-[#ede6d8] focus:outline-none focus:border-rose-500"
+              />
+            </div>
+            <div className="flex items-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCancellingOrder(null)}
+                className="flex-1 py-2.5 rounded-xl bg-gray-100 dark:bg-stone-800 text-gray-700 dark:text-[#ede6d8] text-xs font-bold cursor-pointer"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                disabled={cancellingLoading}
+                onClick={handleCustomerCancel}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {cancellingLoading ? 'Đang hủy...' : 'Xác nhận hủy đơn'}
+              </button>
+            </div>
           </div>
         </div>
       )}

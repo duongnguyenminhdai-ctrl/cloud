@@ -12,6 +12,7 @@ router.patch(['/:id/accept', '/deliveries/:id/accept'], verifyToken, requireDriv
 router.patch(['/:id/pick-up', '/deliveries/:id/pick-up'], verifyToken, requireDriverOrAdmin, deliveryController.pickUpDelivery);
 router.patch(['/:id/complete', '/deliveries/:id/complete'], verifyToken, requireDriverOrAdmin, deliveryController.completeDelivery);
 router.patch(['/:id/location', '/deliveries/:id/location'], verifyToken, requireDriverOrAdmin, deliveryController.updateLocation);
+router.post(['/:id/simulate', '/deliveries/:id/simulate'], verifyToken, requireDriverOrAdmin, deliveryController.simulateDelivery);
 
 // 3. Tính phí giao hàng linh hoạt (Public preview cước giao hàng)
 router.get(['/shipping-fee', '/deliveries/shipping-fee'], deliveryController.getShippingFee);

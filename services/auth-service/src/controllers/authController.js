@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const SystemConfig = require('../models/SystemConfig');
 const { getPhoneVerificationSetting, setPhoneVerificationSetting } = require('../utils/systemConfig');
@@ -31,6 +32,73 @@ const ALLOWED_USER_SORT_FIELDS = new Set(['createdAt', 'name', 'email', 'role', 
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function getRestaurantInternalUrl() {
+  return (
+    process.env.RESTAURANT_SERVICE_URL ||
+    (process.env.NODE_ENV === 'production'
+      ? 'https://food-delivery-restaurant-service-cdna.onrender.com'
+      : 'http://localhost:3001')
+  ).replace(/\/+$/, '');
+}
+
+async function callRestaurantInternal(method, routePath, body = null) {
+  if (process.env.NODE_ENV === 'test') return null;
+  const internalKey =
+    process.env.INTERNAL_SERVICE_SECRET ||
+    process.env.JWT_SECRET ||
+    '';
+  if (!internalKey) return null;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 4500);
+  try {
+    const resp = await fetch(`${getRestaurantInternalUrl()}${routePath}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-internal-service-key': internalKey
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal
+    });
+    if (resp.ok) {
+      return await resp.json();
+    }
+  } catch {
+    // Non-blocking: direct MongoDB cluster sync đã xử lý đồng bộ dữ liệu chính
+  } finally {
+    clearTimeout(timeoutId);
+  }
+  return null;
+}
+
+async function syncOwnerStoresInDb(userId, patch = {}) {
+  if (!userId || !mongoose.connection || mongoose.connection.readyState !== 1 || typeof mongoose.connection.useDb !== 'function') {
+    return { synced: false };
+  }
+  try {
+    const restDb = mongoose.connection.useDb('restaurant_db');
+    const restCol = restDb.collection('restaurants');
+    const cleanId = String(userId).trim();
+    const updateSet = {};
+    if (patch.name) updateSet.representativeName = String(patch.name).trim();
+    if (patch.email) updateSet.repEmail = String(patch.email).toLowerCase().trim();
+    if (patch.phone) updateSet.repPhone = String(patch.phone).trim();
+    if (Object.keys(updateSet).length > 0) {
+      await restCol.updateMany({ ownerId: cleanId }, { $set: updateSet });
+    }
+    if (patch.phone) {
+      await restCol.updateMany(
+        { ownerId: cleanId, $or: [{ phone: { $exists: false } }, { phone: null }, { phone: '' }] },
+        { $set: { phone: String(patch.phone).trim() } }
+      );
+    }
+    return { synced: true };
+  } catch {
+    return { synced: false };
+  }
 }
 
 // Chuẩn hóa thông tin user trả về cho Client
@@ -918,9 +986,69 @@ exports.adminGetUsers = async (req, res) => {
       User.countDocuments(query)
     ]);
 
+    // Đối chiếu trực tiếp với restaurant_db để đồng bộ chính xác linkedStore & has_store
+    let enrichedUsers = users.map((u) => (typeof u.toObject === 'function' ? u.toObject() : { ...u }));
+    if (mongoose.connection && mongoose.connection.readyState === 1 && typeof mongoose.connection.useDb === 'function' && enrichedUsers.length > 0) {
+      try {
+        const restDb = mongoose.connection.useDb('restaurant_db');
+        const restCol = restDb.collection('restaurants');
+        const userIds = enrichedUsers.map((u) => String(u._id));
+        const userEmails = enrichedUsers.map((u) => String(u.email || '').toLowerCase().trim()).filter(Boolean);
+        const relatedStores = await restCol
+          .find(
+            {
+              $or: [
+                { ownerId: { $in: userIds } },
+                ...(userEmails.length > 0
+                  ? [{ repEmail: { $in: userEmails }, ownerId: { $in: [null, ''] } }]
+                  : [])
+              ]
+            },
+            { projection: { _id: 1, name: 1, status: 1, phone: 1, repPhone: 1, repEmail: 1, ownerId: 1, city: 1 } }
+          )
+          .toArray();
+
+        const storeByOwnerId = new Map();
+        const storeByEmail = new Map();
+        relatedStores.forEach((st) => {
+          const summary = {
+            _id: String(st._id),
+            name: st.name,
+            status: st.status,
+            phone: st.phone || '',
+            repPhone: st.repPhone || '',
+            city: st.city || ''
+          };
+          if (st.ownerId) storeByOwnerId.set(String(st.ownerId), summary);
+          if (st.repEmail && !st.ownerId) storeByEmail.set(String(st.repEmail).toLowerCase().trim(), summary);
+        });
+
+        const healOps = [];
+        enrichedUsers = enrichedUsers.map((u) => {
+          const uid = String(u._id);
+          const uEmail = String(u.email || '').toLowerCase().trim();
+          const linkedStore = storeByOwnerId.get(uid) || storeByEmail.get(uEmail) || null;
+          const actualHasStore = Boolean(linkedStore);
+          if (Boolean(u.has_store) !== actualHasStore) {
+            healOps.push(User.updateOne({ _id: u._id }, { $set: { has_store: actualHasStore } }).catch(() => {}));
+          }
+          return {
+            ...u,
+            has_store: actualHasStore,
+            linkedStore
+          };
+        });
+        if (healOps.length > 0) {
+          Promise.all(healOps).catch(() => {});
+        }
+      } catch (syncErr) {
+        console.warn('[adminGetUsers] Bỏ qua đồng bộ linkedStore:', syncErr.message);
+      }
+    }
+
     return res.status(200).json({
       success: true,
-      data: users,
+      data: enrichedUsers,
       pagination: {
         total,
         page,
@@ -960,6 +1088,14 @@ exports.adminUpdateUser = async (req, res) => {
 
     await user.save();
 
+    // Đồng bộ thông tin chủ quán sang restaurant_db & làm mới cache restaurant-service
+    await syncOwnerStoresInDb(user._id, { name: user.name, email: user.email, phone: user.phone });
+    callRestaurantInternal('POST', `/api/v1/stores/internal/sync-owner/${user._id}`, {
+      name: user.name,
+      email: user.email,
+      phone: user.phone
+    }).catch(() => {});
+
     return res.status(200).json({
       success: true,
       message: 'Cập nhật tài khoản thành công',
@@ -979,10 +1115,11 @@ exports.adminUpdateUser = async (req, res) => {
 };
 
 // Admin xóa tài khoản (DELETE /api/v1/auth/admin/users/:id)
+// Đồng bộ xóa toàn bộ nhà hàng thuộc tài khoản này trong restaurant_db & Redis cache
 exports.adminDeleteUser = async (req, res) => {
   try {
     const { id } = req.params;
-    if (req.user && req.user.userId === id) {
+    if (req.user && String(req.user.userId) === String(id)) {
       return res.status(400).json({ success: false, message: 'Không thể tự xóa tài khoản quản trị đang đăng nhập.' });
     }
 
@@ -991,9 +1128,50 @@ exports.adminDeleteUser = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản cần xóa.' });
     }
 
+    let deletedStoreIds = [];
+    let deletedStoreNames = [];
+    if (mongoose.connection && mongoose.connection.readyState === 1 && typeof mongoose.connection.useDb === 'function') {
+      try {
+        const restDb = mongoose.connection.useDb('restaurant_db');
+        const restCol = restDb.collection('restaurants');
+        const cleanId = String(user._id || id).trim();
+        const ownerIdMatches = [cleanId];
+        if (mongoose.isValidObjectId(cleanId)) {
+          ownerIdMatches.push(new mongoose.Types.ObjectId(cleanId));
+        }
+        const storeQuery = {
+          $or: [
+            { ownerId: { $in: ownerIdMatches } },
+            ...(user.email
+              ? [{ repEmail: String(user.email).toLowerCase().trim(), ownerId: { $in: [null, '', cleanId] } }]
+              : [])
+          ]
+        };
+        const ownedStores = await restCol.find(storeQuery, { projection: { _id: 1, name: 1 } }).toArray();
+        if (ownedStores.length > 0) {
+          deletedStoreIds = ownedStores.map((s) => String(s._id));
+          deletedStoreNames = ownedStores.map((s) => s.name).filter(Boolean);
+          await restCol.deleteMany({ _id: { $in: ownedStores.map((s) => s._id) } });
+        }
+      } catch (cascadeErr) {
+        console.warn('[adminDeleteUser] Lỗi xóa nhà hàng liên kết trong restaurant_db:', cascadeErr.message);
+      }
+    }
+
+    // Thông báo restaurant-service xóa nốt nếu cần, xóa Redis cache và phát SSE store.deleted
+    await callRestaurantInternal('DELETE', `/api/v1/stores/internal/by-owner/${String(user._id || id)}`, {
+      email: user.email,
+      deletedStoreIds
+    });
+
     return res.status(200).json({
       success: true,
-      message: `Đã xóa tài khoản [${user.email}] thành công.`
+      message:
+        deletedStoreIds.length > 0
+          ? `Đã xóa tài khoản [${user.email}] và ${deletedStoreIds.length} nhà hàng liên kết (${deletedStoreNames.join(', ')}) thành công.`
+          : `Đã xóa tài khoản [${user.email}] thành công.`,
+      deletedStoreIds,
+      deletedStoreCount: deletedStoreIds.length
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Lỗi xóa tài khoản: ' + error.message });
@@ -1209,6 +1387,14 @@ exports.updateProfile = async (req, res) => {
     }
 
     await user.save();
+
+    // Đồng bộ tên / SĐT của chủ quán sang cửa hàng liên kết (nếu có)
+    syncOwnerStoresInDb(user._id, { name: user.name, email: user.email, phone: user.phone }).catch(() => {});
+    callRestaurantInternal('POST', `/api/v1/stores/internal/sync-owner/${user._id}`, {
+      name: user.name,
+      email: user.email,
+      phone: user.phone
+    }).catch(() => {});
 
     return res.status(200).json({
       success: true,

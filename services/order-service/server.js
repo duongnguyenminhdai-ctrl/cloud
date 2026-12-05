@@ -1,8 +1,10 @@
 const app = require('./app');
 const mongoose = require('mongoose');
 const connectDB = require('./db');
-const { connectRabbitMQ, consumeEvent, DEFAULT_EXCHANGE } = require('./src/rabbitmq');
+const { connectRabbitMQ, consumeEvent, publishEvent, DEFAULT_EXCHANGE } = require('./src/rabbitmq');
 const Order = require('./src/models/Order');
+const { emitOrderEvent } = require('./src/utils/realtimeHub');
+const { creditUserCoins } = require('./src/controllers/orderController');
 
 const PORT = process.env.PORT || 3002;
 const SERVICE_NAME = 'order-service';
@@ -39,7 +41,7 @@ connectDB().then(async () => {
 
 // 2. Kết nối RabbitMQ và khởi tạo consumer cập nhật trạng thái đơn hàng
 connectRabbitMQ().then(() => {
-  // Lắng nghe sự kiện payment.success từ payment-service
+  // Lắng nghe sự kiện payment.success từ payment-service (CHỈ đánh dấu PAID, giữ nguyên PENDING để Quán tự xác nhận)
   consumeEvent(
     DEFAULT_EXCHANGE,
     'order_payment_success_queue',
@@ -49,19 +51,30 @@ connectRabbitMQ().then(() => {
         const orderId = paymentData.orderId;
         console.log(`[${SERVICE_NAME}] 💰 Nhận event payment.success cho đơn: ${orderId}`);
         if (mongoose.isValidObjectId(orderId)) {
-          await Order.findOneAndUpdate(
-            { _id: orderId, status: 'PENDING' },
-            { $set: { status: 'CONFIRMED' } },
+          const updated = await Order.findOneAndUpdate(
+            { _id: orderId, status: { $ne: 'CANCELLED' } },
+            { $set: { paymentStatus: 'PAID' } },
             { new: true }
           );
+          if (updated) {
+            emitOrderEvent('order.updated', updated);
+            await publishEvent(DEFAULT_EXCHANGE, 'order.status_updated', {
+              orderId: String(updated._id),
+              restaurantId: updated.restaurantId ? String(updated.restaurantId) : null,
+              customerId: updated.customerId ? String(updated.customerId) : null,
+              status: updated.status,
+              paymentMethod: updated.paymentMethod,
+              paymentStatus: updated.paymentStatus
+            }).catch(() => {});
+          }
         }
       } catch (err) {
-        console.error(`[${SERVICE_NAME}] ❌ Lỗi cập nhật trạng thái đơn:`, err.message);
+        console.error(`[${SERVICE_NAME}] ❌ Lỗi cập nhật thanh toán đơn:`, err.message);
       }
     }
   );
 
-  // Lắng nghe sự kiện order.paid từ payment-service / COD
+  // Lắng nghe sự kiện order.paid từ payment-service (CHỈ xác nhận paymentStatus: PAID, KHÔNG nhảy cóc sang FINDING_DRIVER)
   consumeEvent(
     DEFAULT_EXCHANGE,
     'order_paid_queue',
@@ -71,14 +84,17 @@ connectRabbitMQ().then(() => {
         const orderId = orderData.orderId;
         console.log(`[${SERVICE_NAME}] 💰 Nhận event order.paid cho đơn: ${orderId}`);
         if (mongoose.isValidObjectId(orderId)) {
-          await Order.findOneAndUpdate(
-            { _id: orderId, status: { $in: ['PENDING', 'CONFIRMED'] } },
-            { $set: { status: 'FINDING_DRIVER' } },
+          const updated = await Order.findOneAndUpdate(
+            { _id: orderId, status: { $ne: 'CANCELLED' } },
+            { $set: { paymentStatus: 'PAID' } },
             { new: true }
           );
+          if (updated) {
+            emitOrderEvent('order.updated', updated);
+          }
         }
       } catch (err) {
-        console.error(`[${SERVICE_NAME}] ❌ Lỗi cập nhật trạng thái đơn (order.paid):`, err.message);
+        console.error(`[${SERVICE_NAME}] ❌ Lỗi cập nhật trạng thái thanh toán (order.paid):`, err.message);
       }
     }
   );
@@ -164,10 +180,32 @@ connectRabbitMQ().then(() => {
         const orderId = failedData.orderId;
         console.log(`[${SERVICE_NAME}] ❌ Nhận event payment.failed cho đơn: ${orderId}`);
         if (mongoose.isValidObjectId(orderId)) {
-          await Order.findOneAndUpdate(
+          const updated = await Order.findOneAndUpdate(
             { _id: orderId, status: { $in: ['PENDING', 'CONFIRMED'] } },
-            { $set: { status: 'CANCELLED' } }
+            {
+              $set: {
+                status: 'CANCELLED',
+                paymentStatus: 'FAILED',
+                cancelledBy: 'SYSTEM',
+                cancelReason: 'Thanh toán VNPay thất bại hoặc đã hủy giao dịch',
+                cancelledAt: new Date()
+              }
+            },
+            { new: true }
           );
+          if (updated) {
+            if (Number(updated.coinDiscount) > 0 && !updated.coinsRefunded && updated.customerId) {
+              const claimed = await Order.findOneAndUpdate(
+                { _id: updated._id, coinsRefunded: { $ne: true } },
+                { $set: { coinsRefunded: true } },
+                { new: true }
+              );
+              if (claimed) {
+                await creditUserCoins(updated.customerId, Number(updated.coinDiscount), 'PAYMENT_FAILED_REFUND', updated._id);
+              }
+            }
+            emitOrderEvent('order.updated', updated);
+          }
         }
       } catch (err) {
         console.error(`[${SERVICE_NAME}] ❌ Lỗi cập nhật đơn CANCELLED:`, err.message);

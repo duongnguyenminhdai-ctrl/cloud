@@ -42,7 +42,7 @@ jest.mock('../src/models/Delivery', () => {
 
 const { publishEvent, DEFAULT_EXCHANGE } = require('../src/rabbitmq');
 const Delivery = require('../src/models/Delivery');
-const { handlePaymentSuccess } = require('../src/workers/deliveryWorker');
+const { handlePaymentSuccess, handleOrderReady, handleOrderCancelled } = require('../src/workers/deliveryWorker');
 const app = require('../app');
 
 describe('Delivery Service - Unit Tests (Jest + Supertest)', () => {
@@ -109,6 +109,66 @@ describe('Delivery Service - Unit Tests (Jest + Supertest)', () => {
           status: 'FINDING_DRIVER'
         })
       );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. Phương án B: Chỉ tạo Delivery khi nhận order.ready & đóng khi order.cancelled
+  // ---------------------------------------------------------------------------
+  describe('Phương án B - handleOrderReady & handleOrderCancelled & POST /simulate', () => {
+    it('handleOrderReady tạo Delivery ở FINDING_DRIVER và chờ điều phối khi ENABLE_DELIVERY_SIMULATION != true', async () => {
+      const prevSim = process.env.ENABLE_DELIVERY_SIMULATION;
+      delete process.env.ENABLE_DELIVERY_SIMULATION;
+      Delivery.findOne.mockResolvedValue(null);
+
+      try {
+        const res = await handleOrderReady({
+          orderId: 'order_ready_777',
+          restaurantName: 'Quán Phở',
+          deliveryAddress: '99 Nguyễn Huệ'
+        });
+
+        expect(Delivery).toHaveBeenCalled();
+        expect(mockDeliveryInstance.save).toHaveBeenCalledTimes(1);
+        expect(res.status).toBe('FINDING_DRIVER');
+      } finally {
+        if (prevSim !== undefined) process.env.ENABLE_DELIVERY_SIMULATION = prevSim;
+      }
+    });
+
+    it('handleOrderCancelled cập nhật chuyến FINDING_DRIVER sang CANCELLED', async () => {
+      Delivery.findOne.mockResolvedValue({ _id: 'del_cancel_1', orderId: 'ord_c_1', status: 'FINDING_DRIVER' });
+      Delivery.findOneAndUpdate.mockResolvedValue({ _id: 'del_cancel_1', orderId: 'ord_c_1', status: 'CANCELLED' });
+
+      const updated = await handleOrderCancelled({ orderId: 'ord_c_1' });
+      expect(Delivery.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: 'del_cancel_1', status: { $in: ['PENDING', 'FINDING_DRIVER', 'DRIVER_ASSIGNED'] } },
+        expect.objectContaining({ $set: expect.objectContaining({ status: 'CANCELLED' }) }),
+        { new: true }
+      );
+      expect(updated.status).toBe('CANCELLED');
+    });
+
+    it('POST /api/v1/deliveries/:id/simulate chặn CUSTOMER (403) và cho phép ADMIN (200)', async () => {
+      const adminToken = signTestJwt({ userId: 'admin_1', role: 'ADMIN' });
+      Delivery.findOne.mockResolvedValue({
+        _id: 'del_sim_btn',
+        orderId: 'ord_sim_btn',
+        status: 'FINDING_DRIVER'
+      });
+
+      const forbiddenRes = await request(app)
+        .post('/api/v1/deliveries/ord_sim_btn/simulate')
+        .set('Authorization', `Bearer ${custToken}`)
+        .send({});
+      expect(forbiddenRes.statusCode).toBe(403);
+
+      const okRes = await request(app)
+        .post('/api/v1/deliveries/ord_sim_btn/simulate')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ step2Delay: 50000, step3Delay: 50000, step4Delay: 50000 });
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.body.success).toBe(true);
     });
   });
 });

@@ -7,10 +7,10 @@ import {
   Building, User, CreditCard, TrendingUp, FileText, Check, ExternalLink,
   ZoomIn, MapPin, Phone, Mail, FileCheck, Calendar, Info,
   Unlock, AlertTriangle, Bell, Send, Ban, Ticket, Tag, Percent, DollarSign, ToggleLeft, ToggleRight,
-  Gift, Wallet, Flame, Upload, Image as ImageIcon, Loader2, Package, Zap
+  Gift, Wallet, Flame, Upload, Image as ImageIcon, Loader2, Package, Zap, Bike
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { adminApi, uploadApi, rouletteApi } from '../api/client';
+import { adminApi, uploadApi, rouletteApi, deliveryApi, orderApi } from '../api/client';
 import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
 import { compressReviewImage } from '../utils/imageHelpers';
 import UserProfileModal from '../components/UserProfileModal';
@@ -169,9 +169,77 @@ export default function AdminDashboard() {
     }
   };
 
+  // State quản lý tab Điều phối Giao hàng (Phương án B)
+  const [deliveries, setDeliveries] = useState([]);
+  const [adminOrdersMap, setAdminOrdersMap] = useState({});
+  const [deliveriesLoading, setDeliveriesLoading] = useState(false);
+  const [deliveryStatusFilter, setDeliveryStatusFilter] = useState('ACTIVE');
+  const [deliveryPage, setDeliveryPage] = useState(1);
+  const [deliveryActionLoadingId, setDeliveryActionLoadingId] = useState(null);
+  const DELIVERY_PAGE_SIZE = 8;
+
+  const fetchDeliveries = async ({ silent = false } = {}) => {
+    if (!silent) setDeliveriesLoading(true);
+    try {
+      const [delRes, ordRes] = await Promise.all([
+        deliveryApi.getAll({ limit: 100 }).catch(() => ({ data: { data: [] } })),
+        orderApi.getAll({ limit: 100 }).catch(() => ({ data: { data: [] } }))
+      ]);
+      const delList = Array.isArray(delRes.data?.data) ? delRes.data.data : [];
+      const ordList = Array.isArray(ordRes.data?.data) ? ordRes.data.data : [];
+      const ordMap = {};
+      ordList.forEach((o) => {
+        if (o?._id) ordMap[String(o._id)] = o;
+      });
+      setAdminOrdersMap(ordMap);
+      setDeliveries(delList);
+    } catch (err) {
+      showNotif('error', 'Không thể tải danh sách điều phối: ' + (err.response?.data?.message || err.message));
+    } finally {
+      if (!silent) setDeliveriesLoading(false);
+    }
+  };
+
+  const handleDispatchDeliveryAction = async (deliveryOrOrderId, actionType) => {
+    setDeliveryActionLoadingId(deliveryOrOrderId);
+    try {
+      if (actionType === 'accept') {
+        await deliveryApi.acceptDelivery(deliveryOrOrderId, {
+          driverName: 'Nguyễn Thành Tốc Độ (Điều phối FoodFast)',
+          phone: '0908 123 456',
+          vehicle: 'Honda AirBlade • 59-K1 999.99'
+        });
+        showNotif('success', 'Đã gán tài xế nhận đơn thành công!');
+      } else if (actionType === 'pickup') {
+        await deliveryApi.pickUpDelivery(deliveryOrOrderId);
+        showNotif('success', 'Tài xế đã lấy món và bắt đầu giao hàng!');
+      } else if (actionType === 'complete') {
+        await deliveryApi.completeDelivery(deliveryOrOrderId);
+        showNotif('success', 'Đơn hàng đã giao thành công & kích hoạt quyết toán ví!');
+      } else if (actionType === 'simulate') {
+        await deliveryApi.simulateDelivery(deliveryOrOrderId);
+        showNotif('success', 'Đã kích hoạt mô phỏng Tài xế tự giao (~11 giây)! Trạng thái sẽ tự nhảy lần lượt.');
+      } else if (actionType === 'cancel') {
+        await orderApi.updateStatus(deliveryOrOrderId, {
+          status: 'CANCELLED',
+          cancelReason: 'Quản trị viên hủy đơn điều phối'
+        });
+        showNotif('success', 'Đã hủy đơn hàng và đồng bộ trạng thái.');
+      }
+      publishRealtimeSignal('order', { type: 'order.updated', orderId: deliveryOrOrderId });
+      await fetchDeliveries({ silent: true });
+    } catch (err) {
+      showNotif('error', err.response?.data?.message || err.message || 'Lỗi thao tác điều phối');
+    } finally {
+      setDeliveryActionLoadingId(null);
+    }
+  };
+
   useEffect(() => {
     if (activeTab === 'roulette') {
       fetchRouletteConfig();
+    } else if (activeTab === 'deliveries') {
+      fetchDeliveries();
     }
   }, [activeTab]);
 
@@ -501,8 +569,10 @@ export default function AdminDashboard() {
       await adminApi.deleteRestaurant(id);
       showNotif('success', `Đã xóa quán [${name}] thành công!`);
       fetchStores({ silent: true });
+      fetchUsers({ silent: true });
       fetchPendingCount();
       publishRealtimeSignal('restaurant', { type: 'store.deleted', storeId: id });
+      publishRealtimeSignal('admin', { type: 'user.updated' });
     } catch (err) {
       showNotif('error', err.response?.data?.message || err.message || 'Lỗi xóa quán');
     }
@@ -658,23 +728,33 @@ export default function AdminDashboard() {
       await adminApi.updateUser(u._id, { isActive: !u.isActive });
       showNotif('success', `Đã ${!u.isActive ? 'mở khóa' : 'khóa'} tài khoản [${u.email}] thành công!`);
       fetchUsers({ silent: true });
+      fetchStores({ silent: true });
       publishRealtimeSignal('admin', { type: 'user.updated', userId: u._id });
+      publishRealtimeSignal('restaurant', { type: 'store.updated' });
     } catch (err) {
       showNotif('error', err.response?.data?.message || err.message || 'Lỗi đổi trạng thái tài khoản');
     }
   };
 
-  const handleDeleteUser = async (id, email) => {
+  const handleDeleteUser = async (id, email, linkedStoreName = '') => {
     if (id === user?.id) {
       alert('Bạn không thể tự xóa tài khoản Admin đang đăng nhập!');
       return;
     }
-    if (!window.confirm(`Bạn có chắc chắn muốn xóa tài khoản [${email}]? Dữ liệu không thể phục hồi.`)) return;
+    const storeWarn = linkedStoreName
+      ? `\n\n⚠️ Tài khoản này đang sở hữu quán [${linkedStoreName}] — cửa hàng tương ứng cũng sẽ bị xóa vĩnh viễn!`
+      : '';
+    if (!window.confirm(`Bạn có chắc chắn muốn xóa tài khoản [${email}]? Dữ liệu không thể phục hồi.${storeWarn}`)) return;
     try {
-      await adminApi.deleteUser(id);
-      showNotif('success', `Đã xóa tài khoản [${email}] thành công!`);
-      fetchUsers({ silent: true });
+      const res = await adminApi.deleteUser(id);
+      showNotif('success', res.data?.message || `Đã xóa tài khoản [${email}] thành công!`);
+      await Promise.all([
+        fetchUsers({ silent: true }),
+        fetchStores({ silent: true }),
+        fetchPendingCount()
+      ]);
       publishRealtimeSignal('admin', { type: 'user.deleted', userId: id });
+      publishRealtimeSignal('restaurant', { type: 'store.deleted', ownerId: id });
     } catch (err) {
       showNotif('error', err.response?.data?.message || err.message || 'Lỗi xóa tài khoản');
     }
@@ -697,12 +777,14 @@ export default function AdminDashboard() {
 
   const handleOpenEditUser = (u) => {
     setEditingUserId(u._id);
-    // Tìm kiếm cửa hàng liên kết với tài khoản này theo ownerId hoặc email đại diện
-    const linkedStore = (stores || []).find(
-      (st) =>
-        String(st.ownerId) === String(u._id) ||
-        (st.repEmail && st.repEmail.toLowerCase().trim() === (u.email || '').toLowerCase().trim())
-    );
+    // Ưu tiên linkedStore đồng bộ từ backend, fallback tìm trong mảng stores đang tải
+    const linkedStore =
+      u.linkedStore ||
+      (stores || []).find(
+        (st) =>
+          String(st.ownerId) === String(u._id) ||
+          (st.repEmail && st.repEmail.toLowerCase().trim() === (u.email || '').toLowerCase().trim())
+      );
     const storePhone = linkedStore?.phone || linkedStore?.repPhone || '';
     const initialPhone = u.phone || storePhone || '';
 
@@ -736,7 +818,9 @@ export default function AdminDashboard() {
       }
       setShowUserModal(false);
       fetchUsers({ silent: true });
+      fetchStores({ silent: true });
       publishRealtimeSignal('admin', { type: 'user.saved' });
+      publishRealtimeSignal('restaurant', { type: 'store.updated' });
     } catch (err) {
       showNotif('error', err.response?.data?.message || err.message || 'Lỗi lưu tài khoản');
     }
@@ -849,6 +933,8 @@ export default function AdminDashboard() {
           await fetchUsers({ silent: true });
         } else if (activeTab === 'vouchers') {
           await fetchVouchers({ silent: true });
+        } else if (activeTab === 'deliveries') {
+          await fetchDeliveries({ silent: true });
         }
       }
     });
@@ -1090,6 +1176,17 @@ export default function AdminDashboard() {
             <Zap className="w-4 h-4 text-amber-300" />
             Hòm Quay Món Ngon ({rouletteConfig.length || 0})
           </button>
+
+          <button
+            onClick={() => setActiveTab('deliveries')}
+            className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all whitespace-nowrap ${activeTab === 'deliveries'
+                ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
+              }`}
+          >
+            <Bike className="w-4 h-4 text-emerald-400" />
+            Điều phối Giao hàng
+          </button>
         </div>
 
         {/* ================================================================= */}
@@ -1318,6 +1415,20 @@ export default function AdminDashboard() {
                               <div className="text-[11px] text-slate-400">
                                 {st.menuItems?.length || 0} món trong thực đơn
                               </div>
+                              {st.ownerInfo ? (
+                                <div className="text-[10px] text-cyan-300/90 mt-0.5 flex items-center gap-1 flex-wrap">
+                                  <span>Chủ quán: {st.ownerInfo.name} ({st.ownerInfo.email})</span>
+                                  {st.ownerInfo.isActive === false && (
+                                    <span className="px-1.5 py-0.2 rounded bg-red-500/20 text-red-300 border border-red-500/30 font-bold">
+                                      TK bị khóa
+                                    </span>
+                                  )}
+                                </div>
+                              ) : st.ownerId ? (
+                                <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                                  Owner ID: {String(st.ownerId).slice(-6)}
+                                </div>
+                              ) : null}
                             </div>
                           </div>
                         </td>
@@ -1604,11 +1715,13 @@ export default function AdminDashboard() {
                   </thead>
                   <tbody className="divide-y divide-slate-700/60">
                     {users.map((u) => {
-                      const linkedStore = (stores || []).find(
-                        (st) =>
-                          String(st.ownerId) === String(u._id) ||
-                          (st.repEmail && st.repEmail.toLowerCase().trim() === (u.email || '').toLowerCase().trim())
-                      );
+                      const linkedStore =
+                        u.linkedStore ||
+                        (stores || []).find(
+                          (st) =>
+                            String(st.ownerId) === String(u._id) ||
+                            (st.repEmail && st.repEmail.toLowerCase().trim() === (u.email || '').toLowerCase().trim())
+                        );
                       const storePhone = linkedStore?.phone || linkedStore?.repPhone || '';
                       const displayPhone = u.phone || storePhone || '';
 
@@ -1688,9 +1801,9 @@ export default function AdminDashboard() {
                               </button>
                               <button
                                 disabled={u._id === user?.id}
-                                onClick={() => handleDeleteUser(u._id, u.email)}
+                                onClick={() => handleDeleteUser(u._id, u.email, linkedStore?.name || '')}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-700 disabled:opacity-20"
-                                title="Xóa tài khoản"
+                                title="Xóa tài khoản & cửa hàng liên kết"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -2286,6 +2399,221 @@ export default function AdminDashboard() {
             )}
           </div>
         )}
+
+        {/* ================================================================= */}
+        {/* TAB 6: ĐIỀU PHỐI GIAO HÀNG & TÀI XẾ (PHƯƠNG ÁN B) */}
+        {/* ================================================================= */}
+        {activeTab === 'deliveries' && (() => {
+          const mergedList = [...deliveries];
+          const seenOrdIds = new Set(deliveries.map((d) => String(d.orderId || d.order_id || '')));
+          Object.values(adminOrdersMap).forEach((ord) => {
+            if (['READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'PICKED_UP', 'DELIVERING'].includes(ord.status) && !seenOrdIds.has(String(ord._id))) {
+              mergedList.unshift({
+                _id: ord._id,
+                orderId: ord._id,
+                status: ord.status,
+                dropoff_address: { address: ord.deliveryAddress || 'Địa chỉ khách hàng' },
+                pickup_address: { address: ord.restaurantName || 'Quán đối tác' },
+                driverInfo: ord.driver_info,
+                createdAt: ord.createdAt
+              });
+            }
+          });
+
+          const filteredDeliveries = mergedList.filter((d) => {
+            if (deliveryStatusFilter === 'ALL') return true;
+            if (deliveryStatusFilter === 'ACTIVE') {
+              return ['PENDING', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'PICKED_UP', 'DELIVERING'].includes(d.status);
+            }
+            if (deliveryStatusFilter === 'DELIVERED') {
+              return ['DELIVERED', 'COMPLETED'].includes(d.status);
+            }
+            return d.status === deliveryStatusFilter;
+          });
+
+          const totalDelPages = Math.max(1, Math.ceil(filteredDeliveries.length / DELIVERY_PAGE_SIZE));
+          const safeDelPage = Math.min(deliveryPage, totalDelPages);
+          const pagedDeliveries = filteredDeliveries.slice(
+            (safeDelPage - 1) * DELIVERY_PAGE_SIZE,
+            safeDelPage * DELIVERY_PAGE_SIZE
+          );
+
+          return (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <Bike className="w-5 h-5 text-emerald-400" />
+                    Điều phối Giao hàng & Tài xế (Phương án B)
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Các đơn chỉ xuất hiện tại đây sau khi Chủ quán nấu xong và bấm gọi tài xế. Admin có thể bấm giao từng bước hoặc bật mô phỏng tự giao ~11s.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={deliveryStatusFilter}
+                    onChange={(e) => {
+                      setDeliveryStatusFilter(e.target.value);
+                      setDeliveryPage(1);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold"
+                  >
+                    <option value="ACTIVE">Đang chờ & Đang giao</option>
+                    <option value="FINDING_DRIVER">Đang tìm tài xế</option>
+                    <option value="DRIVER_ASSIGNED">Đã có tài xế</option>
+                    <option value="DELIVERING">Đang giao hàng</option>
+                    <option value="DELIVERED">Đã hoàn tất</option>
+                    <option value="CANCELLED">Đã hủy</option>
+                    <option value="ALL">Tất cả vận đơn</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => fetchDeliveries()}
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${deliveriesLoading ? 'animate-spin' : ''}`} /> Làm mới
+                  </button>
+                </div>
+              </div>
+
+              {deliveriesLoading ? (
+                <div className="py-16 text-center text-slate-400">
+                  <RefreshCw className="w-8 h-8 mx-auto animate-spin text-orange-500 mb-2" />
+                  <p className="text-sm">Đang tải danh sách chuyến giao hàng...</p>
+                </div>
+              ) : pagedDeliveries.length === 0 ? (
+                <div className="py-16 text-center bg-slate-800/40 rounded-3xl border border-slate-700/60 space-y-2">
+                  <Bike className="w-10 h-10 text-slate-500 mx-auto" />
+                  <p className="text-sm font-bold text-slate-200">Không có vận đơn nào ở bộ lọc này</p>
+                  <p className="text-xs text-slate-400">Khi chủ quán bấm "Đã nấu xong - Báo tài xế lấy món", đơn sẽ tự động xuất hiện ở đây.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {pagedDeliveries.map((del) => {
+                    const oid = String(del.orderId || del.order_id || del._id);
+                    const ord = adminOrdersMap[oid] || {};
+                    const isBusy = deliveryActionLoadingId === oid;
+                    const driverName = del.driverInfo?.name || del.driverName || ord.driver_info?.name;
+
+                    return (
+                      <div
+                        key={del._id || oid}
+                        className="p-4 rounded-2xl bg-slate-800/90 border border-slate-700 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                      >
+                        <div className="space-y-1.5 min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-bold text-orange-400 text-xs">
+                              #{oid.slice(-8).toUpperCase()}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                                ['DELIVERED', 'COMPLETED'].includes(del.status)
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                  : del.status === 'CANCELLED'
+                                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                                  : del.status === 'FINDING_DRIVER'
+                                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                  : 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
+                              }`}
+                            >
+                              {del.status}
+                            </span>
+                            {ord.paymentMethod && (
+                              <span className="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 font-semibold">
+                                {ord.paymentMethod} • {formatVND(ord.totalPrice || 0)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-white font-semibold truncate">
+                            Quán: {ord.restaurantName || del.pickup_address?.address || 'Quán đối tác'} → Giao tới: {ord.deliveryAddress || del.dropoff_address?.address || 'Địa chỉ khách hàng'}
+                          </p>
+                          <p className="text-[11px] text-slate-400">
+                            Tài xế: <span className="text-slate-200 font-semibold">{driverName || 'Chưa phân công'}</span>
+                            {del.createdAt ? ` • Tạo lúc ${new Date(del.createdAt).toLocaleString('vi-VN')}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {['PENDING', 'FINDING_DRIVER'].includes(del.status) && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDispatchDeliveryAction(oid, 'accept')}
+                                className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Nhận cuốc (Gán tài xế)
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDispatchDeliveryAction(oid, 'simulate')}
+                                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Zap className="w-3.5 h-3.5" /> Mô phỏng Tài xế (11s)
+                              </button>
+                            </>
+                          )}
+                          {del.status === 'DRIVER_ASSIGNED' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDispatchDeliveryAction(oid, 'pickup')}
+                                className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Đã lấy món - Đang giao
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDispatchDeliveryAction(oid, 'simulate')}
+                                className="px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40 text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                Chạy tiếp mô phỏng
+                              </button>
+                            </>
+                          )}
+                          {['PICKED_UP', 'DELIVERING'].includes(del.status) && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDispatchDeliveryAction(oid, 'complete')}
+                              className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              Xác nhận Đã giao hàng
+                            </button>
+                          )}
+                          {['PENDING', 'FINDING_DRIVER', 'DRIVER_ASSIGNED'].includes(del.status) && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDispatchDeliveryAction(oid, 'cancel')}
+                              className="px-3 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              Hủy đơn
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <Pagination
+                    currentPage={safeDelPage}
+                    totalPages={totalDelPages}
+                    totalItems={filteredDeliveries.length}
+                    pageSize={DELIVERY_PAGE_SIZE}
+                    itemLabel="vận đơn"
+                    theme="dark"
+                    onPageChange={(p) => setDeliveryPage(p)}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Modal Chi Tiết Đơn Đăng Ký Quán (Đầy đủ 6 mục theo quy trình đăng ký) */}

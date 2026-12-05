@@ -187,6 +187,8 @@ services:
         sync: false
       - key: RABBITMQ_URL
         sync: false
+      - key: ENABLE_DELIVERY_SIMULATION
+        value: "false"
       - key: CLOUDINARY_CLOUD_NAME
         sync: false
       - key: CLOUDINARY_API_KEY

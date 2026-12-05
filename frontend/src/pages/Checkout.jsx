@@ -385,14 +385,15 @@ export default function Checkout() {
             driverNote: driverNote.trim() || undefined,
             shippingFee: currentShippingFee,
             paymentMethod,
-            status: paymentMethod === 'COD' ? 'FINDING_DRIVER' : 'PENDING',
+            paymentStatus: paymentMethod === 'COD' ? 'COD' : 'UNPAID',
+            status: 'PENDING',
             createdAt: new Date().toISOString()
           };
           localStorage.setItem(userOrderKey, JSON.stringify([newOrder, ...prevOrders]));
           localStorage.removeItem('my_orders');
         } catch (e) { }
 
-        // Trừ số xu tích lũy đã dùng
+        // Đồng bộ số xu tích lũy hiển thị trên UI (backend createOrder đã trừ nguyên tử trên auth_db)
         if (useCoins && coinDiscountAmount > 0) {
           const remainingCoins = Math.max(0, userCoins - coinDiscountAmount);
           setUserCoins(remainingCoins);
@@ -400,7 +401,6 @@ export default function Checkout() {
             localStorage.setItem(coinsStorageKey, remainingCoins.toString());
           } catch (e) { }
           try {
-            authApi.deductCoins({ amount: coinDiscountAmount, orderId }).catch(() => {});
             if (typeof updateUserProfile === 'function') {
               updateUserProfile({ coins: remainingCoins });
             }

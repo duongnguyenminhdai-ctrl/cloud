@@ -9,6 +9,10 @@ const {
   VALID_TRANSITIONS
 } = require('../services/deliveryStateMachine');
 const { calculateShippingFee } = require('../utils/pricingEngine');
+const {
+  cancelDeliverySimulation,
+  triggerSimulationForExistingDelivery
+} = require('../workers/deliveryWorker');
 
 async function canTrackOrderDelivery(user, orderId, delivery) {
   const userId = user && (user.userId || user.id || user._id);
@@ -40,7 +44,7 @@ async function canTrackOrderDelivery(user, orderId, delivery) {
         const matchedStore = await restDb.collection('restaurants').findOne({
           $and: [
             { $or: restFilters },
-            { $or: [{ ownerId: uid }, { staff: { $elemMatch: { userId: uid, status: 'ACTIVE' } } }] }
+            { ownerId: uid }
           ]
         });
         if (matchedStore) return { allowed: true };
@@ -105,6 +109,7 @@ exports.acceptDelivery = async (req, res) => {
       userId: req.user?.userId || req.user?.id || req.user?._id
     };
     const updated = await acceptDeliveryJob(id, driverPayload);
+    cancelDeliverySimulation(updated?.orderId || id);
 
     return res.status(200).json({
       success: true,
@@ -131,6 +136,7 @@ exports.pickUpDelivery = async (req, res) => {
       userId: req.user?.userId || req.user?.id,
       role: req.user?.role || req.user?.userRole
     });
+    cancelDeliverySimulation(updated?.orderId || id);
 
     return res.status(200).json({
       success: true,
@@ -159,6 +165,7 @@ exports.completeDelivery = async (req, res) => {
         role: req.user?.role || req.user?.userRole
       }
     });
+    cancelDeliverySimulation(updated?.orderId || id);
 
     return res.status(200).json({
       success: true,
@@ -213,6 +220,28 @@ exports.updateLocation = async (req, res) => {
 };
 
 /**
+ * 5b. Kích hoạt mô phỏng Tài xế tự động cho 1 đơn đang chờ/đang giao (Phương án B: POST /api/v1/deliveries/:id/simulate)
+ */
+exports.simulateDelivery = async (req, res) => {
+  try {
+    const id = req.params.id;
+    const result = await triggerSimulationForExistingDelivery(id, req.body || {});
+    return res.status(200).json({
+      success: true,
+      message: 'Đã bật mô phỏng tài xế giao hàng tự động cho đơn này (~11 giây).',
+      data: result.delivery,
+      mode: result.mode
+    });
+  } catch (error) {
+    const status = error.statusCode || 400;
+    return res.status(status).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
+/**
  * 6. Lấy danh sách tất cả các chuyến giao hàng (GET /api/v1/deliveries - Admin Only + Phân trang)
  */
 exports.getAllDeliveries = async (req, res) => {
@@ -221,12 +250,27 @@ exports.getAllDeliveries = async (req, res) => {
     const page = Math.max(1, Number(req.query?.page) || 1);
     const skip = (page - 1) * limit;
 
-    const query = Delivery.find().sort({ created_at: -1, createdAt: -1 });
+    const filter = {};
+    if (req.query?.status) {
+      const statuses = String(req.query.status)
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      if (statuses.length === 1) {
+        filter.status = statuses[0];
+      } else if (statuses.length > 1) {
+        filter.status = { $in: statuses };
+      }
+    }
+
+    const query = Delivery.find(filter).sort({ created_at: -1, createdAt: -1 });
     const deliveries = typeof query.skip === 'function' ? await query.skip(skip).limit(limit) : await query;
+    const total = typeof Delivery.countDocuments === 'function' ? await Delivery.countDocuments(filter) : deliveries.length;
     return res.status(200).json({
       success: true,
       page,
       limit,
+      total,
       count: deliveries.length,
       data: deliveries
     });
