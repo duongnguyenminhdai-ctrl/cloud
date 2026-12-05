@@ -30,6 +30,7 @@ import AddressPickerModal from '../components/AddressPickerModal';
 import PromotionPopupModal from '../components/PromotionPopupModal';
 import Pagination from '../components/Pagination';
 import { subscribeRealtimeStream } from '../utils/realtimeSync';
+import { evaluateStoreStatus } from '../utils/storeHours';
 
 // Danh sách quán ăn mẫu chuẩn FoodFast (Bao phủ đầy đủ 100% các danh mục món ăn)
 const DEFAULT_FOODFAST_STORES = [
@@ -1529,24 +1530,32 @@ export default function Home() {
         ) : (
           <div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
-              {paginatedRestaurants.map((res) => (
+              {paginatedRestaurants.map((res) => {
+                const storeStatus = evaluateStoreStatus(res);
+                return (
                 <Link
                   key={res._id}
                   to={`/restaurants/${res._id}`}
                   className="sketch-card rounded-2xl p-3 hover:border-[#9a6a3e]/60 hover:shadow-md transition-all duration-200 flex items-start gap-3 group cursor-pointer relative backdrop-blur-xs"
                 >
-                  {/* Left: Thumbnail ảnh quán kèm Chấm xanh trực tuyến 🟢 và Nút Thả tim ❤️ */}
+                  {/* Left: Thumbnail ảnh quán kèm trạng thái mở/đóng cửa thực tế và Nút Thả tim ❤️ */}
                   <div className="relative w-28 h-20 sm:w-32 sm:h-24 rounded-xl overflow-hidden bg-gray-100 shrink-0">
                     <img
                       src={res.image || 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=400&q=80'}
                       alt={res.name}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${!storeStatus.isOpenNow ? 'grayscale opacity-75' : ''}`}
                       loading="lazy"
                     />
-                    {/* Chấm xanh trạng thái trực tuyến chuẩn FoodFast */}
+                    {/* Chấm trạng thái đóng/mở cửa theo lịch tuần & trạng thái chủ quán */}
                     <span
-                      className="absolute top-1.5 left-1.5 w-2.5 h-2.5 sm:w-3 sm:h-3 bg-emerald-500 rounded-full border-2 border-white shadow-sm"
-                      title="Đang mở cửa / phục vụ"
+                      className={`absolute top-1.5 left-1.5 w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full border-2 border-white shadow-sm ${
+                        storeStatus.badgeTone === 'open'
+                          ? 'bg-emerald-500'
+                          : storeStatus.badgeTone === 'busy'
+                          ? 'bg-amber-500'
+                          : 'bg-red-500'
+                      }`}
+                      title={`${storeStatus.label} (${storeStatus.todayHoursText})`}
                     />
                     {/* Nút Thả tim lưu quán yêu thích (Wishlist) */}
                     <button
@@ -1600,14 +1609,32 @@ export default function Home() {
                       </div>
                     </div>
 
-                    {/* Hàng 4: Tag khuyến mãi màu đỏ Giảm món */}
-                    <div className="flex items-center gap-1 text-[11px] font-bold text-[#9a6a3e] dark:text-[#f5c542]">
-                      <Tag className="w-3 h-3 text-[#9a6a3e] dark:text-[#f5c542] fill-[#9a6a3e] dark:fill-[#f5c542]" />
-                      <span>{getPromoTag(res)}</span>
+                    {/* Hàng 4: Tag khuyến mãi & trạng thái mở/đóng cửa */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 text-[11px] font-bold text-[#9a6a3e] dark:text-[#f5c542] truncate">
+                        <Tag className="w-3 h-3 text-[#9a6a3e] dark:text-[#f5c542] fill-[#9a6a3e] dark:fill-[#f5c542] shrink-0" />
+                        <span className="truncate">{getPromoTag(res)}</span>
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md shrink-0 ${
+                          storeStatus.badgeTone === 'open'
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                            : storeStatus.badgeTone === 'busy'
+                            ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                            : 'bg-red-50 text-red-600 dark:bg-red-950/40 dark:text-red-300'
+                        }`}
+                      >
+                        {storeStatus.badgeTone === 'open'
+                          ? storeStatus.todayHoursText
+                          : storeStatus.badgeTone === 'busy'
+                          ? 'Quán bận'
+                          : 'Đóng cửa'}
+                      </span>
                     </div>
                   </div>
                 </Link>
-              ))}
+                );
+              })}
             </div>
 
             {/* Thanh phân trang danh sách quán ăn */}

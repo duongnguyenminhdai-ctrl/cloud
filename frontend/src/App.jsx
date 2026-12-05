@@ -76,6 +76,16 @@ function IntroGatekeeper({ children }) {
   return children;
 }
 
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    if (pathname !== '/') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }, [pathname]);
+  return null;
+}
+
 function AppContent() {
   const location = useLocation();
   const isIntro = location.pathname === '/intro';
@@ -83,6 +93,7 @@ function AppContent() {
 
   return (
     <IntroGatekeeper>
+      <ScrollToTop />
       <div
         className={`min-h-screen flex flex-col font-sans relative w-full max-w-full overflow-x-hidden ${isAuthPage
           ? 'bg-transparent'

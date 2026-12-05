@@ -23,7 +23,10 @@ import {
   Trash2,
   UtensilsCrossed,
   Camera,
-  Users
+  Users,
+  Calendar,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { restaurantApi, reviewApi, orderApi, groupOrderApi } from '../api/client';
 import { useCart } from '../context/CartContext';
@@ -37,6 +40,7 @@ import { hasDishCustomization } from '../utils/dishCustomization';
 import { compressReviewImage } from '../utils/imageHelpers';
 import Pagination from '../components/Pagination';
 import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
+import { evaluateStoreStatus } from '../utils/storeHours';
 
 export default function RestaurantDetail() {
   const { id } = useParams();
@@ -48,6 +52,8 @@ export default function RestaurantDetail() {
   const [addedItemIds, setAddedItemIds] = useState([]);
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
+  const [showWeeklyHours, setShowWeeklyHours] = useState(false);
+  const storeStatus = useMemo(() => evaluateStoreStatus(restaurant), [restaurant]);
 
   const handleCreateGroupOrder = async () => {
     if (!restaurant?._id) return;
@@ -232,6 +238,7 @@ export default function RestaurantDetail() {
   };
 
   useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     fetchDetail();
     fetchReviews();
 
@@ -467,6 +474,10 @@ export default function RestaurantDetail() {
   };
 
   const handleAdd = (item) => {
+    if (!storeStatus.isOpenNow) {
+      alert(storeStatus.detail || 'Quán hiện đang đóng cửa hoặc tạm ngưng nhận đơn.');
+      return;
+    }
     // Nếu món có cấu hình tùy chọn (Size, sốt, topping do quán đặt) -> mở Modal tùy chọn
     if (hasDishCustomization(item)) {
       handleOpenCustomization(item);
@@ -588,6 +599,38 @@ export default function RestaurantDetail() {
                 </div>
               )}
               <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                    storeStatus.badgeTone === 'open'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50'
+                      : storeStatus.badgeTone === 'busy'
+                      ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/50'
+                      : 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/50'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      storeStatus.badgeTone === 'open'
+                        ? 'bg-emerald-500 animate-pulse'
+                        : storeStatus.badgeTone === 'busy'
+                        ? 'bg-amber-500'
+                        : 'bg-red-500'
+                    }`}
+                  />
+                  {storeStatus.label}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setShowWeeklyHours((prev) => !prev)}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#f2ece1] dark:bg-[#2b2520] text-[#5c5044] dark:text-[#ede6d8]/85 border border-[rgba(154,106,62,0.22)] hover:border-[#9a6a3e]/60 transition-colors cursor-pointer"
+                  title="Xem giờ mở cửa cả tuần"
+                >
+                  <Clock className="w-3 h-3 text-[#9a6a3e] dark:text-[#e5b887]" />
+                  <span>Hôm nay: {storeStatus.todayHoursText}</span>
+                  {showWeeklyHours ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
+
                 {dataSource && (
                   <span
                     className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
@@ -619,9 +662,9 @@ export default function RestaurantDetail() {
               <button
                 type="button"
                 onClick={handleCreateGroupOrder}
-                disabled={creatingGroup}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl bg-gradient-to-r from-[#EE4D2D] to-orange-500 hover:from-[#dc3f1f] hover:to-[#ea580c] text-white font-bold text-xs shadow-md shadow-[#EE4D2D]/20 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
-                title="Tạo phòng đặt đơn nhóm và chia sẻ link cho bạn bè cùng đặt"
+                disabled={creatingGroup || !storeStatus.isOpenNow}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl bg-gradient-to-r from-[#EE4D2D] to-orange-500 hover:from-[#dc3f1f] hover:to-[#ea580c] text-white font-bold text-xs shadow-md shadow-[#EE4D2D]/20 active:scale-95 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title={storeStatus.isOpenNow ? 'Tạo phòng đặt đơn nhóm và chia sẻ link cho bạn bè cùng đặt' : 'Quán hiện đang đóng cửa hoặc tạm bận'}
               >
                 <Users className="w-3.5 h-3.5" />
                 <span>{creatingGroup ? 'Đang tạo phòng...' : 'Lập kèo ăn trưa'}</span>
@@ -649,6 +692,47 @@ export default function RestaurantDetail() {
               Đổi vị trí ({userCoord?.shortAddress || 'TP.HCM'})
             </button>
           </div>
+
+          {!storeStatus.isOpenNow && (
+            <div className="p-3 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300 text-xs font-medium flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>{storeStatus.label}:</strong> {storeStatus.detail || 'Hiện chưa thể đặt món tại quán này.'}
+              </span>
+            </div>
+          )}
+
+          {showWeeklyHours && (
+            <div className="p-4 rounded-2xl bg-[#f7f4ee] dark:bg-[#221d18] border border-[rgba(154,106,62,0.2)] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-[#2b2721] dark:text-[#ede6d8] flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-[#9a6a3e] dark:text-[#e5b887]" />
+                  Lịch đóng / mở cửa hàng tuần
+                </span>
+                <span className="text-[11px] text-[#7d7165] dark:text-slate-400">Giờ Việt Nam (GMT+7)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+                {storeStatus.weeklyRows.map((row) => (
+                  <div
+                    key={row.key}
+                    className={`flex items-center justify-between px-3 py-1.5 rounded-xl border ${
+                      row.isToday
+                        ? 'bg-orange-50 dark:bg-orange-950/30 border-orange-300 dark:border-orange-800/60 font-bold text-[#2b2721] dark:text-white'
+                        : 'bg-white/70 dark:bg-[#1c1814] border-[rgba(43,39,33,0.08)] dark:border-slate-800 text-[#5c5044] dark:text-slate-300'
+                    }`}
+                  >
+                    <span>
+                      {row.label}
+                      {row.isToday ? ' (Hôm nay)' : ''}
+                    </span>
+                    <span className={row.isOpen ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}>
+                      {row.hoursText}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -763,13 +847,18 @@ export default function RestaurantDetail() {
                     ) : (
                       <button
                         onClick={() => handleAdd(item)}
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                          isAdded
-                            ? 'bg-emerald-600 text-white scale-105'
-                            : 'bg-orange-500/10 dark:bg-orange-500/20 text-orange-600 dark:text-orange-400 hover:bg-orange-600 dark:hover:bg-orange-500 hover:text-white dark:hover:text-white'
+                        disabled={!storeStatus.isOpenNow}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                          !storeStatus.isOpenNow
+                            ? 'bg-gray-100 dark:bg-stone-800 text-gray-400 dark:text-stone-500 cursor-not-allowed'
+                            : isAdded
+                            ? 'bg-emerald-600 text-white scale-105 cursor-pointer'
+                            : 'bg-orange-500/10 dark:bg-orange-500/20 text-orange-600 dark:text-orange-400 hover:bg-orange-600 dark:hover:bg-orange-500 hover:text-white dark:hover:text-white cursor-pointer'
                         }`}
                       >
-                        {isAdded ? (
+                        {!storeStatus.isOpenNow ? (
+                          <span>{storeStatus.badgeTone === 'busy' ? 'Quán đang bận' : 'Đã đóng cửa'}</span>
+                        ) : isAdded ? (
                           <>
                             <Check className="w-3.5 h-3.5" /> Đã thêm
                           </>

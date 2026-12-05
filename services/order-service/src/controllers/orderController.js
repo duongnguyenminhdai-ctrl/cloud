@@ -377,6 +377,15 @@ exports.createOrder = async (req, res) => {
       if (!storeDoc) {
         return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng hợp lệ' });
       }
+      if (storeDoc.status === 'BANNED' || storeDoc.isActive === false || storeDoc.operatingStatus?.isOpen === false) {
+        return res.status(400).json({ success: false, message: 'Quán hiện đang đóng cửa hoặc tạm ngưng nhận đơn.' });
+      }
+      if (
+        storeDoc.operatingStatus?.isBusy &&
+        (!storeDoc.operatingStatus.busyUntil || new Date(storeDoc.operatingStatus.busyUntil) > new Date())
+      ) {
+        return res.status(400).json({ success: false, message: 'Quán đang bận tạm ngưng nhận đơn lúc này.' });
+      }
 
       const menuList = Array.isArray(storeDoc.menuItems) ? storeDoc.menuItems : [];
       verifiedItems = items.map((item) => {

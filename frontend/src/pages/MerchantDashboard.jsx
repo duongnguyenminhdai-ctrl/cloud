@@ -206,6 +206,9 @@ export default function MerchantDashboard() {
   // =========================================================================
   const [showBusyModal, setShowBusyModal] = useState(false);
   const [busyDuration, setBusyDuration] = useState('30'); // '30' | '60' | 'today' | 'custom'
+  const [weeklyDraft, setWeeklyDraft] = useState(null);
+  const [isWeeklyDirty, setIsWeeklyDirty] = useState(false);
+  const weeklyDirtyRef = useRef(false);
   const [showSpecialScheduleModal, setShowSpecialScheduleModal] = useState(false);
   const [specialScheduleForm, setSpecialScheduleForm] = useState({
     date: new Date().toISOString().split('T')[0],
@@ -290,6 +293,9 @@ export default function MerchantDashboard() {
       if (res.data?.success) {
         const storeData = res.data.data;
         setStore(storeData);
+        if (!weeklyDirtyRef.current) {
+          setWeeklyDraft(storeData.weeklySchedule ? JSON.parse(JSON.stringify(storeData.weeklySchedule)) : null);
+        }
         const roleFromServer = res.data.userRoleInStore || (res.data.isOwner === false ? 'STAFF' : 'OWNER');
         setUserRoleInStore(roleFromServer);
         const currentUserId = user?.id || user?._id || user?.userId;
@@ -1124,7 +1130,12 @@ export default function MerchantDashboard() {
   // Lưu lịch thường ngày (Images 10, 11)
   const handleSaveWeeklySchedule = async (newWeekly) => {
     try {
-      await storeApi.updateOperations({ weeklySchedule: newWeekly });
+      const payloadWeekly = newWeekly || weeklyDraft || store?.weeklySchedule;
+      await storeApi.updateOperations({ weeklySchedule: payloadWeekly });
+      weeklyDirtyRef.current = false;
+      setIsWeeklyDirty(false);
+      setWeeklyDraft(payloadWeekly);
+      setStore((prev) => (prev ? { ...prev, weeklySchedule: payloadWeekly } : prev));
       showToast('Đã lưu Lịch mở cửa thường ngày thành công!');
       fetchStoreData({ silent: true });
       publishRealtimeSignal('restaurant', { type: 'store.operations_updated', storeId: store?._id });
@@ -2417,18 +2428,24 @@ export default function MerchantDashboard() {
           <div className="space-y-6">
             {/* 1. Lịch thường ngày (Thứ 2 đến Chủ nhật - Images 10, 11) */}
             <div className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 space-y-4 shadow-2xs">
-              <div className="flex items-center justify-between border-b border-[rgba(154,106,62,0.15)] dark:border-slate-700 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(154,106,62,0.15)] dark:border-slate-700 pb-3">
                 <div>
                   <h3 className="font-bold text-[#2b2721] dark:text-white text-base flex items-center gap-2">
                     <Calendar className="w-5 h-5 text-orange-600 dark:text-orange-400" />
                     <span>Lịch đóng/mở cửa thường ngày</span>
+                    {isWeeklyDirty && (
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                        Chưa lưu
+                      </span>
+                    )}
                   </h3>
                   <p className="text-xs text-[#7d7165] dark:text-slate-400 mt-0.5">
                     Áp dụng cho việc cài đặt mặc định thời gian kinh doanh các ngày trong tuần
                   </p>
                 </div>
                 <button
-                  onClick={() => handleSaveWeeklySchedule(store.weeklySchedule)}
+                  type="button"
+                  onClick={() => handleSaveWeeklySchedule(weeklyDraft || store.weeklySchedule)}
                   className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors cursor-pointer"
                 >
                   Lưu lịch tuần
@@ -2446,26 +2463,38 @@ export default function MerchantDashboard() {
                   { key: 'sat', label: 'Thứ Bảy' },
                   { key: 'sun', label: 'Chủ Nhật' }
                 ].map((d) => {
-                  const dayData = store.weeklySchedule?.[d.key] || { isOpen: true, is24h: false, shifts: [{ open: '08:00', close: '22:00' }] };
+                  const activeWeekly = weeklyDraft || store.weeklySchedule || {};
+                  const fallbackDay = { isOpen: true, is24h: false, shifts: [{ open: '08:00', close: '22:00' }] };
+                  const rawDay = activeWeekly[d.key] || fallbackDay;
+                  const dayData = {
+                    isOpen: rawDay.isOpen !== false,
+                    is24h: Boolean(rawDay.is24h),
+                    shifts: Array.isArray(rawDay.shifts) && rawDay.shifts.length > 0 ? rawDay.shifts : [{ open: '08:00', close: '22:00' }]
+                  };
+                  const updateDaySchedule = (patch) => {
+                    const updated = {
+                      ...activeWeekly,
+                      [d.key]: { ...dayData, ...patch }
+                    };
+                    weeklyDirtyRef.current = true;
+                    setIsWeeklyDirty(true);
+                    setWeeklyDraft(updated);
+                  };
                   return (
-                    <div key={d.key} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                      <div className="w-24">
+                    <div key={d.key} className="py-3 grid grid-cols-1 sm:grid-cols-[100px_130px_125px_1fr] items-center gap-3 text-xs">
+                      <div>
                         <span className="font-bold text-[#2b2721] dark:text-white">{d.label}</span>
                       </div>
 
                       {/* Công tắc Mở/Đóng ngày này */}
-                      <label className="flex items-center gap-2 cursor-pointer">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
                         <input
                           type="checkbox"
                           checked={dayData.isOpen}
-                          onChange={(e) => {
-                            const updated = { ...store.weeklySchedule };
-                            updated[d.key] = { ...dayData, isOpen: e.target.checked };
-                            setStore({ ...store, weeklySchedule: updated });
-                          }}
+                          onChange={(e) => updateDaySchedule({ isOpen: e.target.checked })}
                           className="sr-only"
                         />
-                        <div className={`w-8 h-4.5 rounded-full transition-colors relative ${dayData.isOpen ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}`}>
+                        <div className={`w-8 h-4.5 rounded-full transition-colors relative shrink-0 ${dayData.isOpen ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}`}>
                           <div className={`w-3.5 h-3.5 rounded-full bg-white absolute top-0.5 transition-transform ${dayData.isOpen ? 'right-0.5' : 'left-0.5'}`} />
                         </div>
                         <span className={dayData.isOpen ? 'text-emerald-700 dark:text-emerald-400 font-bold' : 'text-[#7d7165] dark:text-slate-500 font-bold'}>
@@ -2474,50 +2503,60 @@ export default function MerchantDashboard() {
                       </label>
 
                       {/* Checkbox 24 giờ */}
-                      {dayData.isOpen && (
-                        <label className="flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={dayData.is24h}
-                            onChange={(e) => {
-                              const updated = { ...store.weeklySchedule };
-                              updated[d.key] = { ...dayData, is24h: e.target.checked };
-                              setStore({ ...store, weeklySchedule: updated });
-                            }}
-                            className="rounded border-[rgba(154,106,62,0.25)] dark:border-slate-700 text-orange-600 focus:ring-0"
-                          />
-                          <span className="text-[#5c5044] dark:text-slate-300 font-semibold">Mở 24 giờ</span>
-                        </label>
-                      )}
+                      <div>
+                        {dayData.isOpen && (
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={dayData.is24h}
+                              onChange={(e) => {
+                                const next24h = e.target.checked;
+                                updateDaySchedule({
+                                  is24h: next24h,
+                                  shifts: dayData.shifts?.length ? dayData.shifts : [{ open: '08:00', close: '22:00' }]
+                                });
+                              }}
+                              className="rounded border-[rgba(154,106,62,0.25)] dark:border-slate-700 text-orange-600 focus:ring-0"
+                            />
+                            <span className="text-[#5c5044] dark:text-slate-300 font-semibold">Mở 24 giờ</span>
+                          </label>
+                        )}
+                      </div>
 
                       {/* Khung giờ mở - đóng */}
-                      {dayData.isOpen && !dayData.is24h && (
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="time"
-                            value={dayData.shifts?.[0]?.open || '08:00'}
-                            onChange={(e) => {
-                              const updated = { ...store.weeklySchedule };
-                              const shifts = [{ open: e.target.value, close: dayData.shifts?.[0]?.close || '22:00' }];
-                              updated[d.key] = { ...dayData, shifts };
-                              setStore({ ...store, weeklySchedule: updated });
-                            }}
-                            className="bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 rounded-lg px-2 py-1 text-[#2b2721] dark:text-white text-xs"
-                          />
-                          <span className="text-[#7d7165] dark:text-slate-400">đến</span>
-                          <input
-                            type="time"
-                            value={dayData.shifts?.[0]?.close || '22:00'}
-                            onChange={(e) => {
-                              const updated = { ...store.weeklySchedule };
-                              const shifts = [{ open: dayData.shifts?.[0]?.open || '08:00', close: e.target.value }];
-                              updated[d.key] = { ...dayData, shifts };
-                              setStore({ ...store, weeklySchedule: updated });
-                            }}
-                            className="bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 rounded-lg px-2 py-1 text-[#2b2721] dark:text-white text-xs"
-                          />
-                        </div>
-                      )}
+                      <div className="flex items-center sm:justify-end">
+                        {dayData.isOpen ? (
+                          dayData.is24h ? (
+                            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800/50">
+                              Hoạt động 24/24
+                            </span>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="time"
+                                value={dayData.shifts?.[0]?.open || '08:00'}
+                                onChange={(e) => {
+                                  const shifts = [{ open: e.target.value, close: dayData.shifts?.[0]?.close || '22:00' }];
+                                  updateDaySchedule({ shifts });
+                                }}
+                                className="bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 rounded-lg px-2 py-1 text-[#2b2721] dark:text-white text-xs"
+                              />
+                              <span className="text-[#7d7165] dark:text-slate-400">đến</span>
+                              <input
+                                type="time"
+                                value={dayData.shifts?.[0]?.close || '22:00'}
+                                onChange={(e) => {
+                                  const shifts = [{ open: dayData.shifts?.[0]?.open || '08:00', close: e.target.value }];
+                                  updateDaySchedule({ shifts });
+                                }}
+                                className="bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 rounded-lg px-2 py-1 text-[#2b2721] dark:text-white text-xs"
+                              />
+                            </div>
+                          )
+                        ) : (
+                          <span className="text-[11px] font-medium text-[#7d7165] dark:text-slate-500">Nghỉ cả ngày</span>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
