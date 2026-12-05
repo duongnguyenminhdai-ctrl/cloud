@@ -246,4 +246,47 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
       );
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // 5. Test POST /api/v1/upload (Cloudinary Fallback khi chưa có api_key)
+  // ---------------------------------------------------------------------------
+  describe('POST /api/v1/upload', () => {
+    it('Fallback 200 trả ảnh nén Data URI khi thiếu cấu hình Cloudinary trên server', async () => {
+      const prevCloud = process.env.CLOUDINARY_CLOUD_NAME;
+      const prevKey = process.env.CLOUDINARY_API_KEY;
+      const prevSecret = process.env.CLOUDINARY_API_SECRET;
+      delete process.env.CLOUDINARY_CLOUD_NAME;
+      delete process.env.CLOUDINARY_API_KEY;
+      delete process.env.CLOUDINARY_API_SECRET;
+
+      try {
+        const token = jwt.sign({ userId: 'merchant_1', role: 'MERCHANT' }, JWT_SECRET);
+        const sampleDataUri = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/';
+        const res = await request(app)
+          .post('/api/v1/upload')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ image: sampleDataUri, folder: 'foodfast/dishes' });
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.success).toBe(true);
+        expect(res.body.fallback).toBe(true);
+        expect(res.body.data.url).toBe(sampleDataUri);
+      } finally {
+        if (prevCloud !== undefined) process.env.CLOUDINARY_CLOUD_NAME = prevCloud;
+        if (prevKey !== undefined) process.env.CLOUDINARY_API_KEY = prevKey;
+        if (prevSecret !== undefined) process.env.CLOUDINARY_API_SECRET = prevSecret;
+      }
+    });
+
+    it('Từ chối 400 nếu dữ liệu ảnh không phải Base64 ảnh hợp lệ hoặc Cloudinary URL', async () => {
+      const token = jwt.sign({ userId: 'merchant_1', role: 'MERCHANT' }, JWT_SECRET);
+      const res = await request(app)
+        .post('/api/v1/upload')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ image: 'https://evil.example.com/payload.svg' });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
+  });
 });

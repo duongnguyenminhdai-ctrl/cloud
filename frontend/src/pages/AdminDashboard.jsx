@@ -887,21 +887,27 @@ export default function AdminDashboard() {
   const handleBannerImageUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    let compressed = null;
     try {
-      const compressed = await compressReviewImage(file);
+      compressed = await compressReviewImage(file);
       // Hiển thị ngay ảnh preview cho Admin
       setVoucherForm((prev) => ({ ...prev, banner_image: compressed }));
-      showNotif('info', 'Đang tải ảnh lên Cloudinary CDN...');
+      showNotif('info', 'Đang xử lý ảnh banner...');
 
-      // Upload lên Cloudinary
+      // Upload lên Cloudinary (hoặc giữ ảnh nén fallback nếu CDN chưa cấu hình)
       const res = await uploadApi.uploadImage(compressed, 'foodfast/vouchers');
       const cdnUrl = res.data?.data?.url || res.data?.url;
       if (cdnUrl) {
         setVoucherForm((prev) => ({ ...prev, banner_image: cdnUrl }));
-        showNotif('success', 'Đã lưu trữ ảnh lên Cloudinary CDN thành công!');
+        showNotif('success', res.data?.fallback ? 'Đã nén và chọn ảnh banner thành công!' : 'Đã lưu trữ ảnh lên Cloudinary CDN thành công!');
       }
     } catch (err) {
-      showNotif('error', err.message || 'Lỗi xử lý ảnh banner');
+      if (compressed) {
+        setVoucherForm((prev) => ({ ...prev, banner_image: compressed }));
+        showNotif('success', 'Đã giữ ảnh nén trực tiếp cho banner.');
+      } else {
+        showNotif('error', err.message || 'Lỗi xử lý ảnh banner');
+      }
     }
   };
 

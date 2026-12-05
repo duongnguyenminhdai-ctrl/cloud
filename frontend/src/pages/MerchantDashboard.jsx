@@ -878,25 +878,31 @@ export default function MerchantDashboard() {
       return;
     }
 
+    let compressed = null;
     try {
       setUploadingDishImage(true);
       setDishImageError(false);
 
       // 1. Nén ảnh nhanh phía client qua canvas
-      const compressed = await compressReviewImage(file);
+      compressed = await compressReviewImage(file);
       // Hiển thị preview lạc quan ngay lập tức
       setItemForm((prev) => ({ ...prev, image: compressed }));
 
-      // 2. Upload lên Cloudinary CDN
+      // 2. Upload lên Cloudinary CDN (hoặc fallback ảnh nén an toàn nếu CDN chưa cấu hình)
       const res = await uploadApi.uploadImage(compressed, 'foodfast/dishes');
       const cdnUrl = res.data?.data?.url || res.data?.url || res.data?.data?.secure_url;
       if (cdnUrl) {
         setItemForm((prev) => ({ ...prev, image: cdnUrl }));
-        showToast('Đã tải ảnh món lên Cloudinary CDN thành công!');
+        showToast(res.data?.fallback ? 'Đã nén và chọn ảnh món ăn thành công!' : 'Đã tải ảnh món lên Cloudinary CDN thành công!');
       }
     } catch (err) {
       console.error('Lỗi upload ảnh món:', err);
-      alert('Không thể tải ảnh lên: ' + (err.response?.data?.message || err.message));
+      if (compressed) {
+        setItemForm((prev) => ({ ...prev, image: compressed }));
+        showToast('Đã giữ ảnh nén trực tiếp cho món ăn (CDN tạm gián đoạn).');
+      } else {
+        alert('Không thể tải ảnh lên: ' + (err.response?.data?.message || err.message));
+      }
     } finally {
       setUploadingDishImage(false);
       if (dishFileInputRef.current) dishFileInputRef.current.value = '';

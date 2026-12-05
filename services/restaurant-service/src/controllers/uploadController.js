@@ -1,9 +1,11 @@
-const { uploadToCloudinary } = require('../utils/cloudinary');
+const { uploadToCloudinary, isCloudinaryConfigured } = require('../utils/cloudinary');
 
 const ALLOWED_UPLOAD_FOLDERS = new Set([
   'foodfast',
   'foodfast/stores',
   'foodfast/menu',
+  'foodfast/dishes',
+  'foodfast/vouchers',
   'foodfast/reviews',
   'foodfast/avatars',
   'foodfast/kyc'
@@ -12,6 +14,21 @@ const ALLOWED_UPLOAD_FOLDERS = new Set([
 const BASE64_IMAGE_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
 const CLOUDINARY_URL_REGEX = /^https:\/\/res\.cloudinary\.com\/.+$/i;
 const MAX_UPLOAD_STRING_LENGTH = 7_000_000; // ~5MB ảnh base64
+const MAX_FALLBACK_DATA_URI_LENGTH = 2_000_000; // ~1.5MB ảnh nén an toàn
+
+function buildFallbackResponse(res, cleanImage, message) {
+  return res.status(200).json({
+    success: true,
+    fallback: true,
+    message,
+    data: {
+      url: cleanImage,
+      secure_url: cleanImage,
+      public_id: '',
+      format: 'inline-data-uri'
+    }
+  });
+}
 
 /**
  * POST /api/v1/upload (hoặc /api/v1/restaurants/upload, /api/v1/stores/upload)
@@ -42,22 +59,48 @@ exports.uploadImage = async (req, res) => {
       });
     }
 
-    const safeFolder = ALLOWED_UPLOAD_FOLDERS.has(folder) ? folder : 'foodfast';
-    const uploaded = await uploadToCloudinary(cleanImage, {
-      folder: safeFolder,
-      resource_type: 'image'
-    });
+    if (CLOUDINARY_URL_REGEX.test(cleanImage)) {
+      return res.status(200).json({
+        success: true,
+        message: 'Ảnh Cloudinary hợp lệ!',
+        data: {
+          url: cleanImage,
+          secure_url: cleanImage,
+          public_id: '',
+          format: 'cloudinary-url'
+        }
+      });
+    }
 
-    return res.status(200).json({
-      success: true,
-      message: 'Tải ảnh lên Cloudinary CDN thành công!',
-      data: {
-        url: uploaded.secure_url,
-        secure_url: uploaded.secure_url,
-        public_id: uploaded.public_id,
-        format: uploaded.format
+    // Nếu server chưa cấu hình Cloudinary API Key/Secret -> dùng ảnh Data URI đã nén an toàn thay vì trả lỗi 500
+    if (!isCloudinaryConfigured()) {
+      return buildFallbackResponse(res, cleanImage, 'Đã lưu ảnh nén trực tiếp (Cloudinary chưa cấu hình trên server).');
+    }
+
+    const safeFolder = ALLOWED_UPLOAD_FOLDERS.has(folder) ? folder : 'foodfast';
+    try {
+      const uploaded = await uploadToCloudinary(cleanImage, {
+        folder: safeFolder,
+        resource_type: 'image'
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Tải ảnh lên Cloudinary CDN thành công!',
+        data: {
+          url: uploaded.secure_url,
+          secure_url: uploaded.secure_url,
+          public_id: uploaded.public_id,
+          format: uploaded.format
+        }
+      });
+    } catch (cloudErr) {
+      console.warn('[UploadController] Cloudinary upload failed, falling back to compressed image:', cloudErr.message);
+      if (cleanImage.length <= MAX_FALLBACK_DATA_URI_LENGTH) {
+        return buildFallbackResponse(res, cleanImage, 'Đã dùng ảnh nén trực tiếp do kết nối CDN tạm gián đoạn.');
       }
-    });
+      throw cloudErr;
+    }
   } catch (error) {
     console.error('[UploadController] Lỗi Cloudinary:', error.message);
     return res.status(500).json({
