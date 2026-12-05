@@ -688,14 +688,14 @@ exports.googleAuthCallback = async (req, res) => {
       console.log(`[authController] 🆕 Đã tạo tài khoản mới từ Google: ${cleanEmail}`);
     }
 
-    // 8.4 Sinh JWT và lưu sau one-time exchange code (60s) để không đưa token/role lên URL
+    // 8.4 Sinh JWT và lưu sau one-time exchange code (120s) để không đưa token/role lên URL
     const token = generateToken(user);
     const exchangeCode = crypto.randomBytes(24).toString('hex');
     await setOAuthTemp('code', exchangeCode, {
       token,
       user: formatAuthUser(user),
       from: storedState.from || '/'
-    }, 60);
+    }, 120);
 
     const targetUrl = new URL(`${FRONTEND_URL}/login`);
     targetUrl.searchParams.set('oauthCode', exchangeCode);

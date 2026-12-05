@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { authApi } from '../api/client';
 
 const AuthContext = createContext(null);
@@ -73,12 +73,12 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const loginWithToken = (newToken, newUser) => {
+  const loginWithToken = useCallback((newToken, newUser) => {
     setToken(newToken);
     setUser(newUser);
     localStorage.setItem('token', newToken);
     localStorage.setItem('user', JSON.stringify(newUser));
-  };
+  }, []);
 
   const updateUserProfile = (updatedData) => {
     setUser((prev) => {

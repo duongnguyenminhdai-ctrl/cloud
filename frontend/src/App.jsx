@@ -47,7 +47,18 @@ function IntroGatekeeper({ children }) {
 
   useEffect(() => {
     if (location.pathname === '/intro') return;
-    if (location.pathname === '/admin/login') {
+
+    const searchParams = new URLSearchParams(location.search);
+    const isOAuthCallback =
+      location.pathname === '/login' &&
+      (searchParams.has('oauthCode') || searchParams.has('error') || searchParams.has('authSuccess'));
+    const isDirectAllowPath =
+      location.pathname === '/admin/login' ||
+      location.pathname.startsWith('/orders/') ||
+      location.pathname.startsWith('/group-order/') ||
+      isOAuthCallback;
+
+    if (isDirectAllowPath) {
       sessionStorage.setItem('foodfast_intro_passed', 'true');
       return;
     }

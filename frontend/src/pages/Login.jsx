@@ -5,6 +5,9 @@ import { useAuth } from '../context/AuthContext';
 import { authApi } from '../api/client';
 import FlashlightAuthCard, { InteractiveOwl } from '../components/FlashlightAuthCard';
 
+// Chống React.StrictMode hoặc re-render gọi exchange 2 lần cho cùng 1 one-time oauthCode
+const handledOAuthCodes = new Set();
+
 export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -39,36 +42,35 @@ export default function Login() {
 
     if (authError) {
       setError(decodeURIComponent(authError));
-      window.history.replaceState({}, document.title, location.pathname);
-    } else if (oauthCode) {
-      window.history.replaceState({}, document.title, location.pathname);
-      let cancelled = false;
+      navigate(location.pathname, { replace: true });
+      return;
+    }
+
+    if (oauthCode) {
+      if (handledOAuthCodes.has(oauthCode)) return;
+      handledOAuthCodes.add(oauthCode);
+      navigate(location.pathname, { replace: true });
+
       (async () => {
         try {
           setLoading(true);
           const res = await authApi.exchangeGoogleCode(oauthCode);
-          if (cancelled) return;
           if (res.data?.success && res.data?.token) {
             const userObj = res.data.user || { role: 'CUSTOMER' };
             setSuccessMsg(`Chào mừng ${userObj.name || 'bạn'}! Đăng nhập Google thành công.`);
             loginWithToken(res.data.token, userObj);
             setTimeout(() => {
-              navigate(from, { replace: true });
+              navigate(res.data.from || from, { replace: true });
             }, 600);
           } else {
             setError(res.data?.message || 'Không thể hoàn tất đăng nhập Google');
           }
         } catch (err) {
-          if (!cancelled) {
-            setError(err.response?.data?.message || 'Mã đăng nhập Google đã hết hạn hoặc không hợp lệ');
-          }
+          setError(err.response?.data?.message || 'Mã đăng nhập Google đã hết hạn hoặc không hợp lệ');
         } finally {
-          if (!cancelled) setLoading(false);
+          setLoading(false);
         }
       })();
-      return () => {
-        cancelled = true;
-      };
     }
   }, [location.search, location.pathname, loginWithToken, navigate, from]);
 
