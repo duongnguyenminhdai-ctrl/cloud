@@ -9,6 +9,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { storeApi } from '../api/client';
 import { VIETNAM_CITIES, TOP_CITIES, OTHER_CITIES } from '../constants/vietnamLocations';
+import { VIETNAM_VNPAY_BANKS } from '../constants/vietnamBanks';
 import PhoneVerificationBox from '../components/PhoneVerificationBox';
 import { isFirebasePhoneConfigured, normalizeVNPhone, isValidVNPhone } from '../utils/firebase';
 
@@ -467,11 +468,13 @@ export default function MerchantRegister() {
     }
 
     setCurrentStep((prev) => Math.min(prev + 1, 5));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleBack = () => {
     setErrorMsg('');
     setCurrentStep((prev) => Math.max(prev - 1, 1));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSubmit = async () => {
@@ -524,7 +527,7 @@ export default function MerchantRegister() {
   return (
     <div className="min-h-screen pb-16 text-[#2b2721] dark:text-[#ede6d8] transition-colors">
       {/* Top Header Minimalist */}
-      <div className="bg-[#f7f4ee]/95 dark:bg-[#1c1916]/95 backdrop-blur-md border-b border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] sticky top-16 z-40 transition-colors">
+      <div className="bg-[#f7f4ee]/95 dark:bg-[#1c1916]/95 backdrop-blur-md border-b border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] transition-colors">
         <div className="max-w-5xl mx-auto px-4 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-full overflow-hidden flex items-center justify-center shrink-0 drop-shadow-xs">
@@ -1104,14 +1107,11 @@ export default function MerchantRegister() {
                   onChange={handleChange}
                   className={inputClass}
                 >
-                  <option value="Vietcombank">Vietcombank - Ngân hàng Ngoại thương Việt Nam</option>
-                  <option value="MBBank">MB Bank - Ngân hàng Quân Đội</option>
-                  <option value="Techcombank">Techcombank - Ngân hàng Kỹ Thương</option>
-                  <option value="Vietinbank">Vietinbank - Ngân hàng Công Thương</option>
-                  <option value="BIDV">BIDV - Ngân hàng Đầu tư và Phát triển</option>
-                  <option value="ACB">ACB - Ngân hàng Á Châu</option>
-                  <option value="TPBank">TPBank - Ngân hàng Tiên Phong</option>
-                  <option value="VPBank">VPBank - Ngân hàng Việt Nam Thịnh Vượng</option>
+                  {VIETNAM_VNPAY_BANKS.map((bank) => (
+                    <option key={bank.code} value={bank.value}>
+                      [{bank.code}] {bank.shortName} - {bank.fullName}
+                    </option>
+                  ))}
                 </select>
               </div>
 

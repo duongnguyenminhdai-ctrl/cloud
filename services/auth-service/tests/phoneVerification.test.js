@@ -172,6 +172,18 @@ describe('Firebase Phone Auth & Anti-Spam Phone Tests', () => {
     expect(bypassRes.body.phone).toBe('0865398710');
     expect(bypassRes.body.storePhoneProofToken).toBeDefined();
 
+    // Cũng cấp walletPhoneProofToken khi purpose = WALLET_SECURITY
+    const walletRes = await request(app)
+      .post('/api/v1/auth/phone/verify-firebase')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ idToken: 'TEST_MODE_BYPASS', phone: '0865398710', purpose: 'WALLET_SECURITY' });
+
+    expect(walletRes.statusCode).toBe(200);
+    expect(walletRes.body.walletPhoneProofToken).toBeDefined();
+    const decodedWalletProof = jwt.verify(walletRes.body.walletPhoneProofToken, JWT_SECRET);
+    expect(decodedWalletProof.type).toBe('WALLET_PHONE_PROOF');
+    expect(decodedWalletProof.phone).toBe('0865398710');
+
     // Khi hệ thống đang bật REQUIRE_PHONE_VERIFICATION=true, chặn TEST_MODE_BYPASS bằng thông báo tiếng Việt thay vì ném lỗi giải mã Firebase
     process.env.REQUIRE_PHONE_VERIFICATION = 'true';
     clearConfigCache();

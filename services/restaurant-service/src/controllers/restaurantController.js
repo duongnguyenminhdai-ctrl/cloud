@@ -658,9 +658,14 @@ exports.getMyStore = async (req, res) => {
       }
     }
 
+    const storeObj = typeof store.toObject === 'function' ? store.toObject() : { ...store };
+    if (storeObj.wallet) {
+      storeObj.wallet = sanitizeWallet(storeObj.wallet);
+    }
+
     return res.status(200).json({
       success: true,
-      data: store,
+      data: storeObj,
       userRoleInStore,
       isOwner: userRoleInStore === 'OWNER'
     });
@@ -1826,7 +1831,7 @@ exports.manageWallet = async (req, res) => {
       await store.save();
     }
 
-    const { action, amount, pin, oldPin, newPin, bankAccount } = req.body;
+    const { action, amount, pin, oldPin, newPin, confirmPin, bankAccount, phoneProofToken } = req.body || {};
 
     const verifyWalletPin = async (enteredPin, storedPin) => {
       if (!enteredPin || !storedPin) return false;
@@ -1836,43 +1841,170 @@ exports.manageWallet = async (req, res) => {
       return String(enteredPin) === String(storedPin);
     };
 
+    const verifyWalletPhoneProof = () => {
+      if (!phoneProofToken || typeof phoneProofToken !== 'string') {
+        return {
+          ok: false,
+          status: 400,
+          message: 'Vui lòng xác minh số điện thoại chủ quán trước khi thực hiện thao tác bảo mật này.'
+        };
+      }
+      let decoded;
+      try {
+        decoded = jwt.verify(phoneProofToken, JWT_SECRET);
+      } catch {
+        return {
+          ok: false,
+          status: 401,
+          message: 'Phiên xác minh số điện thoại đã hết hạn hoặc không hợp lệ. Vui lòng xác minh lại.'
+        };
+      }
+      if (
+        !decoded ||
+        !['WALLET_PHONE_PROOF', 'STORE_PHONE_PROOF'].includes(decoded.type) ||
+        String(decoded.userId) !== String(userId)
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          message: 'Mã xác minh số điện thoại không khớp với tài khoản chủ quán hiện tại.'
+        };
+      }
+      const tokenPhoneNorm = normalizeVietnamPhone(String(decoded.phone || ''));
+      if (!tokenPhoneNorm.valid) {
+        return {
+          ok: false,
+          status: 400,
+          message: 'Số điện thoại trong phiên xác minh không hợp lệ.'
+        };
+      }
+      const registeredPhones = [
+        store.phone,
+        store.repPhone,
+        req.user?.phoneVerified ? req.user?.phone : ''
+      ]
+        .map((p) => normalizeVietnamPhone(String(p || '')).local)
+        .filter(Boolean);
+
+      if (registeredPhones.length > 0 && !registeredPhones.includes(tokenPhoneNorm.local)) {
+        return {
+          ok: false,
+          status: 403,
+          message: 'Vui lòng xác minh bằng đúng số điện thoại chủ quán hoặc người đại diện đã đăng ký.'
+        };
+      }
+      return { ok: true, phone: tokenPhoneNorm.local };
+    };
+
     if (action === 'set_pin') {
-      if (store.wallet.pinLockedUntil && new Date(store.wallet.pinLockedUntil) > new Date()) {
+      const hasExistingPin = Boolean(store.wallet.walletPinHash);
+      const usingPhoneProof = Boolean(phoneProofToken);
+
+      if (store.wallet.pinLockedUntil && new Date(store.wallet.pinLockedUntil) > new Date() && !usingPhoneProof) {
         return res.status(423).json({
           success: false,
-          message: 'Ví đang tạm khóa PIN do nhập sai nhiều lần. Vui lòng thử lại sau.'
+          message: 'Ví đang tạm khóa PIN do nhập sai nhiều lần. Vui lòng dùng xác minh SĐT để đặt lại PIN hoặc thử lại sau.'
         });
       }
       if (!newPin || !/^\d{6}$/.test(String(newPin))) {
         return res.status(400).json({ success: false, message: 'Mã PIN bảo mật phải gồm đúng 6 chữ số.' });
       }
-      if (store.wallet.walletPinHash) {
+      if (confirmPin !== undefined && String(confirmPin) !== String(newPin)) {
+        return res.status(400).json({ success: false, message: 'Mã PIN xác nhận không khớp với mã PIN mới.' });
+      }
+
+      if (!hasExistingPin || usingPhoneProof) {
+        const phoneCheck = verifyWalletPhoneProof();
+        if (!phoneCheck.ok) {
+          return res.status(phoneCheck.status).json({ success: false, message: phoneCheck.message });
+        }
+      } else {
         const currentOk = await verifyWalletPin(oldPin || pin, store.wallet.walletPinHash);
         if (!currentOk) {
-          return res.status(400).json({
+          store.wallet.failedPinAttempts = (store.wallet.failedPinAttempts || 0) + 1;
+          if (store.wallet.failedPinAttempts >= 5) {
+            store.wallet.pinLockedUntil = new Date(Date.now() + 15 * 60 * 1000);
+          }
+          await store.save();
+          return res.status(store.wallet.failedPinAttempts >= 5 ? 423 : 400).json({
             success: false,
-            message: 'Vui lòng cung cấp đúng mã PIN hiện tại (oldPin) để đổi mã PIN.'
+            message:
+              store.wallet.failedPinAttempts >= 5
+                ? 'Đã nhập sai mã PIN hiện tại 5 lần. Ví tạm khóa 15 phút để bảo vệ tài khoản.'
+                : 'Mã PIN hiện tại không chính xác. Vui lòng kiểm tra lại hoặc chọn Quên mã PIN.'
           });
         }
       }
+
       store.wallet.walletPinHash = await bcrypt.hash(String(newPin), 10);
       store.wallet.failedPinAttempts = 0;
       store.wallet.pinLockedUntil = null;
       await store.save();
       emitStoreUpdate({ store, event: 'wallet.updated' });
-      return res.status(200).json({ success: true, message: 'Thiết lập mã PIN rút tiền 6 số thành công!' });
+      return res.status(200).json({
+        success: true,
+        message: hasExistingPin
+          ? 'Cập nhật mã PIN rút tiền 6 số thành công!'
+          : 'Thiết lập mã PIN rút tiền 6 số thành công!',
+        data: {
+          wallet: sanitizeWallet(store.wallet)
+        }
+      });
     }
 
     if (action === 'update_bank') {
-      if (bankAccount) {
-        store.wallet.bankAccount = { ...store.wallet.bankAccount, ...bankAccount };
-        await store.save();
-        emitStoreUpdate({ store, event: 'wallet.updated' });
+      const phoneCheck = verifyWalletPhoneProof();
+      if (!phoneCheck.ok) {
+        return res.status(phoneCheck.status).json({ success: false, message: phoneCheck.message });
       }
+      if (!bankAccount || typeof bankAccount !== 'object') {
+        return res.status(400).json({ success: false, message: 'Vui lòng cung cấp thông tin tài khoản ngân hàng thụ hưởng.' });
+      }
+      const nextBankCode = String(bankAccount.bankCode || '').trim().toUpperCase().slice(0, 20);
+      const nextBankName = String(bankAccount.bankName || '').trim();
+      const nextAccountNumber = String(bankAccount.accountNumber || '').replace(/[\s-]/g, '').trim();
+      const nextAccountHolder = String(bankAccount.accountHolder || '').trim().toUpperCase();
+      const nextBranch = String(bankAccount.branch || '').trim();
+
+      if (!nextBankName) {
+        return res.status(400).json({ success: false, message: 'Vui lòng chọn ngân hàng thụ hưởng.' });
+      }
+      if (!/^[A-Za-z0-9]{6,25}$/.test(nextAccountNumber)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Số tài khoản ngân hàng phải gồm 6 - 25 ký tự chữ hoặc số hợp lệ.'
+        });
+      }
+      if (nextAccountHolder.length < 2) {
+        return res.status(400).json({
+          success: false,
+          message: 'Vui lòng nhập đầy đủ tên chủ tài khoản ngân hàng thụ hưởng.'
+        });
+      }
+
+      store.wallet.bankAccount = {
+        bankCode: nextBankCode,
+        bankName: nextBankName,
+        accountNumber: nextAccountNumber,
+        accountHolder: nextAccountHolder,
+        branch: nextBranch,
+        updatedAt: new Date()
+      };
+      store.bankName = nextBankName;
+      store.bankAccountNumber = nextAccountNumber;
+      store.bankAccountHolder = nextAccountHolder;
+      store.bankBranch = nextBranch;
+
+      await store.save();
+      await invalidateRestaurantCache(store._id.toString());
+      emitStoreUpdate({ store, event: 'wallet.updated' });
       return res.status(200).json({
         success: true,
-        message: 'Cập nhật thông tin tài khoản ngân hàng thành công!',
-        data: store.wallet.bankAccount
+        message: 'Cập nhật tài khoản ngân hàng thụ hưởng thành công!',
+        data: {
+          bankAccount: store.wallet.bankAccount,
+          wallet: sanitizeWallet(store.wallet)
+        }
       });
     }
 
@@ -1881,6 +2013,15 @@ exports.manageWallet = async (req, res) => {
         return res.status(423).json({
           success: false,
           message: 'Chức năng rút tiền tạm khóa 15 phút do nhập sai mã PIN quá 5 lần.'
+        });
+      }
+
+      const activeBankNumber = store.wallet?.bankAccount?.accountNumber || store.bankAccountNumber;
+      const activeBankName = store.wallet?.bankAccount?.bankName || store.bankName;
+      if (!activeBankName || !activeBankNumber) {
+        return res.status(400).json({
+          success: false,
+          message: 'Vui lòng cập nhật tài khoản ngân hàng thụ hưởng trước khi rút tiền.'
         });
       }
 

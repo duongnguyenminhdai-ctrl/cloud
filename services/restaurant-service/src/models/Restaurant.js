@@ -365,10 +365,12 @@ const restaurantSchema = new mongoose.Schema(
       failedPinAttempts: { type: Number, default: 0 },
       pinLockedUntil: { type: Date, default: null },
       bankAccount: {
+        bankCode: { type: String, default: '' },
         bankName: { type: String, default: '' },
         accountNumber: { type: String, default: '' },
         accountHolder: { type: String, default: '' },
-        branch: { type: String, default: '' }
+        branch: { type: String, default: '' },
+        updatedAt: { type: Date, default: null }
       }
     },
 

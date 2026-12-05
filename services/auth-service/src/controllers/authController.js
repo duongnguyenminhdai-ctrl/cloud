@@ -1325,17 +1325,24 @@ exports.verifyFirebasePhone = async (req, res) => {
     }
 
     let storePhoneProofToken = null;
-    if (purpose === 'STORE_REGISTER') {
-      storePhoneProofToken = jwt.sign(
+    let walletPhoneProofToken = null;
+    if (purpose === 'STORE_REGISTER' || purpose === 'WALLET_SECURITY') {
+      const isWalletPurpose = purpose === 'WALLET_SECURITY';
+      const proofToken = jwt.sign(
         {
-          type: 'STORE_PHONE_PROOF',
+          type: isWalletPurpose ? 'WALLET_PHONE_PROOF' : 'STORE_PHONE_PROOF',
           userId: user._id.toString(),
           phone: verified.localPhone,
           uid: verified.uid
         },
         JWT_SECRET,
-        { expiresIn: '2h' }
+        { expiresIn: isWalletPurpose ? '15m' : '2h' }
       );
+      if (isWalletPurpose) {
+        walletPhoneProofToken = proofToken;
+      } else {
+        storePhoneProofToken = proofToken;
+      }
       if (!user.phone || !user.phoneVerified || user.phone === verified.localPhone) {
         user.phone = verified.localPhone;
         user.phoneVerified = true;
@@ -1359,6 +1366,7 @@ exports.verifyFirebasePhone = async (req, res) => {
       phone: verified.localPhone,
       phoneVerified: true,
       storePhoneProofToken,
+      walletPhoneProofToken,
       token: refreshedToken,
       user: formatAuthUser(user)
     });

@@ -116,4 +116,106 @@ describe('Real Wallet Ledger, Order Settlement Sync & Admin Grant API', () => {
     expect(mockStore.wallet.availableBalance).toBe(58800);
     expect(mockStore.walletTransactions).toHaveLength(1);
   });
+
+  it('POST /api/v1/stores/my-store/wallet - Thiết lập PIN & Đổi ngân hàng thụ hưởng bắt buộc xác minh đúng SĐT chủ quán', async () => {
+    const mockStore = {
+      _id: 'store_001',
+      ownerId: 'owner_1',
+      name: 'DFOOD',
+      phone: '0969535231',
+      repPhone: '0969535231',
+      bankName: 'Vietcombank',
+      bankAccountNumber: '1033618225',
+      bankAccountHolder: 'DUONG NGUYEN',
+      wallet: {
+        availableBalance: 500000,
+        pendingBalance: 0,
+        walletPinHash: '',
+        failedPinAttempts: 0,
+        pinLockedUntil: null,
+        bankAccount: {
+          bankName: 'Vietcombank',
+          accountNumber: '1033618225',
+          accountHolder: 'DUONG NGUYEN',
+          branch: ''
+        }
+      },
+      walletTransactions: [],
+      payouts: [],
+      save: jest.fn().mockResolvedValue(true)
+    };
+    Restaurant.findOne.mockResolvedValue(mockStore);
+
+    // 1. Tạo PIN lần đầu KHÔNG có phoneProofToken -> 400
+    const noPhonePinRes = await request(app)
+      .post('/api/v1/stores/my-store/wallet')
+      .set('Authorization', `Bearer ${merchantToken}`)
+      .send({ action: 'set_pin', newPin: '654321', confirmPin: '654321' });
+    expect(noPhonePinRes.statusCode).toBe(400);
+
+    // 2. Dùng SĐT khác không khớp SĐT chủ quán -> 403
+    const wrongPhoneToken = jwt.sign(
+      { type: 'WALLET_PHONE_PROOF', userId: 'owner_1', phone: '0911111111' },
+      JWT_SECRET,
+      { expiresIn: '15m' }
+    );
+    const wrongPhoneRes = await request(app)
+      .post('/api/v1/stores/my-store/wallet')
+      .set('Authorization', `Bearer ${merchantToken}`)
+      .send({
+        action: 'update_bank',
+        phoneProofToken: wrongPhoneToken,
+        bankAccount: {
+          bankCode: 'NCB',
+          bankName: 'NCB',
+          accountNumber: '9704198526191432198',
+          accountHolder: 'NGUYEN VAN A'
+        }
+      });
+    expect(wrongPhoneRes.statusCode).toBe(403);
+
+    // 3. Dùng đúng phoneProofToken của chủ quán -> Thiết lập PIN & Đổi ngân hàng VNPay thành công
+    const validPhoneToken = jwt.sign(
+      { type: 'WALLET_PHONE_PROOF', userId: 'owner_1', phone: '0969535231' },
+      JWT_SECRET,
+      { expiresIn: '15m' }
+    );
+    const setPinRes = await request(app)
+      .post('/api/v1/stores/my-store/wallet')
+      .set('Authorization', `Bearer ${merchantToken}`)
+      .send({ action: 'set_pin', newPin: '654321', confirmPin: '654321', phoneProofToken: validPhoneToken });
+
+    expect(setPinRes.statusCode).toBe(200);
+    expect(setPinRes.body.data.wallet.hasPin).toBe(true);
+    expect(setPinRes.body.data.wallet.walletPinHash).toBeUndefined();
+
+    const updateBankRes = await request(app)
+      .post('/api/v1/stores/my-store/wallet')
+      .set('Authorization', `Bearer ${merchantToken}`)
+      .send({
+        action: 'update_bank',
+        phoneProofToken: validPhoneToken,
+        bankAccount: {
+          bankCode: 'NCB',
+          bankName: 'NCB',
+          accountNumber: '9704198526191432198',
+          accountHolder: 'nguyen van a',
+          branch: 'Thu Duc'
+        }
+      });
+
+    expect(updateBankRes.statusCode).toBe(200);
+    expect(updateBankRes.body.data.bankAccount.bankCode).toBe('NCB');
+    expect(updateBankRes.body.data.bankAccount.accountHolder).toBe('NGUYEN VAN A');
+    expect(mockStore.bankName).toBe('NCB');
+    expect(mockStore.bankAccountNumber).toBe('9704198526191432198');
+
+    // 4. GET /stores/my-store trả hasPin: true và không lộ walletPinHash
+    const myStoreRes = await request(app)
+      .get('/api/v1/stores/my-store')
+      .set('Authorization', `Bearer ${merchantToken}`);
+    expect(myStoreRes.statusCode).toBe(200);
+    expect(myStoreRes.body.data.wallet.hasPin).toBe(true);
+    expect(myStoreRes.body.data.wallet.walletPinHash).toBeUndefined();
+  });
 });

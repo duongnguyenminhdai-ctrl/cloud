@@ -169,6 +169,7 @@ export default function PhoneVerificationBox({
             phone: res.data.phone || cleanLocal,
             idToken: 'TEST_MODE_BYPASS',
             storePhoneProofToken: res.data.storePhoneProofToken || null,
+            walletPhoneProofToken: res.data.walletPhoneProofToken || null,
             token: res.data.token || null,
             user: res.data.user || null
           });
@@ -214,6 +215,7 @@ export default function PhoneVerificationBox({
             phone: res.data.phone || cleanLocal,
             idToken: fbResult.idToken,
             storePhoneProofToken: res.data.storePhoneProofToken || null,
+            walletPhoneProofToken: res.data.walletPhoneProofToken || null,
             token: res.data.token || null,
             user: res.data.user || null
           });
