@@ -119,6 +119,11 @@ const orderSchema = new mongoose.Schema(
     groupOrderInfo: {
       type: Object,
       default: null
+    },
+    clientRequestId: {
+      type: String,
+      default: null,
+      index: true
     }
   },
   {

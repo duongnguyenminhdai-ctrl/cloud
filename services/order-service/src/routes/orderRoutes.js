@@ -4,6 +4,11 @@ const orderController = require('../controllers/orderController');
 const groupOrderController = require('../controllers/groupOrderController');
 const { verifyToken, optionalAuth, requireAdmin } = require('../middlewares/authMiddleware');
 
+// Health check công khai (hỗ trợ làm ấm Render container qua Gateway /api/v1/orders/health)
+router.get(['/health', '/orders/health'], (req, res) => {
+  res.status(200).json({ status: 'UP', service: 'order-service' });
+});
+
 // Định tuyến SSE Stream (yêu cầu JWT xác thực)
 router.get(['/stream', '/orders/stream'], verifyToken, orderController.streamOrders);
 

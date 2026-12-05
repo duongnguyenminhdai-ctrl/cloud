@@ -63,7 +63,7 @@ export default function RestaurantDetail() {
       const res = await groupOrderApi.createRoom({
         restaurantId: restaurant._id,
         restaurantName: restaurant.name,
-        restaurantImage: restaurant.image,
+        restaurantImage: typeof restaurant.image === 'string' && !restaurant.image.startsWith('data:') ? restaurant.image : undefined,
         hostName,
         deliveryAddress: userCoord?.address || restaurant.address || 'TP. Hồ Chí Minh',
         note: ''

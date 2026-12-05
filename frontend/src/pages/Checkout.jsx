@@ -127,6 +127,12 @@ export default function Checkout() {
   const [demoHour, setDemoHour] = useState(null); // null: Giờ thực | 23: Đêm | 12: Trưa | 19: Tối
   const [demoRain, setDemoRain] = useState(false); // false: Open-Meteo thật | true: Mô phỏng mưa
 
+  // Làm ấm Order & Payment Service ngay khi mở trang Thanh toán để tránh cold-start Render gây timeout
+  useEffect(() => {
+    orderApi.warmup?.();
+    paymentApi.warmup?.();
+  }, []);
+
   // Tải danh sách voucher khả dụng từ backend (bao gồm cả Voucher Sàn & Voucher riêng của Quán)
   useEffect(() => {
     const fetchAvailableVouchers = async () => {
@@ -286,7 +292,25 @@ export default function Checkout() {
     setError(null);
 
     try {
-      const formattedItems = cartItems.map((item) => ({
+      const toSafeRemoteImageUrl = (img) =>
+        typeof img === 'string' && !img.startsWith('data:') ? img : undefined;
+
+      const formattedItems = cartItems.map((item) => {
+        const resolvedImg = item.image || item.imageUrl || getDishImageByName(item.name);
+        return {
+          menuItemId: item.menuItemId || item._id,
+          name: item.name,
+          quantity: item.quantity,
+          price: item.price,
+          image: toSafeRemoteImageUrl(resolvedImg),
+          selectedSize: item.selectedSize,
+          selectedToppings: item.selectedToppings,
+          options: item.options,
+          note: item.note
+        };
+      });
+
+      const localFormattedItems = cartItems.map((item) => ({
         menuItemId: item.menuItemId || item._id,
         name: item.name,
         quantity: item.quantity,
@@ -302,12 +326,16 @@ export default function Checkout() {
       const voucherDisc = appliedVoucher?.discount_amount || 0;
       const storeVoucherDiscount = issuerType === 'STORE' ? voucherDisc : 0;
       const platformVoucherDiscount = issuerType === 'PLATFORM' ? voucherDisc : 0;
+      const clientRequestId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `ordreq_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
       const orderPayload = {
         customerId: user?.id || user?.userId || 'guest_user',
         restaurantId: currentRestaurant?._id || 'default_restaurant',
         restaurantName: currentRestaurant?.name || 'Quán ăn ngon',
-        restaurantImage: currentRestaurant?.image,
+        restaurantImage: toSafeRemoteImageUrl(currentRestaurant?.image),
         items: formattedItems,
         totalPrice: payableTotal,
         originalTotal: totalPrice,
@@ -325,6 +353,7 @@ export default function Checkout() {
         deliveryAddress: address,
         isGroupOrder: Boolean(groupOrderRoomCode),
         groupOrderRoomCode: groupOrderRoomCode || undefined,
+        clientRequestId
       };
 
       const res = await orderApi.create(orderPayload);
@@ -343,7 +372,7 @@ export default function Checkout() {
             customerId: currentUserId,
             restaurantName: currentRestaurant?.name || 'Quán ăn ngon',
             restaurantImage: currentRestaurant?.image,
-            items: formattedItems,
+            items: localFormattedItems,
             totalPrice: payableTotal,
             originalTotal: totalPrice,
             discountAmount: voucherDisc + coinDiscountAmount,
@@ -411,7 +440,16 @@ export default function Checkout() {
       }
     } catch (err) {
       console.error('Lỗi khi đặt hàng:', err);
-      setError(err.response?.data?.message || 'Lỗi kết nối Order Service. Vui lòng thử lại.');
+      const status = err.response?.status;
+      if (err.response?.data?.message) {
+        setError(err.response.data.message);
+      } else if (status === 413) {
+        setError('Dữ liệu đơn hàng quá lớn. Vui lòng thử đặt lại hoặc chọn lại món.');
+      } else if (status === 502 || status === 503 || status === 504 || err.code === 'ECONNABORTED') {
+        setError('Order Service đang khởi động lại (mất vài giây trên máy chủ đám mây). Vui lòng bấm đặt hàng lại ngay!');
+      } else {
+        setError('Lỗi kết nối Order Service. Vui lòng thử lại.');
+      }
     } finally {
       setLoading(false);
     }

@@ -300,7 +300,8 @@ exports.createOrder = async (req, res) => {
       shippingFee,
       isGroupOrder,
       groupOrderRoomCode,
-      groupOrderInfo
+      groupOrderInfo,
+      clientRequestId
     } = req.body;
 
     const resolvedCustomerId = req.user && (req.user.userId || req.user.id || req.user._id);
@@ -309,6 +310,24 @@ exports.createOrder = async (req, res) => {
         success: false,
         message: 'Vui lòng đăng nhập để đặt đơn hàng'
       });
+    }
+
+    const normalizedClientReqId =
+      typeof clientRequestId === 'string' && clientRequestId.trim()
+        ? clientRequestId.trim().slice(0, 128)
+        : null;
+    if (normalizedClientReqId && mongoose.connection && mongoose.connection.readyState === 1) {
+      const existingOrder = await Order.findOne({
+        customerId: String(resolvedCustomerId),
+        clientRequestId: normalizedClientReqId
+      });
+      if (existingOrder) {
+        return res.status(200).json({
+          success: true,
+          message: 'Đơn hàng đã được tạo trước đó.',
+          data: existingOrder
+        });
+      }
     }
 
     if (!restaurantId || !items || !Array.isArray(items) || items.length === 0) {
@@ -510,7 +529,8 @@ exports.createOrder = async (req, res) => {
       coinsRewardAmount: 0,
       isGroupOrder: Boolean(isGroupOrder),
       groupOrderRoomCode: groupOrderRoomCode || null,
-      groupOrderInfo: groupOrderInfo || null
+      groupOrderInfo: groupOrderInfo || null,
+      clientRequestId: normalizedClientReqId
     });
 
     const savedOrder = await newOrder.save();
@@ -518,12 +538,16 @@ exports.createOrder = async (req, res) => {
     emitOrderEvent('order.created', savedOrder);
     console.log(`[orderController] 📝 Đã lưu đơn hàng vào MongoDB: ${savedOrder._id} (Phương thức: ${savedOrder.paymentMethod})`);
 
-    // Bắn event 'order.created' qua RabbitMQ Topic Exchange
+    // Bắn event 'order.created' qua RabbitMQ Topic Exchange (lược bỏ base64 data URI để tối ưu message)
+    const lightweightItems = (savedOrder.items || []).map((it) => ({
+      ...it,
+      image: typeof it?.image === 'string' && !it.image.startsWith('data:') ? it.image : null
+    }));
     const eventPayload = {
       orderId: savedOrder._id.toString(),
       restaurantId: savedOrder.restaurantId,
       customerId: savedOrder.customerId,
-      items: savedOrder.items,
+      items: lightweightItems,
       totalPrice: savedOrder.totalPrice,
       originalTotal: savedOrder.originalTotal,
       voucherCode: savedOrder.voucherCode,

@@ -3,6 +3,11 @@ const router = express.Router();
 const paymentController = require('../controllers/paymentController');
 const { verifyToken, requireAdmin } = require('../middlewares/authMiddleware');
 
+// Health check công khai (hỗ trợ làm ấm Render container qua Gateway /api/v1/payments/health)
+router.get(['/health', '/payments/health', '/api/payments/health', '/api/v1/payments/health'], (req, res) => {
+  res.status(200).json({ status: 'UP', service: 'payment-service' });
+});
+
 // 1. Tạo link thanh toán VNPay Sandbox (Bắt buộc đăng nhập)
 router.post(
   ['/create-vnpay-url', '/payments/create-vnpay-url', '/api/payments/create-vnpay-url', '/api/v1/payments/create-vnpay-url'],

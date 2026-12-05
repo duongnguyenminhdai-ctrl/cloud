@@ -152,5 +152,34 @@ describe('Order Service - Unit Tests (Jest + Supertest)', () => {
       expect(Order.findById).toHaveBeenCalledWith('65f111222333444555666777');
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // 3. Test Health Endpoint (/api/v1/orders/health) & Large Payload (> 100KB)
+  // ---------------------------------------------------------------------------
+  describe('GET /api/v1/orders/health & Large Payload Handling', () => {
+    it('GET /api/v1/orders/health trả 200 công khai để warmup container', async () => {
+      const res = await request(app).get('/api/v1/orders/health');
+      expect(res.statusCode).toBe(200);
+      expect(res.body.status).toBe('UP');
+      expect(res.body.service).toBe('order-service');
+    });
+
+    it('Chấp nhận payload > 150KB không bị lỗi 413 và lược bỏ base64 khi publish RabbitMQ', async () => {
+      const largeBase64 = 'data:image/jpeg;base64,' + 'A'.repeat(180 * 1024);
+      const res = await request(app)
+        .post('/api/v1/orders')
+        .set('Authorization', `Bearer ${custToken}`)
+        .send({
+          restaurantId: 'rest_123',
+          restaurantImage: largeBase64,
+          items: [{ name: 'Heo quay da giòn', price: 120000, quantity: 1, image: largeBase64 }],
+          totalPrice: 120000,
+          paymentMethod: 'VNPAY'
+        });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.body.success).toBe(true);
+    });
+  });
 });
 

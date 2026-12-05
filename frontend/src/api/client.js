@@ -420,10 +420,26 @@ export const restaurantApi = {
 // 3. Order Service Endpoints (Port 3002 Local Fallback)
 // -----------------------------------------------------------------------------
 export const orderApi = {
-  create: async (orderData) => {
+  warmup: async () => {
     try {
-      return await apiClient.post(buildUrl(ORDER_SERVICE_URL, '/orders'), orderData);
+      await apiClient.get(buildUrl(ORDER_SERVICE_URL, '/orders/health'), { timeout: 65000 });
+    } catch {}
+  },
+  create: async (orderData) => {
+    const attemptCreate = async () =>
+      await apiClient.post(buildUrl(ORDER_SERVICE_URL, '/orders'), orderData);
+
+    try {
+      return await attemptCreate();
     } catch (err) {
+      const status = err.response?.status;
+      const isColdStartOrTransient =
+        status === 502 ||
+        status === 503 ||
+        status === 504 ||
+        err.code === 'ECONNABORTED' ||
+        err.code === 'ERR_NETWORK';
+
       if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !ORDER_SERVICE_URL) {
         const token = localStorage.getItem('token');
         try {
@@ -431,6 +447,11 @@ export const orderApi = {
             headers: token ? { Authorization: `Bearer ${token}` } : {}
           });
         } catch {}
+      }
+
+      if (isColdStartOrTransient) {
+        await new Promise((r) => setTimeout(r, 2000));
+        return await attemptCreate();
       }
       throw err;
     }
@@ -545,6 +566,11 @@ export const deliveryApi = {
 // 5. Payment Service Endpoints (Port 3003 Local Fallback)
 // -----------------------------------------------------------------------------
 export const paymentApi = {
+  warmup: async () => {
+    try {
+      await apiClient.get(buildUrl(PAYMENT_SERVICE_URL, '/payments/health'), { timeout: 65000 });
+    } catch {}
+  },
   createVNPayUrl: async ({ orderId, amount, orderInfo, bankCode }) => {
     try {
       return await apiClient.post(buildUrl(PAYMENT_SERVICE_URL, '/payments/create-vnpay-url'), {
@@ -556,12 +582,19 @@ export const paymentApi = {
     } catch (err) {
       if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !PAYMENT_SERVICE_URL) {
         try {
-          return await axios.post('http://localhost:3003/api/v1/payments/create-vnpay-url', {
-            orderId,
-            amount,
-            orderInfo,
-            bankCode
-          });
+          const token = localStorage.getItem('token');
+          return await axios.post(
+            'http://localhost:3003/api/v1/payments/create-vnpay-url',
+            {
+              orderId,
+              amount,
+              orderInfo,
+              bankCode
+            },
+            {
+              headers: token ? { Authorization: `Bearer ${token}` } : {}
+            }
+          );
         } catch {}
       }
       throw err;
