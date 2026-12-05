@@ -543,7 +543,14 @@ exports.registerStore = async (req, res) => {
       bankBranch: bankBranch || '',
       operatingHours: operatingHours || undefined,
       serviceTypes: serviceTypes || ['Quán ăn'],
-      cuisineTypes: cuisineTypes || ['Món Việt'],
+      cuisineTypes: (() => {
+        const list = Array.isArray(cuisineTypes)
+          ? cuisineTypes.map((c) => String(c).trim()).filter(Boolean)
+          : typeof cuisineTypes === 'string'
+          ? cuisineTypes.split(',').map((c) => c.trim()).filter(Boolean)
+          : [];
+        return list.length > 0 ? list : ['Món Việt'];
+      })(),
       featuredDishes: featuredDishes || [],
       parkingFee: parkingFee || 'Miễn phí',
       menuImages: menuImages || [],

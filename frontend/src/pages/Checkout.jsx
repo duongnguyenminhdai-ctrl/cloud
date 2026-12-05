@@ -420,11 +420,11 @@ export default function Checkout() {
   if (cartItems.length === 0) {
     return (
       <div className="max-w-md mx-auto px-4 py-20 text-center space-y-4">
-        <div className="w-16 h-16 rounded-full bg-orange-50 text-orange-600 flex items-center justify-center mx-auto">
+        <div className="w-16 h-16 rounded-full bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400 flex items-center justify-center mx-auto border border-orange-200/60 dark:border-orange-800/40">
           <ShoppingBag className="w-8 h-8" />
         </div>
-        <h2 className="text-2xl font-extrabold text-gray-900">Giỏ hàng trống</h2>
-        <p className="text-sm text-gray-500">
+        <h2 className="text-2xl font-extrabold text-gray-900 dark:text-[#ede6d8]">Giỏ hàng trống</h2>
+        <p className="text-sm text-gray-500 dark:text-[#ede6d8]/65">
           Hãy chọn các món ăn thơm ngon từ nhà hàng để bắt đầu đặt hàng nhé!
         </p>
         <Link
@@ -438,27 +438,27 @@ export default function Checkout() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-6 pb-20 space-y-6">
+    <div className="max-w-4xl mx-auto px-4 py-6 pb-20 space-y-6 text-[#2b2721] dark:text-[#ede6d8]">
       {/* Back button */}
       <Link
         to={currentRestaurant ? `/restaurants/${currentRestaurant._id}` : '/'}
-        className="inline-flex items-center gap-2 text-sm font-semibold text-gray-500 hover:text-orange-600 transition-colors"
+        className="inline-flex items-center gap-2 text-sm font-semibold text-gray-500 dark:text-[#ede6d8]/65 hover:text-orange-600 dark:hover:text-orange-400 transition-colors"
       >
         <ArrowLeft className="w-4 h-4" /> Tiếp tục chọn món
       </Link>
 
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-extrabold text-gray-900">Xác Nhận & Đặt Hàng</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-extrabold text-gray-900 dark:text-[#ede6d8]">Xác Nhận & Đặt Hàng</h1>
         {currentRestaurant && (
-          <span className="text-xs font-semibold px-3 py-1 bg-orange-50 text-orange-700 rounded-full border border-orange-200">
+          <span className="text-xs font-semibold px-3 py-1 bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 rounded-full border border-orange-200 dark:border-orange-700/50">
             Quán: {currentRestaurant.name}
           </span>
         )}
       </div>
 
       {error && (
-        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium flex items-center gap-2">
-          <AlertCircle className="w-5 h-5 shrink-0" />
+        <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-200 text-sm font-medium flex items-center gap-2">
+          <AlertCircle className="w-5 h-5 shrink-0 text-red-600 dark:text-red-400" />
           <span>{error}</span>
         </div>
       )}
@@ -486,18 +486,18 @@ export default function Checkout() {
         {/* Left: Cart Items & Delivery Info */}
         <div className="lg:col-span-2 space-y-6">
           {/* Món ăn đã chọn */}
-          <div className="bg-white rounded-3xl p-6 border border-gray-100 shadow-sm space-y-4">
-            <h2 className="font-bold text-gray-900 text-base flex items-center justify-between">
+          <div className="bg-white dark:bg-[#1e1a16] rounded-3xl p-6 border border-gray-100 dark:border-[rgba(240,234,224,0.12)] shadow-sm space-y-4 transition-colors">
+            <h2 className="font-bold text-gray-900 dark:text-[#ede6d8] text-base flex items-center justify-between">
               <span>Món đã chọn ({cartItems.length})</span>
               <button
                 onClick={clearCart}
-                className="text-xs font-semibold text-red-500 hover:text-red-700 flex items-center gap-1"
+                className="text-xs font-semibold text-red-500 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 flex items-center gap-1 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" /> Xóa tất cả
               </button>
             </h2>
 
-            <div className="divide-y divide-gray-100">
+            <div className="divide-y divide-gray-100 dark:divide-[rgba(240,234,224,0.1)]">
               {cartItems.map((item) => {
                 const itemId = item.cartItemId || item.menuItemId || item._id;
                 const optionTexts = [
@@ -515,44 +515,44 @@ export default function Checkout() {
                       <img
                         src={item.image || getDishImageByName(item.name)}
                         alt={item.name}
-                        className="w-12 h-12 rounded-xl object-cover shrink-0 border border-gray-100 shadow-xs mt-0.5"
+                        className="w-12 h-12 rounded-xl object-cover shrink-0 border border-gray-100 dark:border-[rgba(240,234,224,0.12)] shadow-xs mt-0.5"
                       />
                       <div className="space-y-0.5 min-w-0">
-                        <p className="font-bold text-gray-900 text-sm truncate">{item.name}</p>
+                        <p className="font-bold text-gray-900 dark:text-[#ede6d8] text-sm truncate">{item.name}</p>
                         {optionTexts.length > 0 && (
-                          <p className="text-[11px] text-gray-500 line-clamp-2">
+                          <p className="text-[11px] text-gray-500 dark:text-[#ede6d8]/60 line-clamp-2">
                             {optionTexts.join(' • ')}
                           </p>
                         )}
                         {item.note && (
-                          <p className="text-[11px] text-amber-700 italic">
+                          <p className="text-[11px] text-amber-700 dark:text-amber-300 italic">
                             Ghi chú: {item.note}
                           </p>
                         )}
-                        <p className="text-xs text-orange-600 font-extrabold pt-0.5">
+                        <p className="text-xs text-orange-600 dark:text-orange-400 font-extrabold pt-0.5">
                           {Number(item.price).toLocaleString('vi-VN')} đ
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 pt-1">
-                      <div className="flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-xl px-2 py-1">
+                    <div className="flex items-center gap-3 pt-1 shrink-0">
+                      <div className="flex items-center gap-2 bg-gray-50 dark:bg-[#24201b] border border-gray-200 dark:border-[rgba(240,234,224,0.16)] rounded-xl px-2 py-1 text-gray-900 dark:text-[#ede6d8]">
                         <button
                           onClick={() => removeFromCart(itemId)}
-                          className="p-1 text-gray-500 hover:text-orange-600 transition-colors"
+                          className="p-1 text-gray-600 dark:text-[#ede6d8]/75 hover:text-orange-600 dark:hover:text-orange-400 transition-colors cursor-pointer"
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-                        <span className="text-xs font-bold w-4 text-center">{item.quantity}</span>
+                        <span className="text-xs font-bold w-4 text-center text-gray-900 dark:text-[#ede6d8]">{item.quantity}</span>
                         <button
                           onClick={() => updateQuantity(itemId, item.quantity + 1)}
-                          className="p-1 text-gray-500 hover:text-orange-600 transition-colors"
+                          className="p-1 text-gray-600 dark:text-[#ede6d8]/75 hover:text-orange-600 dark:hover:text-orange-400 transition-colors cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
                       </div>
 
-                      <span className="font-bold text-gray-800 text-sm min-w-[70px] text-right">
+                      <span className="font-bold text-gray-800 dark:text-[#ede6d8] text-sm min-w-[70px] text-right whitespace-nowrap">
                         {(item.price * item.quantity).toLocaleString('vi-VN')} đ
                       </span>
                     </div>
@@ -563,17 +563,17 @@ export default function Checkout() {
           </div>
 
           {/* Địa chỉ nhận hàng & Ghi chú cho tài xế */}
-          <div className="bg-white rounded-3xl p-6 border border-gray-100 shadow-sm space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-bold text-gray-900 text-base flex items-center gap-2">
-                <MapPin className="w-5 h-5 text-orange-600" />
+          <div className="bg-white dark:bg-[#1e1a16] rounded-3xl p-6 border border-gray-100 dark:border-[rgba(240,234,224,0.12)] shadow-sm space-y-3 transition-colors">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h2 className="font-bold text-gray-900 dark:text-[#ede6d8] text-base flex items-center gap-2">
+                <MapPin className="w-5 h-5 text-orange-600 dark:text-orange-400" />
                 Địa chỉ nhận hàng
               </h2>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setIsAddressModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-600 text-xs font-bold border border-orange-200 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-50 dark:bg-orange-950/40 hover:bg-orange-100 dark:hover:bg-orange-950/60 text-orange-600 dark:text-orange-300 text-xs font-bold border border-orange-200 dark:border-orange-700/50 transition-colors cursor-pointer"
                 >
                   <Compass className="w-3.5 h-3.5" />
                   <span>Chọn trên bản đồ</span>
@@ -584,12 +584,12 @@ export default function Checkout() {
             {/* Danh sách địa chỉ đã lưu (Đổi nhanh địa chỉ) */}
             {savedAddresses.length > 0 && (
               <div className="space-y-1.5 pt-0.5">
-                <div className="flex items-center justify-between text-[11px] font-bold text-gray-500">
+                <div className="flex items-center justify-between text-[11px] font-bold text-gray-500 dark:text-[#ede6d8]/60">
                   <span>Chọn nhanh từ sổ địa chỉ của bạn:</span>
                   <Link
                     to="/profile?tab=address"
                     target="_blank"
-                    className="text-orange-600 hover:text-orange-700 hover:underline"
+                    className="text-orange-600 dark:text-orange-400 hover:text-orange-700 dark:hover:text-orange-300 hover:underline"
                   >
                     + Quản lý sổ địa chỉ
                   </Link>
@@ -607,19 +607,19 @@ export default function Checkout() {
                         onClick={() => handleSelectSavedAddress(addr)}
                         className={`px-3 py-2 rounded-xl text-xs font-bold shrink-0 flex items-center gap-2 border transition-all cursor-pointer ${
                           isSelected
-                            ? 'bg-orange-50/80 border-orange-500 text-orange-600 ring-1 ring-orange-200 shadow-xs'
-                            : 'bg-gray-50/80 border-gray-200 text-gray-700 hover:bg-gray-100 hover:border-gray-300'
+                            ? 'bg-orange-50/80 dark:bg-orange-950/40 border-orange-500 text-orange-600 dark:text-orange-300 ring-1 ring-orange-200 dark:ring-orange-500/30 shadow-xs'
+                            : 'bg-gray-50/80 dark:bg-[#24201b] border-gray-200 dark:border-[rgba(240,234,224,0.14)] text-gray-700 dark:text-[#ede6d8] hover:bg-gray-100 dark:hover:bg-[#2d2721] hover:border-gray-300 dark:hover:border-[rgba(240,234,224,0.28)]'
                         }`}
                         title={addr.fullAddress}
                       >
-                        <LabelIcon className="w-3.5 h-3.5 text-orange-600" />
+                        <LabelIcon className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
                         <span>{addr.label || 'Địa chỉ'}</span>
                         {addr.isDefault && (
-                          <span className="text-[10px] bg-orange-100 text-orange-800 px-1.5 py-0.5 rounded font-extrabold">
+                          <span className="text-[10px] bg-orange-100 dark:bg-orange-500/20 text-orange-800 dark:text-orange-200 px-1.5 py-0.5 rounded font-extrabold">
                             Mặc định
                           </span>
                         )}
-                        {isSelected && <Check className="w-3.5 h-3.5 text-orange-600 stroke-[3]" />}
+                        {isSelected && <Check className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 stroke-[3]" />}
                       </button>
                     );
                   })}
@@ -634,14 +634,14 @@ export default function Checkout() {
                 setAddress(e.target.value);
                 setSelectedAddressId(null);
               }}
-              className="w-full p-3 text-sm rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+              className="w-full p-3 text-sm rounded-xl border border-gray-200 dark:border-[rgba(240,234,224,0.16)] bg-white dark:bg-[#1f1b17] text-gray-900 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-[#ede6d8]/40 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 dark:focus:border-[#b5814c] transition-colors"
               placeholder="Nhập địa chỉ nhận món..."
             />
 
             {/* Ô Ghi chú cho tài xế giao hàng (FoodFast Standard) */}
-            <div className="pt-2 border-t border-gray-100">
-              <label className="text-xs font-semibold text-gray-700 flex items-center gap-1.5 mb-1.5">
-                <Bike className="w-3.5 h-3.5 text-orange-600" />
+            <div className="pt-2 border-t border-gray-100 dark:border-[rgba(240,234,224,0.1)]">
+              <label className="text-xs font-semibold text-gray-700 dark:text-[#ede6d8]/85 flex items-center gap-1.5 mb-1.5">
+                <Bike className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
                 <span>Ghi chú cho tài xế giao hàng</span>
               </label>
               <input
@@ -649,14 +649,14 @@ export default function Checkout() {
                 value={driverNote}
                 onChange={(e) => setDriverNote(e.target.value)}
                 placeholder="VD: Gửi lễ tân, lên lầu 3, bấm chuông khi đến, gọi trước..."
-                className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-gray-200 dark:border-[rgba(240,234,224,0.16)] bg-white dark:bg-[#1f1b17] text-gray-900 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-[#ede6d8]/40 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 dark:focus:border-[#b5814c] transition-colors"
               />
             </div>
           </div>
 
           {/* Phương thức thanh toán */}
-          <div className="bg-white rounded-3xl p-6 border border-gray-100 shadow-sm space-y-3">
-            <h2 className="font-bold text-gray-900 text-base">Phương thức thanh toán</h2>
+          <div className="bg-white dark:bg-[#1e1a16] rounded-3xl p-6 border border-gray-100 dark:border-[rgba(240,234,224,0.12)] shadow-sm space-y-3 transition-colors">
+            <h2 className="font-bold text-gray-900 dark:text-[#ede6d8] text-base">Phương thức thanh toán</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {[
                 {
@@ -681,9 +681,9 @@ export default function Checkout() {
                     key={m.id}
                     type="button"
                     onClick={() => setPaymentMethod(m.id)}
-                    className={`relative p-4 rounded-2xl border text-left transition-all flex flex-col justify-between space-y-2 ${isSelected
-                        ? 'border-orange-500 bg-orange-50/50 ring-2 ring-orange-500/20'
-                        : 'border-gray-200 hover:border-gray-300 bg-white'
+                    className={`relative p-4 rounded-2xl border text-left transition-all flex flex-col justify-between space-y-2 cursor-pointer ${isSelected
+                        ? 'border-orange-500 bg-orange-50/50 dark:bg-orange-950/35 ring-2 ring-orange-500/20'
+                        : 'border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-gray-300 dark:hover:border-[rgba(240,234,224,0.28)] bg-white dark:bg-[#24201b]'
                       }`}
                   >
                     {m.badge && (
@@ -692,12 +692,12 @@ export default function Checkout() {
                       </span>
                     )}
                     <div className="flex items-center justify-between">
-                      <Icon className={`w-5 h-5 ${isSelected ? 'text-orange-600' : 'text-gray-400'}`} />
-                      {isSelected && <CheckCircle className="w-4 h-4 text-orange-600" />}
+                      <Icon className={`w-5 h-5 ${isSelected ? 'text-orange-600 dark:text-orange-400' : 'text-gray-400 dark:text-[#ede6d8]/50'}`} />
+                      {isSelected && <CheckCircle className="w-4 h-4 text-orange-600 dark:text-orange-400" />}
                     </div>
                     <div>
-                      <p className="font-bold text-xs text-gray-900">{m.label}</p>
-                      <p className="text-[10px] text-gray-500">{m.desc}</p>
+                      <p className="font-bold text-xs text-gray-900 dark:text-[#ede6d8]">{m.label}</p>
+                      <p className="text-[10px] text-gray-500 dark:text-[#ede6d8]/60">{m.desc}</p>
                     </div>
                   </button>
                 );
@@ -709,16 +709,16 @@ export default function Checkout() {
         {/* Right: Order Summary */}
         <div className="space-y-6">
           {/* Card Áp dụng Voucher (FoodFast Style) */}
-          <div className="bg-white rounded-3xl p-5 sm:p-6 border border-gray-100 shadow-sm space-y-3 overflow-hidden w-full">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-bold text-gray-900">
-                <Tag className="w-4 h-4 text-orange-600" />
+          <div className="bg-white dark:bg-[#1e1a16] rounded-3xl p-5 sm:p-6 border border-gray-100 dark:border-[rgba(240,234,224,0.12)] shadow-sm space-y-3 overflow-hidden w-full transition-colors">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-gray-900 dark:text-[#ede6d8]">
+                <Tag className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
                 <span>Mã Giảm Giá / Voucher</span>
               </div>
               <button
                 type="button"
                 onClick={() => setIsVoucherModalOpen(true)}
-                className="inline-flex items-center gap-1 text-xs font-bold text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 px-2.5 py-1 rounded-xl border border-orange-200 transition-colors shrink-0"
+                className="inline-flex items-center gap-1 text-xs font-bold text-orange-600 dark:text-orange-300 hover:text-orange-700 dark:hover:text-orange-200 bg-orange-50 dark:bg-orange-950/40 hover:bg-orange-100 dark:hover:bg-orange-950/60 px-2.5 py-1 rounded-xl border border-orange-200 dark:border-orange-700/50 transition-colors shrink-0 cursor-pointer"
               >
                 <Ticket className="w-3.5 h-3.5" />
                 <span>Chọn từ Ví</span>
@@ -726,17 +726,17 @@ export default function Checkout() {
             </div>
 
             {appliedVoucher ? (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between animate-fadeIn gap-2">
+              <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-700/50 rounded-2xl flex items-center justify-between animate-fadeIn gap-2">
                 <div className="space-y-0.5 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-mono font-extrabold text-sm text-emerald-700 bg-white px-2 py-0.5 rounded border border-emerald-300">
+                    <span className="font-mono font-extrabold text-sm text-emerald-700 dark:text-emerald-300 bg-white dark:bg-[#1a1714] px-2 py-0.5 rounded border border-emerald-300 dark:border-emerald-700/60">
                       {appliedVoucher.voucher_code}
                     </span>
-                    <span className="text-xs font-bold text-emerald-800">
+                    <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
                       - {Number(appliedVoucher.discount_amount).toLocaleString('vi-VN')} đ
                     </span>
                   </div>
-                  <p className="text-[11px] text-emerald-700 truncate">
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300/80 truncate">
                     {appliedVoucher.issuer_type === 'STORE'
                       ? 'Ưu đãi riêng của Quán — Đã áp dụng thành công'
                       : 'Ưu đãi tài trợ bởi FoodFast — Đã áp dụng thành công'}
@@ -745,7 +745,7 @@ export default function Checkout() {
                 <button
                   type="button"
                   onClick={handleRemoveVoucher}
-                  className="shrink-0 text-xs font-semibold text-red-500 hover:text-red-700 px-2 py-1 rounded-lg hover:bg-white transition-colors"
+                  className="shrink-0 text-xs font-semibold text-red-500 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 px-2 py-1 rounded-lg hover:bg-white dark:hover:bg-[#1a1714] transition-colors cursor-pointer"
                 >
                   Gỡ bỏ
                 </button>
@@ -759,32 +759,32 @@ export default function Checkout() {
                       value={voucherCode}
                       onChange={(e) => setVoucherCode(e.target.value.toUpperCase())}
                       placeholder="VD: FREESHIP50..."
-                      className="w-full px-3 py-2 text-xs sm:text-sm uppercase font-mono tracking-wider rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 truncate"
+                      className="w-full px-3 py-2 text-xs sm:text-sm uppercase font-mono tracking-wider rounded-xl border border-gray-200 dark:border-[rgba(240,234,224,0.16)] bg-white dark:bg-[#1f1b17] text-gray-900 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-[#ede6d8]/40 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 dark:focus:border-[#b5814c] truncate transition-colors"
                     />
                   </div>
                   <button
                     type="button"
                     onClick={() => handleApplyVoucher()}
                     disabled={applyingVoucher || !voucherCode.trim()}
-                    className="shrink-0 whitespace-nowrap px-3.5 sm:px-4 py-2 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded-xl transition-all shadow-sm"
+                    className="shrink-0 whitespace-nowrap px-3.5 sm:px-4 py-2 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm rounded-xl transition-all shadow-sm cursor-pointer"
                   >
                     {applyingVoucher ? 'Đang áp dụng...' : 'Áp dụng'}
                   </button>
                 </div>
                 {voucherError && (
-                  <p className="text-xs text-red-600 flex items-center gap-1">
+                  <p className="text-xs text-red-600 dark:text-red-400 flex items-center gap-1">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>{voucherError}</span>
                   </p>
                 )}
                 <div className="flex flex-wrap gap-1.5 pt-1">
-                  <span className="text-[10px] text-gray-400 self-center">Gợi ý:</span>
+                  <span className="text-[10px] text-gray-400 dark:text-[#ede6d8]/50 self-center">Gợi ý:</span>
                   {['FREESHIP50', 'QUANNGON20', 'FOODFAST10'].map((code) => (
                     <button
                       key={code}
                       type="button"
                       onClick={() => handleApplyVoucher(code)}
-                      className="text-[10px] font-mono bg-orange-50 text-orange-600 hover:bg-orange-100 px-2 py-0.5 rounded border border-orange-200/60 transition-colors"
+                      className="text-[10px] font-mono bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-950/70 px-2 py-0.5 rounded border border-orange-200/60 dark:border-orange-700/50 transition-colors cursor-pointer"
                     >
                       {code}
                     </button>
@@ -795,9 +795,9 @@ export default function Checkout() {
           </div>
 
           {/* Card Dùng Xu tích lũy (FoodFast Coins) */}
-          <div className="bg-white rounded-3xl p-5 sm:p-6 border border-gray-100 shadow-sm space-y-3">
+          <div className="bg-white dark:bg-[#1e1a16] rounded-3xl p-5 sm:p-6 border border-gray-100 dark:border-[rgba(240,234,224,0.12)] shadow-sm space-y-3 transition-colors">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-bold text-gray-900">
+              <div className="flex items-center gap-2 text-sm font-bold text-gray-900 dark:text-[#ede6d8]">
                 <span className="w-5 h-5 rounded-full bg-amber-400 text-amber-950 font-black text-[11px] flex items-center justify-center border border-amber-500 shadow-xs">
                   F
                 </span>
@@ -811,78 +811,78 @@ export default function Checkout() {
                   onChange={(e) => setUseCoins(e.target.checked)}
                   className="sr-only peer"
                 />
-                <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
+                <div className="w-11 h-6 bg-gray-200 dark:bg-[#332c25] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 dark:after:border-transparent after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
               </label>
             </div>
-            <div className="flex items-center justify-between text-xs text-gray-600 pt-1">
-              <span>Khả dụng: <strong className="text-amber-600 font-extrabold">{userCoins.toLocaleString('vi-VN')}</strong> Xu</span>
-              <span className="text-[11px] text-gray-400">1 Xu = 1 VNĐ</span>
+            <div className="flex items-center justify-between text-xs text-gray-600 dark:text-[#ede6d8]/75 pt-1">
+              <span>Khả dụng: <strong className="text-amber-600 dark:text-amber-400 font-extrabold">{userCoins.toLocaleString('vi-VN')}</strong> Xu</span>
+              <span className="text-[11px] text-gray-400 dark:text-[#ede6d8]/50">1 Xu = 1 VNĐ</span>
             </div>
             {useCoins && coinDiscountAmount > 0 && (
-              <div className="p-2.5 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-800 flex items-center justify-between animate-fadeIn">
+              <div className="p-2.5 bg-amber-50 dark:bg-amber-950/40 rounded-xl border border-amber-200 dark:border-amber-700/50 text-xs text-amber-800 dark:text-amber-200 flex items-center justify-between animate-fadeIn">
                 <span>Đã áp dụng trừ trực tiếp:</span>
-                <span className="font-extrabold text-amber-700">-{coinDiscountAmount.toLocaleString('vi-VN')} đ</span>
+                <span className="font-extrabold text-amber-700 dark:text-amber-300">-{coinDiscountAmount.toLocaleString('vi-VN')} đ</span>
               </div>
             )}
           </div>
 
-          <div className="bg-white rounded-3xl p-6 border border-gray-100 shadow-sm space-y-4 sticky top-24">
-            <h2 className="font-bold text-gray-900 text-base">Chi tiết thanh toán</h2>
+          <div className="bg-white dark:bg-[#1e1a16] rounded-3xl p-6 border border-gray-100 dark:border-[rgba(240,234,224,0.12)] shadow-sm space-y-4 sticky top-24 transition-colors">
+            <h2 className="font-bold text-gray-900 dark:text-[#ede6d8] text-base">Chi tiết thanh toán</h2>
 
             <div className="space-y-2 text-sm">
-              <div className="flex justify-between text-gray-500">
+              <div className="flex justify-between text-gray-500 dark:text-[#ede6d8]/70">
                 <span>Tiền món ăn</span>
-                <span>{totalPrice.toLocaleString('vi-VN')} đ</span>
+                <span className="font-medium text-gray-900 dark:text-[#ede6d8] whitespace-nowrap">{totalPrice.toLocaleString('vi-VN')} đ</span>
               </div>
               {appliedVoucher && (
-                <div className="flex justify-between text-emerald-600 font-semibold animate-fadeIn">
+                <div className="flex justify-between text-emerald-600 dark:text-emerald-400 font-semibold animate-fadeIn">
                   <span>Giảm giá Voucher ({appliedVoucher.voucher_code})</span>
-                  <span>- {Number(appliedVoucher.discount_amount).toLocaleString('vi-VN')} đ</span>
+                  <span className="whitespace-nowrap">- {Number(appliedVoucher.discount_amount).toLocaleString('vi-VN')} đ</span>
                 </div>
               )}
               {useCoins && coinDiscountAmount > 0 && (
-                <div className="flex justify-between text-amber-600 font-semibold animate-fadeIn">
+                <div className="flex justify-between text-amber-600 dark:text-amber-400 font-semibold animate-fadeIn">
                   <span className="flex items-center gap-1">
                     <Coins className="w-3.5 h-3.5 text-amber-500" />
                     <span>Dùng FoodFast Xu</span>
                   </span>
-                  <span>- {coinDiscountAmount.toLocaleString('vi-VN')} đ</span>
+                  <span className="whitespace-nowrap">- {coinDiscountAmount.toLocaleString('vi-VN')} đ</span>
                 </div>
               )}
-              <div className="space-y-1.5 pt-1 border-t border-dashed border-gray-200">
-                <div className="flex justify-between items-center text-gray-700 font-medium">
+              <div className="space-y-1.5 pt-1 border-t border-dashed border-gray-200 dark:border-[rgba(240,234,224,0.14)]">
+                <div className="flex justify-between items-center text-gray-700 dark:text-[#ede6d8]/85 font-medium gap-2">
                   <span className="flex items-center gap-1.5">
                     <span>Phí vận chuyển ({estimatedDistance} km)</span>
                   </span>
-                  <span className="font-bold text-gray-900">
+                  <span className="font-bold text-gray-900 dark:text-[#ede6d8] whitespace-nowrap shrink-0">
                     {currentShippingFee.toLocaleString('vi-VN')} đ
                   </span>
                 </div>
 
                 {shippingFeeData && (
-                  <div className="text-[11px] space-y-1 text-gray-500 bg-gray-50 p-2.5 rounded-xl border border-gray-100">
-                    <div className="flex justify-between">
+                  <div className="text-[11px] space-y-1 text-gray-500 dark:text-[#ede6d8]/65 bg-gray-50 dark:bg-[#24201b] p-2.5 rounded-xl border border-gray-100 dark:border-[rgba(240,234,224,0.1)]">
+                    <div className="flex justify-between gap-2">
                       <span>• Cước cơ bản ({estimatedDistance} km):</span>
-                      <span className="font-medium text-gray-700">{shippingFeeData.baseFee.toLocaleString('vi-VN')} đ</span>
+                      <span className="font-medium text-gray-700 dark:text-[#ede6d8] whitespace-nowrap shrink-0">{shippingFeeData.baseFee.toLocaleString('vi-VN')} đ</span>
                     </div>
 
                     {shippingFeeData.surcharges?.time?.amount > 0 && (
-                      <div className="flex justify-between text-amber-700 font-medium animate-fadeIn">
-                        <span className="flex items-center gap-1">
-                          <Moon className="w-3 h-3 text-amber-600 shrink-0" />
+                      <div className="flex justify-between items-start gap-2 text-amber-700 dark:text-amber-300 font-medium animate-fadeIn">
+                        <span className="flex items-start gap-1">
+                          <Moon className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                           <span>{shippingFeeData.surcharges.time.reason}:</span>
                         </span>
-                        <span>+{shippingFeeData.surcharges.time.amount.toLocaleString('vi-VN')} đ</span>
+                        <span className="whitespace-nowrap shrink-0 font-semibold">+{shippingFeeData.surcharges.time.amount.toLocaleString('vi-VN')} đ</span>
                       </div>
                     )}
 
                     {shippingFeeData.surcharges?.weather?.amount > 0 && (
-                      <div className="flex justify-between text-blue-700 font-medium animate-fadeIn">
-                        <span className="flex items-center gap-1">
-                          <CloudRain className="w-3 h-3 text-blue-600 shrink-0" />
+                      <div className="flex justify-between items-start gap-2 text-blue-700 dark:text-blue-300 font-medium animate-fadeIn">
+                        <span className="flex items-start gap-1">
+                          <CloudRain className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                           <span>{shippingFeeData.surcharges.weather.reason}:</span>
                         </span>
-                        <span>+{shippingFeeData.surcharges.weather.amount.toLocaleString('vi-VN')} đ</span>
+                        <span className="whitespace-nowrap shrink-0 font-semibold">+{shippingFeeData.surcharges.weather.amount.toLocaleString('vi-VN')} đ</span>
                       </div>
                     )}
                   </div>
@@ -890,17 +890,17 @@ export default function Checkout() {
               </div>
 
               {/* Box Demo Simulator dành cho Giảng viên / Hội đồng */}
-              <div className="p-3 bg-gradient-to-br from-amber-50/80 to-orange-50/80 rounded-2xl border border-amber-200/60 space-y-2">
-                <div className="flex items-center justify-between text-[11px] font-bold text-amber-900">
+              <div className="p-3 bg-gradient-to-br from-amber-50/80 to-orange-50/80 dark:from-amber-950/30 dark:to-orange-950/25 rounded-2xl border border-amber-200/60 dark:border-amber-700/40 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-bold text-amber-900 dark:text-amber-200">
                   <span className="flex items-center gap-1">
-                    <Zap className="w-3.5 h-3.5 text-amber-600" />
+                    <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                     <span>Mô phỏng Demo Hội đồng (Surge Pricing)</span>
                   </span>
                   {(demoHour !== null || demoRain) && (
                     <button
                       type="button"
                       onClick={() => { setDemoHour(null); setDemoRain(false); }}
-                      className="text-[10px] text-amber-700 hover:text-amber-900 underline flex items-center gap-0.5"
+                      className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-900 dark:hover:text-amber-100 underline flex items-center gap-0.5 shrink-0 cursor-pointer"
                     >
                       <RefreshCw className="w-2.5 h-2.5" /> Reset
                     </button>
@@ -911,56 +911,56 @@ export default function Checkout() {
                   <button
                     type="button"
                     onClick={() => setDemoRain(!demoRain)}
-                    className={`px-2 py-1.5 rounded-lg border flex items-center justify-center gap-1 transition-all ${demoRain
+                    className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoRain
                         ? 'bg-blue-600 text-white font-bold border-blue-600 shadow-sm'
-                        : 'bg-white text-gray-700 border-gray-200 hover:border-blue-400'
+                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-blue-400'
                       }`}
                   >
-                    <CloudRain className="w-3 h-3" />
+                    <CloudRain className="w-3 h-3 shrink-0" />
                     <span>{demoRain ? 'Đang mưa (+5k)' : 'Mô phỏng mưa'}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setDemoHour(demoHour === 23 ? null : 23)}
-                    className={`px-2 py-1.5 rounded-lg border flex items-center justify-center gap-1 transition-all ${demoHour === 23
+                    className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoHour === 23
                         ? 'bg-indigo-600 text-white font-bold border-indigo-600 shadow-sm'
-                        : 'bg-white text-gray-700 border-gray-200 hover:border-indigo-400'
+                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-indigo-400'
                       }`}
                   >
-                    <Moon className="w-3 h-3" />
+                    <Moon className="w-3 h-3 shrink-0" />
                     <span>{demoHour === 23 ? 'Đêm 23h (+8k)' : 'Mô phỏng 23h'}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setDemoHour(demoHour === 12 ? null : 12)}
-                    className={`px-2 py-1.5 rounded-lg border flex items-center justify-center gap-1 transition-all ${demoHour === 12
+                    className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoHour === 12
                         ? 'bg-amber-600 text-white font-bold border-amber-600 shadow-sm'
-                        : 'bg-white text-gray-700 border-gray-200 hover:border-amber-400'
+                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-amber-400'
                       }`}
                   >
-                    <Sun className="w-3 h-3" />
+                    <Sun className="w-3 h-3 shrink-0" />
                     <span>{demoHour === 12 ? 'Trưa 12h (+5k)' : 'Cao điểm trưa'}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setDemoHour(demoHour === 19 ? null : 19)}
-                    className={`px-2 py-1.5 rounded-lg border flex items-center justify-center gap-1 transition-all ${demoHour === 19
+                    className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoHour === 19
                         ? 'bg-orange-600 text-white font-bold border-orange-600 shadow-sm'
-                        : 'bg-white text-gray-700 border-gray-200 hover:border-orange-400'
+                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-orange-400'
                       }`}
                   >
-                    <Sun className="w-3 h-3" />
+                    <Sun className="w-3 h-3 shrink-0" />
                     <span>{demoHour === 19 ? 'Tối 19h (+5k)' : 'Cao điểm tối'}</span>
                   </button>
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-gray-100 flex justify-between items-baseline gap-2">
-                <span className="font-bold text-gray-900">Tổng thanh toán</span>
-                <span className="text-xl sm:text-2xl font-extrabold text-orange-600 whitespace-nowrap">
+              <div className="pt-3 border-t border-gray-100 dark:border-[rgba(240,234,224,0.12)] flex justify-between items-baseline gap-2">
+                <span className="font-bold text-gray-900 dark:text-[#ede6d8] whitespace-nowrap">Tổng thanh toán</span>
+                <span className="text-xl sm:text-2xl font-extrabold text-orange-600 dark:text-orange-400 whitespace-nowrap">
                   {payableTotal.toLocaleString('vi-VN')} đ
                 </span>
               </div>
@@ -968,8 +968,8 @@ export default function Checkout() {
 
             {/* Xác thực SMS SĐT 1 lần trước khi đặt đơn (khi đã cấu hình Firebase) */}
             {isAuthenticated && isFirebasePhoneConfigured && !user?.phoneVerified && (
-              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 space-y-2.5">
-                <p className="text-xs font-bold text-amber-900">
+              <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-700/50 space-y-2.5">
+                <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
                   Xác thực SĐT 1 lần để bảo vệ đơn hàng &amp; chống spam
                 </p>
                 <PhoneVerificationBox
@@ -995,7 +995,7 @@ export default function Checkout() {
             <button
               onClick={handlePlaceOrder}
               disabled={loading || (isFirebasePhoneConfigured && isAuthenticated && !user?.phoneVerified)}
-              className="w-full py-3.5 bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 text-white font-extrabold text-sm rounded-xl shadow-lg shadow-orange-600/30 transition-all disabled:opacity-60 flex items-center justify-center gap-2"
+              className="w-full py-3.5 bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 text-white font-extrabold text-sm rounded-xl shadow-lg shadow-orange-600/30 transition-all disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
             >
               {loading ? (
                 <>Đang phát sự kiện tạo đơn...</>
@@ -1004,8 +1004,8 @@ export default function Checkout() {
               )}
             </button>
 
-            <p className="text-[11px] text-gray-400 text-center leading-relaxed">
-              * Nhấn đặt hàng sẽ tự động bắn event <code className="bg-gray-100 px-1 py-0.5 rounded text-gray-700 font-mono">order.created</code> vào RabbitMQ Broker để kích hoạt Payment & Delivery Service.
+            <p className="text-[11px] text-gray-400 dark:text-[#ede6d8]/50 text-center leading-relaxed">
+              * Hệ thống tự động xác thực thanh toán và kết nối tài xế giao hàng ngay sau khi đặt đơn.
             </p>
           </div>
         </div>

@@ -59,6 +59,36 @@ const compressImageFile = (file, maxWidth = 1200, quality = 0.85) => {
  * Cho phép người dùng tự tải ảnh từ máy tính (hoặc dán link),
  * xem trước hình ảnh, đổi ảnh hoặc xóa ảnh linh hoạt.
  */
+const PRESET_CUISINE_TYPES = [
+  'Món Việt',
+  'Cơm tấm',
+  'Bún / Phở',
+  'Trà sữa',
+  'Đồ uống',
+  'Ăn vặt',
+  'Burger / Pizza',
+  'Món Âu',
+  'Món Nhật',
+  'Món Hàn',
+  'Lẩu / Nướng',
+  'Đồ chay',
+  'Bánh ngọt'
+];
+
+const parseCuisineTypesInput = (text) => {
+  const seen = new Set();
+  return String(text || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => {
+      if (!item) return false;
+      const key = item.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+};
+
 const inputClass =
   'w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-[rgba(240,234,224,0.16)] bg-white dark:bg-[#1f1b17] text-gray-900 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-[#ede6d8]/40 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 dark:focus:border-[#b5814c] text-sm transition-colors';
 
@@ -298,6 +328,17 @@ export default function MerchantRegister() {
     parkingFee: 'Miễn phí',
     menuImages: [], // Ảnh thực đơn (trống mặc định)
   });
+  const [cuisineInput, setCuisineInput] = useState('Món Việt');
+
+  const togglePresetCuisine = (tag) => {
+    const currentList = parseCuisineTypesInput(cuisineInput);
+    const exists = currentList.some((c) => c.toLowerCase() === tag.toLowerCase());
+    const nextList = exists
+      ? currentList.filter((c) => c.toLowerCase() !== tag.toLowerCase())
+      : [...currentList, tag];
+    setCuisineInput(nextList.join(', '));
+    setFormData((prev) => ({ ...prev, cuisineTypes: nextList }));
+  };
 
   // Kiểm tra nếu chưa đăng nhập thì chuyển hướng sang login; nếu là ADMIN thì chuyển về trang quản trị
   useEffect(() => {
@@ -465,6 +506,10 @@ export default function MerchantRegister() {
         setErrorMsg('Vui lòng tải lên Ảnh bìa quán (Cover photo).');
         return;
       }
+      if (parseCuisineTypesInput(cuisineInput).length === 0) {
+        setErrorMsg('Vui lòng nhập hoặc chọn ít nhất 1 loại Ẩm thực chính của quán.');
+        return;
+      }
     }
 
     setCurrentStep((prev) => Math.min(prev + 1, 5));
@@ -481,8 +526,10 @@ export default function MerchantRegister() {
     setSubmitting(true);
     setErrorMsg('');
     try {
+      const parsedCuisines = parseCuisineTypesInput(cuisineInput);
       const payload = {
         ...formData,
+        cuisineTypes: parsedCuisines.length > 0 ? parsedCuisines : ['Món Việt'],
         city_code: formData.city_code || 'hcm',
         city_name: formData.city_name || formData.city || 'TP. Hồ Chí Minh',
         address_detail: formData.streetAddress || '',
@@ -1291,14 +1338,50 @@ export default function MerchantRegister() {
                   <p className="text-[11px] text-gray-400 dark:text-[#ede6d8]/50 mt-1">Dùng để tính thời gian giao thực tế</p>
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">Ẩm thực chính</label>
+                  <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
+                    <span className="text-red-500">*</span> Ẩm thực chính
+                  </label>
                   <input
                     type="text"
-                    value="Món Việt, Trà sữa, Ăn vặt"
-                    readOnly
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-[rgba(240,234,224,0.14)] text-sm bg-gray-50 dark:bg-[#25201a] text-gray-600 dark:text-[#ede6d8]/75"
+                    name="cuisineTypes"
+                    value={cuisineInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCuisineInput(val);
+                      setFormData((prev) => ({
+                        ...prev,
+                        cuisineTypes: parseCuisineTypesInput(val)
+                      }));
+                    }}
+                    placeholder="VD: Món Việt, Trà sữa, Ăn vặt"
+                    className={inputClass}
                   />
+                  <p className="text-[11px] text-gray-400 dark:text-[#ede6d8]/50 mt-1">
+                    Nhập tự do (phân tách bằng dấu phẩy) hoặc chọn nhanh bên dưới
+                  </p>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 -mt-2">
+                {PRESET_CUISINE_TYPES.map((tag) => {
+                  const active = parseCuisineTypesInput(cuisineInput).some(
+                    (c) => c.toLowerCase() === tag.toLowerCase()
+                  );
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => togglePresetCuisine(tag)}
+                      className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                        active
+                          ? 'bg-orange-600 text-white border-orange-600 shadow-2xs'
+                          : 'bg-gray-50 dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8]/80 border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-orange-400'
+                      }`}
+                    >
+                      {active ? `✓ ${tag}` : `+ ${tag}`}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1321,6 +1404,7 @@ export default function MerchantRegister() {
                   <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Số điện thoại:</span> <strong>{formData.phone}</strong></div>
                   <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Tỉnh/Thành phố:</span> <strong>{formData.city}</strong></div>
                   <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Quận/Huyện:</span> <strong>{formData.district}</strong></div>
+                  <div className="sm:col-span-2"><span className="text-gray-500 dark:text-[#ede6d8]/60">Ẩm thực chính:</span> <strong>{parseCuisineTypesInput(cuisineInput).join(', ') || 'Món Việt'}</strong></div>
                   <div className="sm:col-span-2"><span className="text-gray-500 dark:text-[#ede6d8]/60">Địa chỉ đầy đủ:</span> <strong>{fullAddress}</strong></div>
                 </div>
               </div>
