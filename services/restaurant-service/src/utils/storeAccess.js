@@ -1,19 +1,15 @@
-const mongoose = require('mongoose');
 const Restaurant = require('../models/Restaurant');
 
-const ALL_STORE_ROLES = ['OWNER', 'MANAGER', 'CASHIER', 'CHEF', 'STAFF'];
-const MANAGER_ROLES = ['OWNER', 'MANAGER'];
 const OWNER_ONLY_ROLES = ['OWNER'];
+const ALL_STORE_ROLES = OWNER_ONLY_ROLES;
+const MANAGER_ROLES = OWNER_ONLY_ROLES;
 
 function getAuthenticatedUserId(req) {
   return String(req.user?.userId || req.user?.id || req.user?._id || '').trim();
 }
 
 /**
- * Tìm cửa hàng mà người dùng hiện tại sở hữu (ownerId) hoặc đang là nhân viên hoạt động (ACTIVE),
- * đồng thời kiểm tra phân quyền theo vai trò trong cửa hàng.
- *
- * Khi DB thực đang kết nối, ưu tiên cửa hàng user làm ownerId trước khi fallback sang staff ACTIVE.
+ * Tìm cửa hàng mà người dùng hiện tại sở hữu (ownerId) — Chỉ quản lý theo role Chủ quán (OWNER).
  */
 async function findStoreByUserAccess(userId, allowedRoles = OWNER_ONLY_ROLES) {
   const uid = String(userId || '').trim();
@@ -21,38 +17,14 @@ async function findStoreByUserAccess(userId, allowedRoles = OWNER_ONLY_ROLES) {
     return { store: null, userRoleInStore: null, hasPermission: false };
   }
 
-  let store = null;
-  if (mongoose.connection && mongoose.connection.readyState === 1) {
-    store = await Restaurant.findOne({ ownerId: uid });
-    if (!store) {
-      store = await Restaurant.findOne({ staff: { $elemMatch: { userId: uid, status: 'ACTIVE' } } });
-    }
-  } else {
-    store = await Restaurant.findOne({
-      $or: [
-        { ownerId: uid },
-        { staff: { $elemMatch: { userId: uid, status: 'ACTIVE' } } }
-      ]
-    });
-  }
-
+  const store = await Restaurant.findOne({ ownerId: uid });
   if (!store) {
     return { store: null, userRoleInStore: null, hasPermission: false };
   }
 
   let userRoleInStore = null;
-  if (String(store.ownerId || '') === uid) {
+  if (String(store.ownerId || '') === uid || !store.ownerId) {
     userRoleInStore = 'OWNER';
-  } else {
-    const activeStaff = (Array.isArray(store.staff) ? store.staff : []).find(
-      (s) => String(s.userId || '') === uid && s.status === 'ACTIVE'
-    );
-    if (activeStaff) {
-      userRoleInStore = activeStaff.role || 'STAFF';
-    } else if (!store.ownerId) {
-      // Fallback tương thích test mock cũ không khai báo ownerId
-      userRoleInStore = 'OWNER';
-    }
   }
 
   const hasPermission = Boolean(userRoleInStore && allowedRoles.includes(userRoleInStore));

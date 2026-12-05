@@ -21,7 +21,6 @@ import {
   Phone,
   Shield,
   KeyRound,
-  Users,
   Calendar,
   Coffee,
   RotateCw,
@@ -29,7 +28,6 @@ import {
   ArrowUp,
   ArrowDown,
   HelpCircle,
-  Send,
   Eye,
   CheckCircle2,
   AlertTriangle,
@@ -39,7 +37,6 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   CalendarDays,
-  UserPlus,
   BadgeAlert,
   Bell,
   Unlock,
@@ -78,24 +75,20 @@ const formatVND = (amount) => {
   return new Intl.NumberFormat('vi-VN').format(Math.round(amount || 0)) + ' đ';
 };
 
-// Nhãn vai trò tại cửa hàng
+// Nhãn vai trò tại cửa hàng (Chỉ quản lý theo role Chủ quán)
 const STORE_ROLE_LABELS = {
-  OWNER: 'Chủ quán',
-  MANAGER: 'Quản lý',
-  CASHIER: 'Thu ngân',
-  CHEF: 'Đầu bếp',
-  STAFF: 'Nhân viên'
+  OWNER: 'Chủ quán'
 };
 
 export default function MerchantDashboard() {
   const { user, isAuthenticated } = useAuth();
   const navigate = useNavigate();
 
-  // Dữ liệu cửa hàng & vai trò tài khoản trong cửa hàng
+  // Dữ liệu cửa hàng & vai trò chủ quán
   const [store, setStore] = useState(null);
   const [userRoleInStore, setUserRoleInStore] = useState('OWNER');
   const isStoreOwner = userRoleInStore === 'OWNER';
-  const canManageStore = ['OWNER', 'MANAGER'].includes(userRoleInStore);
+  const canManageStore = isStoreOwner;
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [successToast, setSuccessToast] = useState('');
@@ -220,22 +213,7 @@ export default function MerchantDashboard() {
     shifts: [{ open: '08:00', close: '22:00' }]
   });
 
-  // =========================================================================
-  // 4. PHÂN HỆ QUẢN LÝ NHÂN VIÊN (Images 16 - 17)
-  // =========================================================================
-  const [showStaffModal, setShowStaffModal] = useState(false);
-  const [staffForm, setStaffForm] = useState({
-    phone: '',
-    role: 'STAFF', // 'MANAGER' | 'CASHIER' | 'CHEF' | 'STAFF'
-    scope: 'ALL' // 'ALL' | 'SPECIFIC'
-  });
-  const [lookupUserResult, setLookupUserResult] = useState(null);
-  const [lookingUpUser, setLookingUpUser] = useState(false);
-  const [lookupUserError, setLookupUserError] = useState('');
-  const [invitingStaff, setInvitingStaff] = useState(false);
-
-  // =========================================================================
-  // 5. PHÂN HỆ TÀI CHÍNH & VÍ ĐỐI TÁC (Images 17 - 18)
+  // 4. PHÂN HỆ TÀI CHÍNH & VÍ ĐỐI TÁC (Images 17 - 18)
   // =========================================================================
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
   const [withdrawStep, setWithdrawStep] = useState('amount'); // 'amount' | 'pin' | 'success'
@@ -336,7 +314,7 @@ export default function MerchantDashboard() {
         if (!weeklyDirtyRef.current) {
           setWeeklyDraft(storeData.weeklySchedule ? JSON.parse(JSON.stringify(storeData.weeklySchedule)) : null);
         }
-        const roleFromServer = res.data.userRoleInStore || (res.data.isOwner === false ? 'STAFF' : 'OWNER');
+        const roleFromServer = res.data.userRoleInStore || 'OWNER';
         setUserRoleInStore(roleFromServer);
         const currentUserId = user?.id || user?._id || user?.userId;
         if (currentUserId && storeData.status) {
@@ -468,10 +446,8 @@ export default function MerchantDashboard() {
   useEffect(() => {
     if (!isStoreOwner && activeMainTab === 'wallet') {
       setActiveMainTab('orders');
-    } else if (!canManageStore && activeMainTab === 'staff') {
-      setActiveMainTab('orders');
     }
-  }, [isStoreOwner, canManageStore, activeMainTab]);
+  }, [isStoreOwner, activeMainTab]);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -724,13 +700,6 @@ export default function MerchantDashboard() {
   const paginatedSpecialSchedules = useMemo(
     () => paginateList(store?.specialSchedules || [], specialSchedulePage, SCHEDULE_PAGE_SIZE),
     [store?.specialSchedules, specialSchedulePage]
-  );
-
-  const [staffPage, setStaffPage] = useState(1);
-  const STAFF_PAGE_SIZE = 6;
-  const paginatedStaff = useMemo(
-    () => paginateList(store?.staff || [], staffPage, STAFF_PAGE_SIZE),
-    [store?.staff, staffPage]
   );
 
   const [merchantVoucherPage, setMerchantVoucherPage] = useState(1);
@@ -1158,12 +1127,60 @@ export default function MerchantDashboard() {
           busyUntil: busyUntil
         }
       });
+      setStore((prev) =>
+        prev
+          ? {
+              ...prev,
+              operatingStatus: {
+                ...(prev.operatingStatus || {}),
+                isOpen: true,
+                isBusy: true,
+                busyReason: 'Quán đang quá tải đơn bếp, tạm dừng nhận đơn mới',
+                busyUntil: busyUntil.toISOString()
+              }
+            }
+          : prev
+      );
       showToast(`Đã kích hoạt chế độ Quán Bận đến ${busyUntil.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}!`);
       setShowBusyModal(false);
       fetchStoreData({ silent: true });
       publishRealtimeSignal('restaurant', { type: 'store.operations_updated', storeId: store?._id });
     } catch (err) {
       alert('Lỗi cài đặt quán bận: ' + (err.response?.data?.message || err.message));
+    }
+  };
+
+  // Tắt / Xóa chế độ Quán Bận ngay lập tức (khi hết bận đột xuất)
+  const handleClearBusyMode = async () => {
+    try {
+      await storeApi.updateOperations({
+        operatingStatus: {
+          isOpen: true,
+          isBusy: false,
+          busyReason: '',
+          busyUntil: null
+        }
+      });
+      setStore((prev) =>
+        prev
+          ? {
+              ...prev,
+              operatingStatus: {
+                ...(prev.operatingStatus || {}),
+                isOpen: true,
+                isBusy: false,
+                busyReason: '',
+                busyUntil: null
+              }
+            }
+          : prev
+      );
+      setShowBusyModal(false);
+      showToast('Đã tắt chế độ Quán Bận! Quán đã sẵn sàng nhận đơn mới.');
+      fetchStoreData({ silent: true });
+      publishRealtimeSignal('restaurant', { type: 'store.operations_updated', storeId: store?._id });
+    } catch (err) {
+      alert('Lỗi tắt trạng thái quán bận: ' + (err.response?.data?.message || err.message));
     }
   };
 
@@ -1196,78 +1213,6 @@ export default function MerchantDashboard() {
       publishRealtimeSignal('restaurant', { type: 'store.operations_updated', storeId: store?._id });
     } catch (err) {
       alert('Lỗi lưu lịch đặc biệt: ' + (err.response?.data?.message || err.message));
-    }
-  };
-
-  // =========================================================================
-  // XỬ LÝ PHÂN HỆ QUẢN LÝ NHÂN VIÊN (Images 16, 17 - Người dùng thật & Lời mời)
-  // =========================================================================
-  const handleLookupUserByPhone = async (phoneInput) => {
-    const raw = String(phoneInput !== undefined ? phoneInput : staffForm.phone || '').trim();
-    if (!raw) {
-      setLookupUserError('Vui lòng nhập số điện thoại');
-      setLookupUserResult(null);
-      return;
-    }
-    setLookingUpUser(true);
-    setLookupUserError('');
-    try {
-      const res = await storeApi.lookupStaffUser(raw);
-      if (res.data?.success && res.data.data) {
-        setLookupUserResult(res.data.data);
-      } else {
-        setLookupUserResult(null);
-        setLookupUserError(res.data?.message || 'Không tìm thấy người dùng');
-      }
-    } catch (err) {
-      setLookupUserResult(null);
-      setLookupUserError(err.response?.data?.message || 'Không tìm thấy tài khoản người dùng với SĐT này trên FoodFast.');
-    } finally {
-      setLookingUpUser(false);
-    }
-  };
-
-  const handleInviteStaff = async () => {
-    if (!staffForm.phone) {
-      setLookupUserError('Vui lòng nhập Số điện thoại nhân viên!');
-      return;
-    }
-    setInvitingStaff(true);
-    setLookupUserError('');
-    try {
-      const res = await storeApi.inviteStaff({
-        phone: staffForm.phone,
-        role: staffForm.role,
-        scope: staffForm.scope
-      });
-      if (res.data?.success) {
-        showToast(res.data.message || 'Đã gửi lời mời thành công!');
-        setShowStaffModal(false);
-        setStaffForm({ phone: '', role: 'STAFF', scope: 'ALL' });
-        setLookupUserResult(null);
-        setLookupUserError('');
-        fetchStoreData({ silent: true });
-      } else {
-        setLookupUserError(res.data?.message || 'Không thể gửi lời mời');
-      }
-    } catch (err) {
-      setLookupUserError(err.response?.data?.message || err.message || 'Lỗi gửi lời mời');
-    } finally {
-      setInvitingStaff(false);
-    }
-  };
-
-  const handleDeleteStaff = async (staffId, staffName, status) => {
-    const actionLabel = status === 'PENDING' ? `hủy lời mời gửi tới [${staffName}]` : `xóa quyền nhân viên của [${staffName}]`;
-    if (!confirm(`Bạn có chắc chắn muốn ${actionLabel}?`)) return;
-    try {
-      const res = await storeApi.deleteStaff(staffId);
-      if (res.data?.success) {
-        showToast(res.data.message || 'Thao tác thành công!');
-        fetchStoreData({ silent: true });
-      }
-    } catch (err) {
-      alert('Lỗi: ' + (err.response?.data?.message || err.message));
     }
   };
 
@@ -1723,7 +1668,15 @@ export default function MerchantDashboard() {
 
   const isStoreBanned = store.status === 'BANNED' || store.status === 'LOCKED' || Boolean(store.banInfo?.isBanned);
   const isStoreOpen = !isStoreBanned && store.operatingStatus?.isOpen !== false;
-  const isStoreBusy = !isStoreBanned && Boolean(store.operatingStatus?.isBusy);
+  const storeBusyUntilDate = store.operatingStatus?.busyUntil ? new Date(store.operatingStatus.busyUntil) : null;
+  const isStoreBusy =
+    !isStoreBanned &&
+    Boolean(store.operatingStatus?.isBusy) &&
+    (!storeBusyUntilDate || Number.isNaN(storeBusyUntilDate.getTime()) || storeBusyUntilDate > new Date());
+  const storeBusyUntilLabel =
+    storeBusyUntilDate && !Number.isNaN(storeBusyUntilDate.getTime())
+      ? storeBusyUntilDate.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+      : '';
 
   return (
     <div className="min-h-screen merchant-sketchbook-theme pb-16 text-[#2b2721]">
@@ -1803,7 +1756,7 @@ export default function MerchantDashboard() {
                   </span>
                 ) : isStoreBusy ? (
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/40 animate-pulse">
-                    Quán Bận
+                    Quán Bận{storeBusyUntilLabel ? ` (đến ${storeBusyUntilLabel})` : ''}
                   </span>
                 ) : isStoreOpen ? (
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/40">
@@ -1852,15 +1805,38 @@ export default function MerchantDashboard() {
               </button>
             )}
 
-            {/* Nút Quán bận */}
+            {/* Nút Quán bận / Tắt Quán bận */}
             {canManageStore && !isStoreBanned && (
-              <button
-                onClick={() => setShowBusyModal(true)}
-                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 transition-all flex items-center gap-1.5"
-              >
-                <Coffee className="w-3.5 h-3.5" />
-                <span>Quán bận</span>
-              </button>
+              isStoreBusy ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleClearBusyMode}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 transition-all flex items-center gap-1.5 cursor-pointer"
+                    title="Tắt chế độ Quán Bận ngay lập tức để nhận đơn lại"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Tắt bận</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBusyModal(true)}
+                    className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-400 border border-amber-500/35 transition-all flex items-center gap-1 cursor-pointer"
+                    title="Điều chỉnh thời gian Quán Bận"
+                  >
+                    <Coffee className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowBusyModal(true)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 transition-all flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Coffee className="w-3.5 h-3.5" />
+                  <span>Quán bận</span>
+                </button>
+              )
             )}
 
             {/* Nút Chuông Thông báo từ Admin */}
@@ -2021,9 +1997,8 @@ export default function MerchantDashboard() {
             { id: 'orders', label: '1. Đơn hàng (Live Orders)', icon: ShoppingBag, badge: orders.filter((o) => ['PENDING', 'NEW'].includes(o.status)).length, visible: true },
             { id: 'menu', label: '2. Thực đơn & Topping', icon: UtensilsCrossed, badge: store.menuItems?.length || 0, visible: true },
             { id: 'operations', label: '3. Giờ mở cửa & Quán bận', icon: Clock, visible: canManageStore },
-            { id: 'staff', label: '4. Quản lý Nhân viên', icon: Users, badge: store.staff?.length || 0, visible: canManageStore },
-            { id: 'vouchers', label: '5. Voucher của Quán', icon: Ticket, badge: merchantVouchers.filter((v) => v.is_active).length, visible: true },
-            { id: 'wallet', label: '6. Tài chính & Ví đối tác', icon: Wallet, visible: isStoreOwner }
+            { id: 'vouchers', label: '4. Voucher của Quán', icon: Ticket, badge: merchantVouchers.filter((v) => v.is_active).length, visible: true },
+            { id: 'wallet', label: '5. Tài chính & Ví đối tác', icon: Wallet, visible: isStoreOwner }
           ].filter((t) => t.visible).map((tab) => {
             const Icon = tab.icon;
             const isActive = activeMainTab === tab.id;
@@ -2616,6 +2591,46 @@ export default function MerchantDashboard() {
         {/* ===================================================================== */}
         {activeMainTab === 'operations' && (
           <div className="space-y-6">
+            {/* 0. Trạng thái Quán Bận tạm thời */}
+            <div className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 flex flex-wrap items-center justify-between gap-4 shadow-2xs">
+              <div className="space-y-1">
+                <h3 className="font-bold text-[#2b2721] dark:text-white text-base flex items-center gap-2">
+                  <Coffee className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                  <span>Chế độ Quán Bận tạm thời</span>
+                  {isStoreBusy && (
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40">
+                      Đang bận{storeBusyUntilLabel ? ` đến ${storeBusyUntilLabel}` : ''}
+                    </span>
+                  )}
+                </h3>
+                <p className="text-xs text-[#7d7165] dark:text-slate-400">
+                  {isStoreBusy
+                    ? 'Quán đang tạm ngưng nhận đơn mới. Bấm "Tắt Quán Bận" ngay nếu đã xử lý xong đơn để nhận khách lại bình thường.'
+                    : 'Dùng khi bếp quá tải đột xuất. Bạn có thể bật hoặc tắt chế độ bận bất cứ lúc nào.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {isStoreBusy && (
+                  <button
+                    type="button"
+                    onClick={handleClearBusyMode}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Tắt Quán Bận (Nhận đơn lại)</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowBusyModal(true)}
+                  className="px-4 py-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/35 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Coffee className="w-4 h-4" />
+                  <span>{isStoreBusy ? 'Đổi thời gian bận' : 'Bật Quán Bận'}</span>
+                </button>
+              </div>
+            </div>
+
             {/* 1. Lịch thường ngày (Thứ 2 đến Chủ nhật - Images 10, 11) */}
             <div className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 space-y-4 shadow-2xs">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(154,106,62,0.15)] dark:border-slate-700 pb-3">
@@ -2824,136 +2839,7 @@ export default function MerchantDashboard() {
         )}
 
         {/* ===================================================================== */}
-        {/* PHÂN HỆ 4: QUẢN LÝ NHÂN VIÊN (Images 16, 17) */}
-        {/* ===================================================================== */}
-        {activeMainTab === 'staff' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between border-b border-[rgba(154,106,62,0.15)] dark:border-slate-800 pb-3">
-              <div>
-                <h3 className="font-bold text-[#2b2721] dark:text-white text-base flex items-center gap-2">
-                  <Users className="w-5 h-5 text-orange-600 dark:text-orange-400" />
-                  <span>Danh sách nhân viên cửa hàng</span>
-                </h3>
-                <p className="text-xs text-[#7d7165] dark:text-slate-400 mt-0.5">
-                  Phân quyền tài khoản riêng cho nhân viên để quản lý đơn hàng và món ăn an toàn
-                </p>
-              </div>
-              <button
-                onClick={() => setShowStaffModal(true)}
-                className="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors flex items-center gap-1.5 cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>Thêm nhân viên</span>
-              </button>
-            </div>
-
-            {(store.staff || []).length === 0 ? (
-              <div className="bg-white/80 dark:bg-slate-800/40 rounded-3xl p-10 text-center border border-[rgba(154,106,62,0.18)] dark:border-slate-800 space-y-3">
-                <Users className="w-12 h-12 text-[#b8ab9d] dark:text-slate-600 mx-auto" />
-                <p className="text-base font-bold text-[#2b2721] dark:text-slate-300">Chưa có tài khoản nhân viên</p>
-                <p className="text-xs text-[#7d7165] dark:text-slate-500 max-w-sm mx-auto">
-                  Tạo tài khoản riêng cho nhân viên đứng bếp hoặc thu ngân để nhận đơn và cập nhật hết món.
-                </p>
-                <button
-                  onClick={() => setShowStaffModal(true)}
-                  className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors inline-flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Thêm nhân viên đầu tiên</span>
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {paginatedStaff.items.map((st) => {
-                      const isPending = st.status === 'PENDING';
-                      const roleMap = {
-                        MANAGER: 'Quản lý (Manager)',
-                        CASHIER: 'Thu ngân (Cashier)',
-                        CHEF: 'Bếp (Chef)',
-                        STAFF: 'Nhân viên (Staff)'
-                      };
-                      const roleDisplay = roleMap[st.role] || 'Nhân viên (Staff)';
-
-                      return (
-                        <div key={st.id || st._id} className="bg-white dark:bg-slate-800/80 rounded-2xl p-4 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 shadow-2xs space-y-3">
-                          <div className="flex items-start justify-between">
-                            <div className="flex items-center gap-2.5">
-                              {st.avatar ? (
-                                <img
-                                  src={st.avatar}
-                                  alt={st.name}
-                                  className="w-10 h-10 rounded-full object-cover border border-[rgba(154,106,62,0.2)] dark:border-slate-600"
-                                />
-                              ) : (
-                                <div className="w-10 h-10 rounded-full bg-[#f2ece1] text-[#2b2721] dark:bg-slate-700 dark:text-white font-bold flex items-center justify-center text-sm border border-[rgba(154,106,62,0.2)] dark:border-transparent">
-                                  {st.name?.slice(0, 1).toUpperCase()}
-                                </div>
-                              )}
-                              <div>
-                                <p className="font-bold text-[#2b2721] dark:text-white text-sm">{st.name}</p>
-                                <p className="text-xs text-[#7d7165] dark:text-slate-400 font-mono">{st.phone?.startsWith('0') ? st.phone : `0${st.phone}`}</p>
-                                {st.email && <p className="text-[11px] text-[#9c8e7f] dark:text-slate-500 truncate max-w-[150px]">{st.email}</p>}
-                              </div>
-                            </div>
-                            {isPending ? (
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1">
-                                <Clock className="w-3 h-3" /> Chờ chấp nhận
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
-                                <CheckCircle2 className="w-3 h-3" /> Hoạt động
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs space-y-1">
-                            <div className="flex justify-between">
-                              <span className="text-slate-400">Vị trí:</span>
-                              <span className="font-bold text-orange-400">{roleDisplay}</span>
-                            </div>
-                            <div className="flex justify-between">
-                              <span className="text-slate-400">Trạng thái:</span>
-                              <span className={isPending ? 'text-amber-400 font-semibold' : 'text-emerald-400 font-semibold'}>
-                                {isPending ? 'Đang chờ nhân viên đồng ý' : 'Đã duyệt làm việc'}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="flex justify-end pt-1">
-                            <button
-                              onClick={() => handleDeleteStaff(st.id || st._id, st.name, st.status)}
-                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 cursor-pointer ${
-                                isPending
-                                  ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-400'
-                                  : 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-400'
-                              }`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>{isPending ? 'Hủy lời mời' : 'Xóa quyền'}</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                </div>
-
-                <Pagination
-                  currentPage={paginatedStaff.page}
-                  totalPages={paginatedStaff.totalPages}
-                  totalItems={paginatedStaff.totalItems}
-                  pageSize={paginatedStaff.pageSize}
-                  itemLabel="nhân viên"
-                  theme="dark"
-                  onPageChange={(p) => setStaffPage(p)}
-                />
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ===================================================================== */}
-        {/* PHÂN HỆ 5: VOUCHER KHUYẾN MÃI CỦA QUÁN & TÍNH THUẾ HỘ KINH DOANH */}
+        {/* PHÂN HỆ 4: VOUCHER KHUYẾN MÃI CỦA QUÁN & TÍNH THUẾ HỘ KINH DOANH */}
         {/* ===================================================================== */}
         {activeMainTab === 'vouchers' && (
           <div className="space-y-6">
@@ -3622,6 +3508,22 @@ export default function MerchantDashboard() {
             <p className="text-xs text-slate-400">
               Tính năng tạm thời ngừng nhận đơn cho những khung giờ cao điểm hoặc bếp quá tải.
             </p>
+
+            {isStoreBusy && (
+              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5 text-xs">
+                <p className="font-bold text-amber-300">
+                  Quán hiện đang bật chế độ Quán Bận{storeBusyUntilLabel ? ` đến ${storeBusyUntilLabel}` : ''}.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleClearBusyMode}
+                  className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Tắt Quán Bận ngay (Mở nhận đơn lại)</span>
+                </button>
+              </div>
+            )}
 
             <div className="space-y-2">
               {[
@@ -4842,157 +4744,7 @@ export default function MerchantDashboard() {
       )}
 
       {/* ===================================================================== */}
-      {/* MODAL 7: THÊM NHÂN VIÊN MỚI - TÌM NGƯỜI DÙNG THẬT & GỬI LỜI MỜI */}
-      {/* ===================================================================== */}
-      {showStaffModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="font-bold text-white text-base flex items-center gap-2">
-                <UserPlus className="w-5 h-5 text-orange-400" />
-                <span>Gửi lời mời nhân viên cửa hàng</span>
-              </h3>
-              <button
-                onClick={() => {
-                  setShowStaffModal(false);
-                  setLookupUserResult(null);
-                  setLookupUserError('');
-                  setStaffForm({ phone: '', role: 'STAFF', scope: 'ALL' });
-                }}
-                className="text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3.5">
-              {/* Nhập SĐT để dò tìm người dùng thật */}
-              <div>
-                <label className="text-xs font-bold text-slate-300">
-                  Số điện thoại người dùng (*):
-                </label>
-                <div className="flex items-center gap-2 mt-1">
-                  <div className="relative flex-1">
-                    <Phone className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="tel"
-                      value={staffForm.phone}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\D/g, '');
-                        setStaffForm({ ...staffForm, phone: val });
-                        setLookupUserError('');
-                        if (val.length === 10) {
-                          handleLookupUserByPhone(val);
-                        } else {
-                          setLookupUserResult(null);
-                        }
-                      }}
-                      onBlur={() => {
-                        if (staffForm.phone.length >= 9) {
-                          handleLookupUserByPhone(staffForm.phone);
-                        }
-                      }}
-                      placeholder="VD: 0323456789"
-                      className="w-full pl-9 pr-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white text-xs font-mono font-bold focus:border-orange-500 focus:outline-none"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleLookupUserByPhone(staffForm.phone)}
-                    disabled={lookingUpUser || !staffForm.phone}
-                    className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
-                  >
-                    {lookingUpUser ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Hệ thống sẽ tra cứu tài khoản thật gắn với số điện thoại này để gửi lời mời vị trí làm việc.
-                </p>
-              </div>
-
-              {/* Thông báo lỗi tra cứu nếu không tìm thấy */}
-              {lookupUserError && (
-                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-medium flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{lookupUserError}</span>
-                </div>
-              )}
-
-              {/* Preview người dùng thật tìm thấy trên FoodFast */}
-              {lookupUserResult && (
-                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 space-y-2 animate-fadeIn">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
-                      Đã tìm thấy tài khoản hợp lệ:
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300">
-                      FoodFast User ✓
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3 pt-0.5">
-                    {lookupUserResult.avatar ? (
-                      <img
-                        src={lookupUserResult.avatar}
-                        alt={lookupUserResult.name}
-                        className="w-10 h-10 rounded-full object-cover border border-emerald-500/40"
-                      />
-                    ) : (
-                      <div className="w-10 h-10 rounded-full bg-emerald-600/30 text-emerald-300 font-black flex items-center justify-center text-sm border border-emerald-500/30">
-                        {lookupUserResult.name?.slice(0, 1).toUpperCase()}
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <p className="font-extrabold text-white text-sm truncate">{lookupUserResult.name}</p>
-                      <p className="text-xs text-slate-400 font-mono">{lookupUserResult.phone}</p>
-                      {lookupUserResult.email && (
-                        <p className="text-[11px] text-slate-500 truncate">{lookupUserResult.email}</p>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Chọn vai trò */}
-              <div>
-                <label className="text-xs font-bold text-slate-300">Vị trí công việc phân công (*):</label>
-                <select
-                  value={staffForm.role}
-                  onChange={(e) => setStaffForm({ ...staffForm, role: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white text-xs mt-1 focus:border-orange-500 focus:outline-none"
-                >
-                  <option value="STAFF">Nhân viên (Staff - Nhận đơn, chế biến, cập nhật hết món)</option>
-                  <option value="CASHIER">Thu ngân (Cashier - Xác nhận thanh toán & in bill)</option>
-                  <option value="CHEF">Đầu bếp (Chef - Quản lý chuẩn bị món ăn)</option>
-                  <option value="MANAGER">Quản lý (Manager - Toàn quyền quản lý cửa hàng)</option>
-                </select>
-              </div>
-
-              <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-800 text-[11px] text-slate-400 leading-relaxed">
-                💡 <strong>Cơ chế duyệt 2 chiều:</strong> Sau khi bạn gửi lời mời, người dùng sở hữu số điện thoại trên sẽ nhận được thông báo chuông. Khi người dùng <strong>bấm đồng ý</strong>, tài khoản đó mới chính thức được duyệt làm việc tại quán.
-              </div>
-            </div>
-
-            <button
-              onClick={handleInviteStaff}
-              disabled={invitingStaff || !staffForm.phone}
-              className="w-full py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl font-bold text-sm shadow-md transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {invitingStaff ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" /> Đang gửi lời mời...
-                </>
-              ) : (
-                <>
-                  <Send className="w-4 h-4" /> Gửi Lời Mời Gia Nhập Quán
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* MODAL 8: THÊM LỊCH NGÀY LỄ ĐẶC BIỆT (Images 12 - 14) */}
+      {/* MODAL 7: THÊM LỊCH NGÀY LỄ ĐẶC BIỆT (Images 12 - 14) */}
       {/* ===================================================================== */}
       {showSpecialScheduleModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">

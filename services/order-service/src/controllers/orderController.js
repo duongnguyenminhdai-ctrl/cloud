@@ -4,7 +4,7 @@ const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 const { subscribe, emitOrderEvent } = require('../utils/realtimeHub');
 
 /**
- * Kiểm tra userId có phải Chủ quán (ownerId) hoặc Nhân viên ACTIVE của cửa hàng không
+ * Kiểm tra userId có phải Chủ quán (ownerId) của cửa hàng không
  */
 async function isStoreOwnerOrActiveStaff(userId, restaurantId) {
   if (!userId || !restaurantId) return false;
@@ -20,12 +20,7 @@ async function isStoreOwnerOrActiveStaff(userId, restaurantId) {
     const matchedStore = await restaurantsCol.findOne({
       $and: [
         { $or: idFilters },
-        {
-          $or: [
-            { ownerId: uid },
-            { staff: { $elemMatch: { userId: uid, status: 'ACTIVE' } } }
-          ]
-        }
+        { ownerId: uid }
       ]
     });
     return Boolean(matchedStore);

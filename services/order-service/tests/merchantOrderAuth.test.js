@@ -26,15 +26,13 @@ jest.mock('../src/models/Order', () => ({
 const Order = require('../src/models/Order');
 const app = require('../app');
 
-describe('Order Status & Modify Authorization for Owners & Active Staff', () => {
+describe('Order Status & Modify Authorization for Store Owners Only', () => {
   const storeId = '65f000111222333444555666';
   const ownerId = 'owner_user_1';
-  const staffId = 'staff_user_2';
   const outsiderId = 'customer_user_3';
 
   const ownerToken = signTestJwt({ userId: ownerId, role: 'CUSTOMER' });
-  const staffToken = signTestJwt({ userId: staffId, role: 'USER' });
-  const outsiderToken = signTestJwt({ userId: outsiderId, role: 'CUSTOMER' });
+  const outsiderToken = signTestJwt({ userId: outsiderId, role: 'USER' });
 
   const mockRestaurantFindOne = jest.fn();
 
@@ -52,7 +50,7 @@ describe('Order Status & Modify Authorization for Owners & Active Staff', () => 
     mongoose.connection.readyState = 0;
   });
 
-  it('Chủ quán và nhân viên ACTIVE (dù JWT mang role CUSTOMER/USER) vẫn cập nhật đơn sang PREPARING và FINDING_DRIVER thành công', async () => {
+  it('Chủ quán (dù JWT mang role CUSTOMER/USER) cập nhật đơn sang PREPARING và FINDING_DRIVER thành công', async () => {
     const orderDoc = {
       _id: 'ord_test_1',
       restaurantId: storeId,
@@ -62,7 +60,11 @@ describe('Order Status & Modify Authorization for Owners & Active Staff', () => 
       save: jest.fn().mockResolvedValue(true)
     };
     Order.findById.mockResolvedValue(orderDoc);
-    mockRestaurantFindOne.mockResolvedValue({ _id: storeId, ownerId, staff: [{ userId: staffId, status: 'ACTIVE' }] });
+    mockRestaurantFindOne.mockImplementation((query) => {
+      const andList = query?.$and || [];
+      const hasOwnerMatch = andList.some((c) => c && c.ownerId === ownerId);
+      return Promise.resolve(hasOwnerMatch ? { _id: storeId, ownerId } : null);
+    });
 
     const resPrep = await request(app)
       .put('/api/v1/orders/ord_test_1/status')
@@ -73,13 +75,13 @@ describe('Order Status & Modify Authorization for Owners & Active Staff', () => 
 
     const resFindDriver = await request(app)
       .put('/api/v1/orders/ord_test_1/status')
-      .set('Authorization', `Bearer ${staffToken}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
       .send({ status: 'FINDING_DRIVER' });
     expect(resFindDriver.statusCode).toBe(200);
     expect(orderDoc.status).toBe('FINDING_DRIVER');
   });
 
-  it('Khách lạ (không phải chủ quán/nhân viên) bị chặn 403 khi đổi trạng thái hoặc sửa món đơn hàng', async () => {
+  it('Tài khoản khác (không phải chủ quán) bị chặn 403 khi đổi trạng thái hoặc sửa món đơn hàng', async () => {
     const orderDoc = {
       _id: 'ord_test_2',
       restaurantId: storeId,
@@ -104,7 +106,7 @@ describe('Order Status & Modify Authorization for Owners & Active Staff', () => 
     expect(resModify.statusCode).toBe(403);
   });
 
-  it('Nhân viên ACTIVE của quán có thể sửa món đơn hàng khi hết món (PUT /orders/:id/modify)', async () => {
+  it('Chủ quán có thể sửa món đơn hàng khi hết món (PUT /orders/:id/modify)', async () => {
     const orderDoc = {
       _id: 'ord_test_3',
       restaurantId: storeId,
@@ -121,11 +123,11 @@ describe('Order Status & Modify Authorization for Owners & Active Staff', () => 
       save: jest.fn().mockResolvedValue(true)
     };
     Order.findById.mockResolvedValue(orderDoc);
-    mockRestaurantFindOne.mockResolvedValue({ _id: storeId, staff: [{ userId: staffId, status: 'ACTIVE' }] });
+    mockRestaurantFindOne.mockResolvedValue({ _id: storeId, ownerId });
 
     const resModify = await request(app)
       .put('/api/v1/orders/ord_test_3/modify')
-      .set('Authorization', `Bearer ${staffToken}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
       .send({
         items: [{ name: 'Cơm Tấm', price: 50000, quantity: 1 }],
         reason: 'Hết Trà Đá'
