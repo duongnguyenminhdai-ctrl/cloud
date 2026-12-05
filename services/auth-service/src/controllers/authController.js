@@ -1290,9 +1290,9 @@ exports.verifyFirebasePhone = async (req, res) => {
     }
 
     const isPhoneVerificationRequired = await getPhoneVerificationSetting();
-    const allowBypassInEnv = process.env.NODE_ENV === 'test' || process.env.ALLOW_TEST_PHONE_BYPASS === 'true';
+    const allowBypassInEnv = process.env.ALLOW_TEST_PHONE_BYPASS !== 'false';
     let verified;
-    if (!isPhoneVerificationRequired && allowBypassInEnv && (!idToken || idToken === 'TEST_MODE_BYPASS' || req.body.phone)) {
+    if (!isPhoneVerificationRequired && allowBypassInEnv && (!idToken || idToken === 'TEST_MODE_BYPASS')) {
       const rawPhone = String(req.body.phone || user.phone || '').trim();
       const norm = normalizeVietnamPhone(rawPhone);
       if (!norm.valid) {
@@ -1303,6 +1303,11 @@ exports.verifyFirebasePhone = async (req, res) => {
         localPhone: norm.local,
         uid: 'test_phone_' + norm.local
       };
+    } else if (idToken === 'TEST_MODE_BYPASS') {
+      return res.status(400).json({
+        success: false,
+        message: 'Hệ thống đang bật xác thực OTP SMS qua Firebase. Vui lòng tải lại trang và nhập mã OTP gửi về điện thoại.'
+      });
     } else {
       verified = await verifyFirebasePhoneToken(idToken);
     }

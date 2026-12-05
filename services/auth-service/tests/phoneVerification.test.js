@@ -145,6 +145,46 @@ describe('Firebase Phone Auth & Anti-Spam Phone Tests', () => {
     expect(res.body.success).toBe(false);
   });
 
+  it('POST /api/v1/auth/phone/verify-firebase: Cho phép TEST_MODE_BYPASS khi REQUIRE_PHONE_VERIFICATION=false và chặn rõ ràng khi đang bật OTP', async () => {
+    process.env.REQUIRE_PHONE_VERIFICATION = 'false';
+    delete process.env.ALLOW_TEST_PHONE_BYPASS;
+    clearConfigCache();
+
+    const mockUser = {
+      _id: 'user_phone_01',
+      name: 'Nguyen Van A',
+      email: 'buyer@foodfast.vn',
+      role: 'CUSTOMER',
+      phone: '',
+      phoneVerified: false,
+      save: jest.fn().mockResolvedValue(true)
+    };
+    User.findById.mockResolvedValue(mockUser);
+    User.findOne.mockResolvedValue(null);
+
+    const bypassRes = await request(app)
+      .post('/api/v1/auth/phone/verify-firebase')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ idToken: 'TEST_MODE_BYPASS', phone: '0865398710', purpose: 'STORE_REGISTER' });
+
+    expect(bypassRes.statusCode).toBe(200);
+    expect(bypassRes.body.success).toBe(true);
+    expect(bypassRes.body.phone).toBe('0865398710');
+    expect(bypassRes.body.storePhoneProofToken).toBeDefined();
+
+    // Khi hệ thống đang bật REQUIRE_PHONE_VERIFICATION=true, chặn TEST_MODE_BYPASS bằng thông báo tiếng Việt thay vì ném lỗi giải mã Firebase
+    process.env.REQUIRE_PHONE_VERIFICATION = 'true';
+    clearConfigCache();
+    const blockedRes = await request(app)
+      .post('/api/v1/auth/phone/verify-firebase')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ idToken: 'TEST_MODE_BYPASS', phone: '0865398710', purpose: 'STORE_REGISTER' });
+
+    expect(blockedRes.statusCode).toBe(400);
+    expect(blockedRes.body.success).toBe(false);
+    expect(blockedRes.body.message).toContain('Firebase');
+  });
+
   it('PUT /api/v1/auth/profile: Reset phoneVerified = false khi người dùng đổi sang SĐT mới chưa xác thực SMS', async () => {
     const mockUser = {
       _id: 'user_phone_01',

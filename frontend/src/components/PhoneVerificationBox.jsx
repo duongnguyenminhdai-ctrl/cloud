@@ -360,8 +360,8 @@ export default function PhoneVerificationBox({
       )}
 
       {requireOtp && !isFirebasePhoneConfigured && (
-        <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-[11px] flex items-start gap-2">
-          <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-blue-600" />
+        <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800/60 text-blue-800 dark:text-blue-200 text-[11px] flex items-start gap-2">
+          <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
           <span>
             Chưa cấu hình biến môi trường Firebase (<code className="font-mono font-bold">VITE_FIREBASE_*</code>). Sau khi điền cấu hình Firebase Project, nút <strong>Gửi OTP SMS</strong> sẽ tự động kích hoạt.
           </span>
@@ -369,15 +369,15 @@ export default function PhoneVerificationBox({
       )}
 
       {localError && (
-        <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[11px] font-medium flex items-start gap-1.5 leading-relaxed">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+        <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-200 text-[11px] font-medium flex items-start gap-1.5 leading-relaxed">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
           <span>{localError}</span>
         </div>
       )}
 
       {localSuccess && (
-        <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-medium flex items-start gap-1.5 leading-relaxed">
-          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-600" />
+        <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 text-[11px] font-medium flex items-start gap-1.5 leading-relaxed">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
           <span>{localSuccess}</span>
         </div>
       )}
