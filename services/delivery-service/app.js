@@ -8,6 +8,7 @@ const deliveryRoutes = require('./src/routes/deliveryRoutes');
 const { sanitizeNoSql, securityHeaders } = require('./src/middlewares/securityMiddleware');
 
 const app = express();
+app.set('trust proxy', 1);
 const SERVICE_NAME = 'delivery-service';
 
 // Middleware

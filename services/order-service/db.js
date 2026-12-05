@@ -10,10 +10,11 @@ try {
 } catch (e) {}
 
 const SERVICE_NAME = 'order-service';
-const MONGO_URI =
-  process.env.MONGO_URI_ORDER ||
-  process.env.MONGO_URI ||
-  'mongodb+srv://daiduongtest2_db_user:jUj4KmB1KBnfewW6@cluster1.1aa64fz.mongodb.net/order_db?retryWrites=true&w=majority';
+const MONGO_URI = process.env.MONGO_URI_ORDER || process.env.MONGO_URI;
+
+if (!MONGO_URI) {
+  console.error(`[${SERVICE_NAME}] ❌ LỖI: Biến MONGO_URI_ORDER hoặc MONGO_URI chưa được khai báo!`);
+}
 
 mongoose.connection.on('connected', () => {
   console.log(`[${SERVICE_NAME}] ✅ Đã kết nối thành công tới MongoDB Atlas (Database: ${mongoose.connection.name})`);

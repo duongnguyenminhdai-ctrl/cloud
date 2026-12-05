@@ -27,7 +27,6 @@ const clientOptions = {
 // Kích hoạt cấu hình TLS nếu dùng giao thức rediss:// của Upstash
 if (isTLS) {
   clientOptions.socket.tls = true;
-  clientOptions.socket.rejectUnauthorized = false; // Đảm bảo bắt tay TLS mượt mà trên môi trường cloud
 }
 
 const client = createClient(clientOptions);
@@ -62,12 +61,17 @@ async function connectRedis() {
 // Khởi chạy kết nối Redis trong background
 connectRedis().catch(() => {});
 
+function isRedisReady() {
+  if (!client) return false;
+  return client.isReady !== undefined ? Boolean(client.isReady) : Boolean(client.isOpen);
+}
+
 /**
  * Đọc dữ liệu từ Redis Cache theo Key (Fallback về null nếu lỗi)
  */
 async function getCache(key) {
   try {
-    if (!client.isOpen) return null;
+    if (!isRedisReady()) return null;
     const data = await client.get(key);
     return data ? JSON.parse(data) : null;
   } catch (err) {
@@ -81,7 +85,7 @@ async function getCache(key) {
  */
 async function setCache(key, value, ttlSeconds = 3600) {
   try {
-    if (!client.isOpen) return false;
+    if (!isRedisReady()) return false;
     await client.set(key, JSON.stringify(value), { EX: ttlSeconds });
     return true;
   } catch (err) {
@@ -95,7 +99,7 @@ async function setCache(key, value, ttlSeconds = 3600) {
  */
 async function deleteCache(...keys) {
   try {
-    if (!client.isOpen || keys.length === 0) return 0;
+    if (!isRedisReady() || keys.length === 0) return 0;
     const validKeys = keys.filter(Boolean);
     if (validKeys.length === 0) return 0;
     return await client.del(validKeys);
@@ -126,7 +130,7 @@ async function invalidateRestaurantCache(restaurantId = null) {
   }
 
   // Quét tìm tất cả các key restaurants:* và recommended_stores:* trong Redis
-  if (client.isOpen) {
+  if (isRedisReady()) {
     try {
       const cityKeys = await client.keys('restaurants:*');
       if (cityKeys && cityKeys.length > 0) {
@@ -151,7 +155,7 @@ async function invalidateRestaurantCache(restaurantId = null) {
  */
 async function decrQuota(key) {
   try {
-    if (!client.isOpen) return null;
+    if (!isRedisReady()) return null;
     return await client.decr(key);
   } catch (err) {
     console.warn(`[Redis Cache] ⚠️ Lỗi decr key "${key}":`, err.message);
@@ -164,7 +168,7 @@ async function decrQuota(key) {
  */
 async function incrQuota(key) {
   try {
-    if (!client.isOpen) return null;
+    if (!isRedisReady()) return null;
     return await client.incr(key);
   } catch (err) {
     console.warn(`[Redis Cache] ⚠️ Lỗi incr key "${key}":`, err.message);
@@ -177,7 +181,7 @@ async function incrQuota(key) {
  */
 async function setQuota(key, value, ttlSeconds = 86400) {
   try {
-    if (!client.isOpen) return false;
+    if (!isRedisReady()) return false;
     await client.set(key, value.toString(), { EX: ttlSeconds });
     return true;
   } catch (err) {
@@ -188,6 +192,7 @@ async function setQuota(key, value, ttlSeconds = 86400) {
 
 module.exports = {
   client,
+  isRedisReady,
   connectRedis,
   getCache,
   setCache,

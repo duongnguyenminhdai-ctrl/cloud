@@ -6,11 +6,12 @@ const recommendationController = require('../controllers/recommendationControlle
 const reviewController = require('../controllers/reviewController');
 const uploadController = require('../controllers/uploadController');
 const rouletteRoutes = require('./rouletteRoutes');
-const { verifyToken, requireAdmin } = require('../middlewares/authMiddleware');
+const { verifyToken, optionalAuth, requireAdmin } = require('../middlewares/authMiddleware');
 
-// 0. Cloudinary Media Upload API
+// 0. Cloudinary Media Upload API (Bắt buộc đăng nhập)
 router.post(
   ['/upload', '/stores/upload', '/restaurants/upload', '/api/v1/upload', '/api/v1/restaurants/upload'],
+  verifyToken,
   uploadController.uploadImage
 );
 
@@ -255,6 +256,7 @@ router.get(
 
 router.get(
   ['/stream', '/restaurants/stream', '/api/v1/restaurants/stream'],
+  optionalAuth,
   restaurantController.streamPublicStores
 );
 
@@ -283,6 +285,7 @@ router.get(
 );
 router.post(
   ['/vouchers/apply', '/api/v1/vouchers/apply', '/apply'],
+  optionalAuth,
   voucherController.applyVoucher
 );
 router.get(
@@ -291,6 +294,8 @@ router.get(
 );
 router.post(
   ['/vouchers', '/api/v1/vouchers'],
+  verifyToken,
+  requireAdmin,
   voucherController.createVoucher
 );
 
@@ -299,6 +304,7 @@ router.post(
 // -----------------------------------------------------------------------------
 router.post(
   ['/reviews', '/api/v1/reviews'],
+  verifyToken,
   reviewController.createReview
 );
 router.get(
@@ -307,10 +313,12 @@ router.get(
 );
 router.post(
   ['/reviews/:reviewId/like', '/api/v1/reviews/:reviewId/like'],
+  verifyToken,
   reviewController.toggleLikeReview
 );
 router.post(
   ['/reviews/:reviewId/reply', '/api/v1/reviews/:reviewId/reply'],
+  verifyToken,
   reviewController.replyReview
 );
 
@@ -326,12 +334,12 @@ router.use('/api/restaurants/roulette', rouletteRoutes);
 // -----------------------------------------------------------------------------
 // 6. Khách hàng xem danh sách và chi tiết quán ăn (Public Endpoints)
 // -----------------------------------------------------------------------------
-router.get(['/favorites', '/restaurants/favorites', '/api/v1/restaurants/favorites'], restaurantController.getFavoriteRestaurants);
-router.post(['/:id/like', '/restaurants/:id/like', '/api/v1/restaurants/:id/like'], restaurantController.toggleRestaurantLike);
+router.get(['/favorites', '/restaurants/favorites', '/api/v1/restaurants/favorites'], verifyToken, restaurantController.getFavoriteRestaurants);
+router.post(['/:id/like', '/restaurants/:id/like', '/api/v1/restaurants/:id/like'], verifyToken, restaurantController.toggleRestaurantLike);
 
 router.get(['/', '/restaurants', '/api/restaurants', '/api/v1/restaurants'], restaurantController.getAllRestaurants);
 router.get(['/:id', '/restaurants/:id', '/api/restaurants/:id', '/api/v1/restaurants/:id'], restaurantController.getRestaurantById);
-router.post(['/', '/restaurants', '/api/restaurants', '/api/v1/restaurants'], restaurantController.createRestaurant);
-router.put(['/:id', '/restaurants/:id', '/api/restaurants/:id', '/api/v1/restaurants/:id'], restaurantController.updateRestaurant);
+router.post(['/', '/restaurants', '/api/restaurants', '/api/v1/restaurants'], verifyToken, requireAdmin, restaurantController.createRestaurant);
+router.put(['/:id', '/restaurants/:id', '/api/restaurants/:id', '/api/v1/restaurants/:id'], verifyToken, requireAdmin, restaurantController.updateRestaurant);
 
 module.exports = router;

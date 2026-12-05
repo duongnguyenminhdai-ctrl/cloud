@@ -47,6 +47,10 @@ function IntroGatekeeper({ children }) {
 
   useEffect(() => {
     if (location.pathname === '/intro') return;
+    if (location.pathname === '/admin/login') {
+      sessionStorage.setItem('foodfast_intro_passed', 'true');
+      return;
+    }
 
     const introPassed = sessionStorage.getItem('foodfast_intro_passed');
     if (introPassed !== 'true') {

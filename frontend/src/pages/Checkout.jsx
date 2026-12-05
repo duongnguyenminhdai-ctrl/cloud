@@ -109,9 +109,9 @@ export default function Checkout() {
     try {
       const saved = localStorage.getItem(coinsStorageKey);
       if (saved !== null) return Number(saved) || 0;
-      return 1000;
+      return 0;
     } catch {
-      return 1000;
+      return 0;
     }
   });
   const [useCoins, setUseCoins] = useState(false);

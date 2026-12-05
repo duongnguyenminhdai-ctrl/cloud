@@ -157,9 +157,9 @@ export default function OrdersPage({ initialTab }) {
     if (!silent) setLoadingOrders(true);
     let allOrders = [];
 
-    // 1. Tự động gọi API quét dọn các đơn cũ bị kẹt trên server MongoDB
+    // 1. Chỉ Admin mới gọi API quét dọn các đơn cũ bị kẹt trên server MongoDB
     try {
-      if (orderApi.cleanupStale) {
+      if (orderApi.cleanupStale && String(user?.role || '').toUpperCase() === 'ADMIN') {
         orderApi.cleanupStale().catch(() => {});
       }
     } catch (e) {}
@@ -264,7 +264,7 @@ export default function OrdersPage({ initialTab }) {
   // Hoàn tất tất cả đơn hàng đang đến hiện tại
   const handleCompleteAllActiveOrders = async () => {
     try {
-      if (orderApi.cleanupStale) {
+      if (orderApi.cleanupStale && String(user?.role || '').toUpperCase() === 'ADMIN') {
         await orderApi.cleanupStale();
       }
     } catch (e) {}

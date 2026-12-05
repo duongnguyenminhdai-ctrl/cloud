@@ -1,5 +1,6 @@
 const GroupOrder = require('../models/GroupOrder');
 const Order = require('../models/Order');
+const mongoose = require('mongoose');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 const { subscribe, emitOrderEvent, emitGroupOrderEvent } = require('../utils/realtimeHub');
 
@@ -98,9 +99,12 @@ exports.createGroupRoom = async (req, res) => {
       });
     }
 
-    const hostId = (req.user && req.user.userId) ? req.user.userId : (req.body.hostId || `host_${Date.now()}`);
+    const hostId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!hostId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để tạo phòng đặt nhóm' });
+    }
     const resolvedHostName = (req.user && (req.user.name || req.user.displayName)) ? (req.user.name || req.user.displayName) : (hostName || 'Trưởng nhóm');
-    const resolvedHostAvatar = (req.user && req.user.avatar) ? req.user.avatar : (req.body.hostAvatar || null);
+    const resolvedHostAvatar = (req.user && req.user.avatar) ? req.user.avatar : null;
 
     // Sinh roomCode duy nhất
     let roomCode = generateRoomCode();
@@ -179,11 +183,22 @@ exports.getGroupRoom = async (req, res) => {
     }
 
     const summary = calculateGroupSummary(groupOrder);
+    const groupData = groupOrder.toObject();
+    if (!req.user) {
+      groupData.deliveryAddress = '';
+      groupData.hostId = null;
+      if (Array.isArray(groupData.members)) {
+        groupData.members = groupData.members.map((m) => ({ ...m, userId: null }));
+      }
+      if (summary && Array.isArray(summary.membersBreakdown)) {
+        summary.membersBreakdown = summary.membersBreakdown.map((mb) => ({ ...mb, userId: null }));
+      }
+    }
 
     return res.status(200).json({
       success: true,
       data: {
-        ...groupOrder.toObject(),
+        ...groupData,
         summary
       }
     });
@@ -214,7 +229,10 @@ exports.joinGroupRoom = async (req, res) => {
       });
     }
 
-    const currentUserId = (req.user && req.user.userId) ? req.user.userId : (userId || null);
+    const currentUserId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!currentUserId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để tham gia phòng đặt nhóm' });
+    }
     const resolvedName = (req.user && (req.user.name || req.user.displayName)) ? (req.user.name || req.user.displayName) : (displayName ? displayName.trim() : '');
 
     if (!resolvedName) {
@@ -315,16 +333,23 @@ exports.addGroupItem = async (req, res) => {
       });
     }
 
-    // Xác định member trong phòng
-    const callerUserId = req.user?.userId;
+    // Xác định member trong phòng dựa strictly vào req.user
+    const callerUserId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!callerUserId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để thêm món vào phòng nhóm' });
+    }
     const matchedMember = groupOrder.members.find(
-      (m) =>
-        (memberId && (String(m._id) === String(memberId) || (m.userId && String(m.userId) === String(memberId)))) ||
-        (callerUserId && m.userId && String(m.userId) === String(callerUserId))
+      (m) => m.userId && String(m.userId) === String(callerUserId)
     );
+    if (!matchedMember) {
+      return res.status(403).json({
+        success: false,
+        message: 'Bạn cần tham gia phòng đặt nhóm trước khi thêm món!'
+      });
+    }
 
-    const resolvedMemberId = matchedMember ? String(matchedMember._id) : (memberId || callerUserId || `guest_${Date.now()}`);
-    const resolvedMemberName = matchedMember ? matchedMember.displayName : (memberName || req.user?.name || 'Khách');
+    const resolvedMemberId = String(matchedMember._id);
+    const resolvedMemberName = matchedMember.displayName || req.user?.name || 'Thành viên';
 
     const newItem = {
       memberId: resolvedMemberId,
@@ -399,7 +424,10 @@ exports.removeGroupItem = async (req, res) => {
     }
 
     const targetItem = groupOrder.items[itemIndex];
-    const callerId = (req.user && req.user.userId) ? req.user.userId : (req.body?.memberId || req.query?.memberId);
+    const callerId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!callerId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để xóa món' });
+    }
 
     // Kiểm tra quyền: Người tạo món hoặc Host của phòng
     const isHost =
@@ -460,8 +488,11 @@ exports.lockGroupRoom = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Phòng đặt nhóm không tồn tại' });
     }
 
-    const callerId = (req.user && req.user.userId) ? req.user.userId : req.body?.hostId;
-    const isHost = callerId && String(callerId) === String(groupOrder.hostId);
+    const callerId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!callerId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để thao tác khóa phòng' });
+    }
+    const isHost = String(callerId) === String(groupOrder.hostId);
 
     if (!isHost) {
       return res.status(403).json({
@@ -523,8 +554,11 @@ exports.checkoutGroupRoom = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Phòng đặt nhóm không tồn tại' });
     }
 
-    const callerId = (req.user && req.user.userId) ? req.user.userId : hostId;
-    const isHost = callerId && String(callerId) === String(groupOrder.hostId);
+    const callerId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!callerId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để chốt đơn nhóm' });
+    }
+    const isHost = String(callerId) === String(groupOrder.hostId);
 
     if (!isHost) {
       return res.status(403).json({
@@ -557,7 +591,27 @@ exports.checkoutGroupRoom = async (req, res) => {
     const summary = calculateGroupSummary(groupOrder);
     const shipping = Number(groupOrder.shippingFee) >= 0 ? Number(groupOrder.shippingFee) : 16000;
     const grossFoodTotal = summary.grossFoodTotal;
-    const resolvedCoinDisc = Math.max(0, Number(coinDiscount) || 0);
+    const resolvedCoinDisc = Math.max(0, Math.round(Number(coinDiscount) || 0));
+
+    let deductedCoins = 0;
+    let coinUserQuery = null;
+    if (resolvedCoinDisc > 0 && mongoose.connection && mongoose.connection.readyState === 1) {
+      const authDb = mongoose.connection.useDb('auth_db');
+      const usersCol = authDb.collection('users');
+      coinUserQuery = mongoose.isValidObjectId(groupOrder.hostId)
+        ? { _id: new mongoose.Types.ObjectId(String(groupOrder.hostId)) }
+        : { _id: String(groupOrder.hostId) };
+      const deducted = await usersCol.findOneAndUpdate(
+        { ...coinUserQuery, coins: { $gte: resolvedCoinDisc } },
+        { $inc: { coins: -resolvedCoinDisc } },
+        { returnDocument: 'after' }
+      );
+      if (!deducted || (!deducted.value && !deducted._id)) {
+        return res.status(400).json({ success: false, message: 'Số dư Xu FoodFast không đủ!' });
+      }
+      deductedCoins = resolvedCoinDisc;
+    }
+
     const calculatedTotal = Math.max(0, grossFoodTotal + shipping - resolvedCoinDisc);
 
     // Xây dựng bản ghi Order trong order_db
@@ -654,9 +708,28 @@ exports.checkoutGroupRoom = async (req, res) => {
 };
 
 // 8. SSE Stream cho phòng nhóm (GET /group-order/:roomCode/stream)
-exports.streamGroupRoom = (req, res) => {
+exports.streamGroupRoom = async (req, res) => {
+  const userId = req.user && (req.user.userId || req.user.id || req.user._id);
+  const userRole = String(req.user?.role || req.user?.userRole || '').toUpperCase();
+  if (!userId) {
+    return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để theo dõi phòng đặt nhóm' });
+  }
+  const roomCode = String(req.params.roomCode || '').toUpperCase();
+  if (mongoose.connection && mongoose.connection.readyState === 1) {
+    const groupOrder = await GroupOrder.findOne({ roomCode });
+    if (!groupOrder) {
+      return res.status(404).json({ success: false, message: 'Phòng đặt nhóm không tồn tại' });
+    }
+    const isMember =
+      userRole === 'ADMIN' ||
+      String(groupOrder.hostId) === String(userId) ||
+      (Array.isArray(groupOrder.members) && groupOrder.members.some((m) => m.userId && String(m.userId) === String(userId)));
+    if (!isMember) {
+      return res.status(403).json({ success: false, message: 'Bạn không thuộc phòng đặt nhóm này' });
+    }
+  }
   return subscribe(req, res, {
-    roomCode: req.params.roomCode
+    roomCode
   });
 };
 

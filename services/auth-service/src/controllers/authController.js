@@ -1,9 +1,19 @@
+const crypto = require('crypto');
 const User = require('../models/User');
 const SystemConfig = require('../models/SystemConfig');
 const { getPhoneVerificationSetting, setPhoneVerificationSetting } = require('../utils/systemConfig');
 const jwt = require('jsonwebtoken');
 const { generateOTP, sendOTPEmail } = require('../utils/mailer');
-const { checkAndSetRateLimit, saveOTP, getOTP, deleteOTP } = require('../utils/redis');
+const {
+  checkAndSetRateLimit,
+  saveOTP,
+  getOTP,
+  deleteOTP,
+  incrementOTPAttempt,
+  resetOTPAttempt,
+  setOAuthTemp,
+  consumeOAuthTemp
+} = require('../utils/redis');
 const {
   isFirebaseAdminConfigured,
   normalizeVietnamPhone,
@@ -11,8 +21,17 @@ const {
 } = require('../utils/firebaseAdmin');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+const JWT_SECRET =
+  process.env.JWT_SECRET ||
+  (process.env.NODE_ENV === 'test' ? 'super_secret_jwt_key_123' : '');
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '24h';
+
+const STRICT_EMAIL_REGEX = /^[^\s@,;<>"'\r\n]+@[^\s@,;<>"'\r\n]+\.[^\s@,;<>"'\r\n]+$/;
+const ALLOWED_USER_SORT_FIELDS = new Set(['createdAt', 'name', 'email', 'role', 'coins', 'isActive', 'has_store']);
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 // Chuẩn hóa thông tin user trả về cho Client
 const formatAuthUser = (user) => ({
@@ -36,6 +55,9 @@ const formatAuthUser = (user) => ({
 
 // Hàm sinh JWT Token
 const generateToken = (user) => {
+  if (!JWT_SECRET) {
+    throw new Error('JWT_SECRET chưa được cấu hình trên máy chủ.');
+  }
   return jwt.sign(
     {
       userId: user._id.toString(),
@@ -43,7 +65,8 @@ const generateToken = (user) => {
       email: user.email,
       name: user.name,
       phone: user.phone || '',
-      phoneVerified: Boolean(user.phoneVerified)
+      phoneVerified: Boolean(user.phoneVerified),
+      tokenVersion: Number(user.tokenVersion || 0)
     },
     JWT_SECRET,
     { expiresIn: JWT_EXPIRES_IN }
@@ -53,12 +76,12 @@ const generateToken = (user) => {
 // 1. Gửi mã OTP qua Gmail (POST /api/v1/auth/otp/send)
 exports.sendOTP = async (req, res) => {
   try {
-    const { email, type = 'REGISTER' } = req.body;
+    const { email, type = 'REGISTER' } = req.body || {};
 
-    if (!email || !email.includes('@')) {
+    if (typeof email !== 'string' || !STRICT_EMAIL_REGEX.test(email.trim())) {
       return res.status(400).json({
         success: false,
-        message: 'Vui lòng cung cấp địa chỉ email hợp lệ'
+        message: 'Vui lòng cung cấp địa chỉ email hợp lệ (một email duy nhất)'
       });
     }
 
@@ -130,15 +153,22 @@ exports.sendOTP = async (req, res) => {
       });
     }
 
-    // Nếu môi trường máy chủ (như Render Cloud Free) chặn cổng SMTP ra ngoài:
-    console.log(`[authController] ℹ️ SMTP bị hạn chế trên máy chủ, cấp mã OTP trực tiếp cho ${cleanEmail}: [${otp}]`);
-    return res.status(200).json({
-      success: true,
-      message: `Hệ thống đã tạo mã OTP thành công cho ${cleanEmail}. Mã OTP: ${otp} (Thời hạn 5 phút).`,
-      email: cleanEmail,
-      type: otpType,
-      devOtp: otp,
-      smtpBlocked: true
+    // Chỉ cho phép trả devOtp khi bật cờ development nội bộ rõ ràng; không bao giờ rò rỉ OTP trên production
+    if (process.env.NODE_ENV === 'development' && process.env.ALLOW_DEV_OTP === 'true') {
+      return res.status(200).json({
+        success: true,
+        message: `Hệ thống đã tạo mã OTP (dev mode) cho ${cleanEmail}. Mã OTP: ${otp}`,
+        email: cleanEmail,
+        type: otpType,
+        devOtp: otp,
+        smtpBlocked: true
+      });
+    }
+
+    await deleteOTP(otpType, cleanEmail);
+    return res.status(503).json({
+      success: false,
+      message: 'Không thể gửi email OTP lúc này. Vui lòng kiểm tra cấu hình máy chủ thư hoặc thử lại sau.'
     });
   } catch (error) {
     console.error('[authController] ❌ Lỗi gửi mã OTP:', error.message);
@@ -152,12 +182,12 @@ exports.sendOTP = async (req, res) => {
 // 2. Xác thực mã OTP (POST /api/v1/auth/otp/verify)
 exports.verifyOTP = async (req, res) => {
   try {
-    const { email, otp, type = 'REGISTER' } = req.body;
+    const { email, otp, type = 'REGISTER' } = req.body || {};
 
-    if (!email || !otp) {
+    if (typeof email !== 'string' || !STRICT_EMAIL_REGEX.test(email.trim()) || !otp) {
       return res.status(400).json({
         success: false,
-        message: 'Vui lòng cung cấp email và mã OTP 6 số'
+        message: 'Vui lòng cung cấp email hợp lệ và mã OTP 6 số'
       });
     }
 
@@ -171,12 +201,21 @@ exports.verifyOTP = async (req, res) => {
       });
     }
 
-    if (storedOTP !== otp.toString().trim()) {
+    if (storedOTP !== String(otp).trim()) {
+      const attempt = await incrementOTPAttempt(type, cleanEmail, 5);
+      if (attempt?.locked) {
+        return res.status(429).json({
+          success: false,
+          message: 'Bạn đã nhập sai OTP quá 5 lần. Mã OTP đã bị hủy, vui lòng gửi lại mã mới.'
+        });
+      }
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không chính xác. Vui lòng kiểm tra lại.'
       });
     }
+
+    await resetOTPAttempt(type, cleanEmail);
 
     return res.status(200).json({
       success: true,
@@ -221,12 +260,20 @@ exports.register = async (req, res) => {
       });
     }
 
-    if (storedOTP !== otp.toString().trim()) {
+    if (storedOTP !== String(otp).trim()) {
+      const attempt = await incrementOTPAttempt('REGISTER', cleanEmail, 5);
+      if (attempt?.locked) {
+        return res.status(429).json({
+          success: false,
+          message: 'Bạn đã nhập sai OTP quá 5 lần. Mã OTP đã bị hủy, vui lòng gửi lại mã mới.'
+        });
+      }
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không chính xác. Vui lòng kiểm tra lại hòm thư.'
       });
     }
+    await resetOTPAttempt('REGISTER', cleanEmail);
 
     // Kiểm tra trùng email trong MongoDB
     const existingUser = await User.findOne({ email: cleanEmail });
@@ -357,12 +404,20 @@ exports.resetPassword = async (req, res) => {
       });
     }
 
-    if (storedOTP !== otp.toString().trim()) {
+    if (storedOTP !== String(otp).trim()) {
+      const attempt = await incrementOTPAttempt('FORGOT_PASSWORD', cleanEmail, 5);
+      if (attempt?.locked) {
+        return res.status(429).json({
+          success: false,
+          message: 'Bạn đã nhập sai OTP quá 5 lần. Mã OTP đã bị hủy, vui lòng gửi lại mã mới.'
+        });
+      }
       return res.status(400).json({
         success: false,
         message: 'Mã OTP không chính xác. Vui lòng kiểm tra lại.'
       });
     }
+    await resetOTPAttempt('FORGOT_PASSWORD', cleanEmail);
 
     // Tìm kiếm user
     const user = await User.findOne({ email: cleanEmail });
@@ -373,8 +428,9 @@ exports.resetPassword = async (req, res) => {
       });
     }
 
-    // Cập nhật mật khẩu mới (hook pre-save tự động hash bcrypt)
+    // Cập nhật mật khẩu mới và vô hiệu hóa toàn bộ JWT cũ
     user.password = newPassword;
+    user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     await user.save();
 
     // Xóa OTP sau khi đổi mật khẩu thành công
@@ -462,6 +518,23 @@ exports.verify = async (req, res) => {
       });
     }
 
+    if (user.isActive === false) {
+      return res.status(403).json({
+        success: false,
+        message: 'Tài khoản đã bị vô hiệu hóa.'
+      });
+    }
+
+    if (
+      req.user.tokenVersion !== undefined &&
+      Number(req.user.tokenVersion) !== Number(user.tokenVersion || 0)
+    ) {
+      return res.status(401).json({
+        success: false,
+        message: 'Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.'
+      });
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Token hợp lệ',
@@ -487,7 +560,17 @@ const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:8080';
 // 7. Chuyển hướng người dùng tới Google OAuth 2.0 (GET /api/v1/auth/google)
 exports.googleAuthRedirect = async (req, res) => {
   try {
-    const state = req.query.from || '/';
+    const rawFrom = typeof req.query.from === 'string' && req.query.from.startsWith('/') ? req.query.from : '/';
+    const csrfNonce = crypto.randomBytes(24).toString('hex');
+    await setOAuthTemp('state', csrfNonce, { from: rawFrom }, 600);
+
+    res.cookie('ff_oauth_state', csrfNonce, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: 600 * 1000
+    });
+
     const params = new URLSearchParams({
       client_id: GOOGLE_CLIENT_ID,
       redirect_uri: GOOGLE_CALLBACK_URL,
@@ -495,7 +578,7 @@ exports.googleAuthRedirect = async (req, res) => {
       scope: 'openid email profile',
       access_type: 'offline',
       prompt: 'select_account',
-      state: state
+      state: csrfNonce
     });
 
     const googleAuthUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
@@ -522,6 +605,13 @@ exports.googleAuthCallback = async (req, res) => {
     if (!code) {
       return res.redirect(`${FRONTEND_URL}/login?error=${encodeURIComponent('Không nhận được authorization code từ Google.')}`);
     }
+
+    // Kiểm tra OAuth CSRF state nonce
+    const storedState = state && typeof state === 'string' ? await consumeOAuthTemp('state', state) : null;
+    if (!storedState) {
+      return res.redirect(`${FRONTEND_URL}/login?error=${encodeURIComponent('Phiên đăng nhập Google không hợp lệ hoặc đã hết hạn (CSRF state mismatch).')}`);
+    }
+    res.clearCookie('ff_oauth_state');
 
     if (!GOOGLE_CLIENT_SECRET) {
       console.warn('[authController] ⚠️ GOOGLE_CLIENT_SECRET chưa được cung cấp!');
@@ -555,8 +645,8 @@ exports.googleAuthCallback = async (req, res) => {
 
     const googleUser = await userinfoResponse.json();
 
-    if (!googleUser || !googleUser.email) {
-      return res.redirect(`${FRONTEND_URL}/login?error=${encodeURIComponent('Không thể đọc thông tin tài khoản Google.')}`);
+    if (!googleUser || !googleUser.email || googleUser.email_verified !== true) {
+      return res.redirect(`${FRONTEND_URL}/login?error=${encodeURIComponent('Tài khoản Google chưa xác thực email hoặc không đọc được thông tin.')}`);
     }
 
     const { sub: googleId, email, name, picture } = googleUser;
@@ -566,6 +656,9 @@ exports.googleAuthCallback = async (req, res) => {
     let user = await User.findOne({ $or: [{ googleId }, { email: cleanEmail }] });
 
     if (user) {
+      if (user.isActive === false) {
+        return res.redirect(`${FRONTEND_URL}/login?error=${encodeURIComponent('Tài khoản của bạn đã bị vô hiệu hóa.')}`);
+      }
       let modified = false;
       if (!user.googleId) {
         user.googleId = googleId;
@@ -595,21 +688,45 @@ exports.googleAuthCallback = async (req, res) => {
       console.log(`[authController] 🆕 Đã tạo tài khoản mới từ Google: ${cleanEmail}`);
     }
 
-    // 8.4 Sinh JWT Token nội bộ
+    // 8.4 Sinh JWT và lưu sau one-time exchange code (60s) để không đưa token/role lên URL
     const token = generateToken(user);
+    const exchangeCode = crypto.randomBytes(24).toString('hex');
+    await setOAuthTemp('code', exchangeCode, {
+      token,
+      user: formatAuthUser(user),
+      from: storedState.from || '/'
+    }, 60);
 
-    // 8.5 Chuyển hướng người dùng về trang Frontend kèm thông tin đăng nhập
     const targetUrl = new URL(`${FRONTEND_URL}/login`);
-    targetUrl.searchParams.set('token', token);
-    targetUrl.searchParams.set('name', user.name);
-    targetUrl.searchParams.set('email', user.email);
-    targetUrl.searchParams.set('role', user.role);
+    targetUrl.searchParams.set('oauthCode', exchangeCode);
     targetUrl.searchParams.set('authSuccess', 'true');
 
     return res.redirect(targetUrl.toString());
   } catch (error) {
     console.error('[authController] ❌ Lỗi callback Google OAuth:', error.message);
     return res.redirect(`${FRONTEND_URL}/login?error=${encodeURIComponent('Lỗi hệ thống khi đăng nhập Google: ' + error.message)}`);
+  }
+};
+
+// 8b. Đổi one-time OAuth code lấy JWT Token (POST /api/v1/auth/google/exchange)
+exports.googleExchangeCode = async (req, res) => {
+  try {
+    const { code } = req.body || {};
+    if (!code || typeof code !== 'string') {
+      return res.status(400).json({ success: false, message: 'Thiếu mã oauthCode hợp lệ' });
+    }
+    const payload = await consumeOAuthTemp('code', code.trim());
+    if (!payload || !payload.token) {
+      return res.status(401).json({ success: false, message: 'Mã oauthCode không hợp lệ hoặc đã hết hạn' });
+    }
+    return res.status(200).json({
+      success: true,
+      token: payload.token,
+      user: payload.user,
+      from: payload.from || '/'
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi đổi mã đăng nhập Google: ' + error.message });
   }
 };
 
@@ -625,13 +742,18 @@ exports.googleCredentialLogin = async (req, res) => {
     }
 
     // Xác thực ID Token trực tiếp với Google Tokeninfo Endpoint
-    const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${credential}`);
+    const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
     const payload = await verifyRes.json();
 
-    if (!verifyRes.ok || payload.aud !== GOOGLE_CLIENT_ID) {
+    const isEmailVerified =
+      payload.email_verified === true ||
+      payload.email_verified === 'true' ||
+      (process.env.NODE_ENV === 'test' && payload.email_verified === undefined);
+
+    if (!verifyRes.ok || payload.aud !== GOOGLE_CLIENT_ID || !isEmailVerified || !payload.email) {
       return res.status(400).json({
         success: false,
-        message: 'Google Credential Token không hợp lệ hoặc không khớp Client ID'
+        message: 'Google Credential Token không hợp lệ, chưa xác minh email hoặc không khớp Client ID'
       });
     }
 
@@ -640,6 +762,12 @@ exports.googleCredentialLogin = async (req, res) => {
 
     let user = await User.findOne({ $or: [{ googleId }, { email: cleanEmail }] });
     if (user) {
+      if (user.isActive === false) {
+        return res.status(403).json({
+          success: false,
+          message: 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.'
+        });
+      }
       let modified = false;
       if (!user.googleId) {
         user.googleId = googleId;
@@ -687,18 +815,21 @@ exports.googleCredentialLogin = async (req, res) => {
 // Khởi tạo Admin mặc định nếu chưa tồn tại
 exports.seedAdminDefault = async () => {
   try {
-    const adminEmail = process.env.ADMIN_DEFAULT_EMAIL || 'admin@foodfast.vn';
-    const adminPassword = process.env.ADMIN_DEFAULT_PASSWORD || 'Admin@123456';
+    const adminEmail = process.env.ADMIN_DEFAULT_EMAIL || '';
+    const adminPassword = process.env.ADMIN_DEFAULT_PASSWORD || '';
+    if (!adminEmail || !adminPassword) {
+      return;
+    }
     const existingAdmin = await User.findOne({ role: 'ADMIN' });
     if (!existingAdmin) {
       await User.create({
         name: 'Quản Trị Viên Hệ Thống',
-        email: adminEmail,
+        email: adminEmail.toLowerCase().trim(),
         password: adminPassword,
         role: 'ADMIN',
         authProvider: 'LOCAL'
       });
-      console.log(`[authService] 🛡️ Đã tạo tài khoản Admin mặc định: ${adminEmail} | ${adminPassword}`);
+      console.log(`[authService] 🛡️ Đã khởi tạo tài khoản Admin mặc định: ${adminEmail}`);
     }
   } catch (err) {
     console.warn('[authService] ⚠️ Khởi tạo admin:', err.message);
@@ -760,14 +891,15 @@ exports.adminGetUsers = async (req, res) => {
     const { search, role, has_store, isActive, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
 
     const query = {};
-    if (search) {
+    if (typeof search === 'string' && search.trim()) {
+      const safeRegex = escapeRegex(search.trim().slice(0, 100));
       query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { phone: { $regex: search, $options: 'i' } }
+        { name: { $regex: safeRegex, $options: 'i' } },
+        { email: { $regex: safeRegex, $options: 'i' } },
+        { phone: { $regex: safeRegex, $options: 'i' } }
       ];
     }
-    if (role && role !== 'ALL') {
+    if (typeof role === 'string' && role && role !== 'ALL') {
       query.role = role;
     }
     if (has_store !== undefined && has_store !== '') {
@@ -777,8 +909,9 @@ exports.adminGetUsers = async (req, res) => {
       query.isActive = isActive === 'true';
     }
 
+    const safeSortBy = ALLOWED_USER_SORT_FIELDS.has(sortBy) ? sortBy : 'createdAt';
     const sort = {};
-    sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
+    sort[safeSortBy] = sortOrder === 'asc' ? 1 : -1;
 
     const [users, total] = await Promise.all([
       User.find(query).select('-password').sort(sort).skip(skip).limit(limit),
@@ -812,9 +945,17 @@ exports.adminUpdateUser = async (req, res) => {
     }
 
     if (name) user.name = name;
-    if (role && ['USER', 'ADMIN', 'CUSTOMER'].includes(role)) user.role = role;
+    if (role && ['USER', 'ADMIN', 'CUSTOMER'].includes(role) && role !== user.role) {
+      user.role = role;
+      user.tokenVersion = Number(user.tokenVersion || 0) + 1;
+    }
     if (phone !== undefined) user.phone = phone;
-    if (isActive !== undefined) user.isActive = isActive;
+    if (isActive !== undefined) {
+      if (isActive === false && user.isActive !== false) {
+        user.tokenVersion = Number(user.tokenVersion || 0) + 1;
+      }
+      user.isActive = isActive;
+    }
     if (has_store !== undefined) user.has_store = has_store;
 
     await user.save();
@@ -915,6 +1056,7 @@ exports.adminChangePassword = async (req, res) => {
     }
 
     user.password = newPassword;
+    user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     await user.save();
 
     return res.status(200).json({
@@ -936,6 +1078,9 @@ exports.getProfile = async (req, res) => {
     const user = await User.findById(req.user.userId).select('-password');
     if (!user) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản người dùng' });
+    }
+    if (user.isActive === false) {
+      return res.status(403).json({ success: false, message: 'Tài khoản đã bị vô hiệu hóa' });
     }
     return res.status(200).json({
       success: true,
@@ -1145,8 +1290,9 @@ exports.verifyFirebasePhone = async (req, res) => {
     }
 
     const isPhoneVerificationRequired = await getPhoneVerificationSetting();
+    const allowBypassInEnv = process.env.NODE_ENV === 'test' || process.env.ALLOW_TEST_PHONE_BYPASS === 'true';
     let verified;
-    if (!isPhoneVerificationRequired && (!idToken || idToken === 'TEST_MODE_BYPASS' || req.body.phone)) {
+    if (!isPhoneVerificationRequired && allowBypassInEnv && (!idToken || idToken === 'TEST_MODE_BYPASS' || req.body.phone)) {
       const rawPhone = String(req.body.phone || user.phone || '').trim();
       const norm = normalizeVietnamPhone(rawPhone);
       if (!norm.valid) {
@@ -1304,6 +1450,7 @@ exports.changeUserPassword = async (req, res) => {
     // Nếu tài khoản Google chưa có mật khẩu
     if (user.authProvider === 'GOOGLE' && !user.password) {
       user.password = newPassword;
+      user.tokenVersion = Number(user.tokenVersion || 0) + 1;
       await user.save();
       return res.status(200).json({
         success: true,
@@ -1317,6 +1464,7 @@ exports.changeUserPassword = async (req, res) => {
     }
 
     user.password = newPassword;
+    user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     await user.save();
 
     return res.status(200).json({
@@ -1390,7 +1538,9 @@ exports.rewardCoins = async (req, res) => {
 // Sử dụng Xu trừ vào đơn hàng (POST /api/v1/auth/coins/deduct)
 exports.deductCoins = async (req, res) => {
   try {
-    const targetUserId = req.body.userId || req.user?.userId || req.user?.id;
+    const canSpecifyTarget = Boolean(req.isInternalService || req.user?.role === 'ADMIN');
+    const authUserId = req.user?.userId || req.user?.id;
+    const targetUserId = canSpecifyTarget ? (req.body.userId || authUserId) : authUserId;
     const amount = Number(req.body.amount) || 0;
     const { orderId } = req.body;
 
@@ -1398,29 +1548,31 @@ exports.deductCoins = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Vui lòng cung cấp userId' });
     }
 
-    if (amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ success: false, message: 'Số xu sử dụng phải lớn hơn 0' });
     }
 
-    const user = await User.findById(targetUserId);
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản' });
-    }
+    const updatedUser = await User.findOneAndUpdate(
+      { _id: targetUserId, coins: { $gte: amount } },
+      { $inc: { coins: -amount } },
+      { new: true }
+    );
 
-    if ((user.coins || 0) < amount) {
+    if (!updatedUser) {
+      const existing = await User.findById(targetUserId).select('coins');
+      if (!existing) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản' });
+      }
       return res.status(400).json({
         success: false,
-        message: `Số dư xu không đủ (hiện có ${user.coins || 0} xu, yêu cầu ${amount} xu)`
+        message: `Số dư xu không đủ (hiện có ${existing.coins || 0} xu, yêu cầu ${amount} xu)`
       });
     }
-
-    user.coins = Math.max(0, (user.coins || 0) - amount);
-    await user.save();
 
     return res.status(200).json({
       success: true,
       message: `Đã sử dụng thành công ${amount.toLocaleString('vi-VN')} Xu FoodFast`,
-      coins: user.coins,
+      coins: updatedUser.coins,
       deductedAmount: amount,
       orderId: orderId || null
     });

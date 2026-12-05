@@ -3,7 +3,7 @@ import { Bell, Gift, Check, Trash2, Clock, Star, X, CheckCircle2, Camera, Upload
 import { notificationApi, reviewApi, storeApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { compressReviewImage } from '../utils/imageHelpers';
-import { playNotificationChime, publishRealtimeSignal } from '../utils/realtimeSync';
+import { playNotificationChime, publishRealtimeSignal, subscribeRealtimeStream } from '../utils/realtimeSync';
 
 export default function NotificationBell({ onReviewOrder }) {
   const { user, isAuthenticated, updateUserProfile } = useAuth();
@@ -104,38 +104,28 @@ export default function NotificationBell({ onReviewOrder }) {
     return () => clearInterval(interval);
   }, [isAuthenticated]);
 
-  // Lắng nghe SSE Realtime chuông thông báo
+  // Lắng nghe SSE Realtime chuông thông báo qua Bearer Header
   useEffect(() => {
     if (!isAuthenticated || !user) return;
     const currentUserId = user.id || user.userId || user._id;
     if (!currentUserId) return;
 
-    let eventSource;
-    try {
-      const streamUrl = `/api/v1/restaurants/stream?userId=${currentUserId}`;
-      eventSource = new EventSource(streamUrl);
-
-      eventSource.addEventListener('notification.created', (e) => {
-        try {
-          const payload = JSON.parse(e.data);
+    return subscribeRealtimeStream({
+      service: 'restaurant',
+      path: '/restaurants/stream',
+      events: ['notification.created', 'coins.updated', 'store.staff_updated'],
+      broadcastChannels: ['restaurant', 'notifications'],
+      fallbackIntervalMs: 25000,
+      onEvent: (evtName, payload) => {
+        if (evtName === 'notification.created') {
           playNotificationChime();
           fetchNotifications();
-        } catch {}
-      });
-
-      eventSource.addEventListener('coins.updated', (e) => {
-        try {
-          const payload = JSON.parse(e.data);
-          if (payload.newCoinsBalance !== undefined) {
-            updateUserProfile({ coins: payload.newCoinsBalance });
-          }
-        } catch {}
-      });
-    } catch {}
-
-    return () => {
-      if (eventSource) eventSource.close();
-    };
+        } else if (evtName === 'coins.updated' && payload?.newCoinsBalance !== undefined) {
+          updateUserProfile({ coins: payload.newCoinsBalance });
+        }
+      },
+      onPoll: fetchNotifications
+    });
   }, [isAuthenticated, user]);
 
   // Đóng dropdown khi click ra ngoài

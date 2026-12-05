@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Restaurant = require('../models/Restaurant');
 
 const ALL_STORE_ROLES = ['OWNER', 'MANAGER', 'CASHIER', 'CHEF', 'STAFF'];
@@ -12,7 +13,7 @@ function getAuthenticatedUserId(req) {
  * Tìm cửa hàng mà người dùng hiện tại sở hữu (ownerId) hoặc đang là nhân viên hoạt động (ACTIVE),
  * đồng thời kiểm tra phân quyền theo vai trò trong cửa hàng.
  *
- * Dùng 1 truy vấn `$or` duy nhất để vừa tối ưu hiệu năng MongoDB vừa tương thích mock trong unit test.
+ * Khi DB thực đang kết nối, ưu tiên cửa hàng user làm ownerId trước khi fallback sang staff ACTIVE.
  */
 async function findStoreByUserAccess(userId, allowedRoles = OWNER_ONLY_ROLES) {
   const uid = String(userId || '').trim();
@@ -20,12 +21,20 @@ async function findStoreByUserAccess(userId, allowedRoles = OWNER_ONLY_ROLES) {
     return { store: null, userRoleInStore: null, hasPermission: false };
   }
 
-  const store = await Restaurant.findOne({
-    $or: [
-      { ownerId: uid },
-      { staff: { $elemMatch: { userId: uid, status: 'ACTIVE' } } }
-    ]
-  });
+  let store = null;
+  if (mongoose.connection && mongoose.connection.readyState === 1) {
+    store = await Restaurant.findOne({ ownerId: uid });
+    if (!store) {
+      store = await Restaurant.findOne({ staff: { $elemMatch: { userId: uid, status: 'ACTIVE' } } });
+    }
+  } else {
+    store = await Restaurant.findOne({
+      $or: [
+        { ownerId: uid },
+        { staff: { $elemMatch: { userId: uid, status: 'ACTIVE' } } }
+      ]
+    });
+  }
 
   if (!store) {
     return { store: null, userRoleInStore: null, hasPermission: false };

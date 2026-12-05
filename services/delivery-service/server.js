@@ -1,3 +1,8 @@
+const dns = require('dns');
+try {
+  dns.setServers(['8.8.8.8', '1.1.1.1']);
+} catch (e) {}
+
 const app = require('./app');
 const connectDB = require('./db');
 const { connectRabbitMQ, consumeEvent, DEFAULT_EXCHANGE } = require('./src/rabbitmq');
@@ -10,26 +15,28 @@ const SERVICE_NAME = 'delivery-service';
 
 // 1. Kết nối MongoDB Atlas (delivery_db)
 connectDB().then(async () => {
-  try {
-    const threshold = new Date(Date.now() - 45 * 1000);
-    const res = await Delivery.updateMany(
-      {
-        status: { $in: ['FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'] },
-        updatedAt: { $lt: threshold }
-      },
-      {
-        $set: {
-          status: 'DELIVERED',
-          driverName: 'Trần Văn Vận Chuyển (Đối tác Cloud)',
-          updatedAt: new Date()
+  if (process.env.ENABLE_DEV_AUTO_COMPLETE === 'true') {
+    try {
+      const threshold = new Date(Date.now() - 45 * 1000);
+      const res = await Delivery.updateMany(
+        {
+          status: { $in: ['FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'] },
+          updatedAt: { $lt: threshold }
+        },
+        {
+          $set: {
+            status: 'DELIVERED',
+            driverName: 'Trần Văn Vận Chuyển (Đối tác Cloud)',
+            updatedAt: new Date()
+          }
         }
+      );
+      if (res.modifiedCount > 0) {
+        console.log(`[delivery-service] 🧹 Khởi động: Đã đồng bộ ${res.modifiedCount} chuyến giao cũ sang DELIVERED`);
       }
-    );
-    if (res.modifiedCount > 0) {
-      console.log(`[delivery-service] 🧹 Khởi động: Đã đồng bộ ${res.modifiedCount} chuyến giao cũ sang DELIVERED`);
+    } catch (e) {
+      console.warn('[delivery-service] Lỗi cleanup giao hàng cũ:', e.message);
     }
-  } catch (e) {
-    console.warn('[delivery-service] Lỗi cleanup giao hàng cũ:', e.message);
   }
 });
 

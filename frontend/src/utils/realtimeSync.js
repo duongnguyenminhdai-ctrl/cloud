@@ -99,7 +99,7 @@ export function subscribeRealtimeStream({
 
   let closed = false;
   let pollingInFlight = false;
-  let es = null;
+  let abortController = null;
   let reconnectTimer = null;
   let reconnectAttempt = 0;
 
@@ -115,48 +115,95 @@ export function subscribeRealtimeStream({
     }
   };
 
-  // Tầng 1: SSE EventSource
-  const connectSSE = () => {
-    if (closed || !path || typeof EventSource === 'undefined') return;
+  // Tầng 1: Authenticated SSE qua fetch stream (tránh lộ JWT trên URL query string)
+  const connectSSE = async () => {
+    if (closed || !path || typeof fetch === 'undefined') return;
+    if (abortController) {
+      try {
+        abortController.abort();
+      } catch {}
+    }
+    abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+    const scheduleReconnect = () => {
+      if (closed) return;
+      reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
+      const delayMs = Math.min(30000, 2000 * Math.pow(1.6, reconnectAttempt));
+      reconnectTimer = setTimeout(connectSSE, delayMs);
+    };
+
     try {
       const streamUrl = buildStreamUrl(service, path, params);
-      es = new EventSource(streamUrl);
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
+      const headers = { Accept: 'text/event-stream' };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
 
-      es.onopen = () => {
-        reconnectAttempt = 0;
-      };
+      const response = await fetch(streamUrl, {
+        method: 'GET',
+        headers,
+        signal: abortController ? abortController.signal : undefined
+      });
 
-      const handleIncoming = (eventName, e) => {
+      if (!response.ok || !response.body) {
+        scheduleReconnect();
+        return;
+      }
+
+      reconnectAttempt = 0;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      const dispatchFrame = (rawFrame) => {
+        const lines = rawFrame.split('\n');
+        let eventName = 'message';
+        const dataLines = [];
+
+        for (const line of lines) {
+          if (!line || line.startsWith(':')) continue;
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim() || 'message';
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+        }
+
+        if (dataLines.length === 0) return;
+        if (events.length > 0 && eventName !== 'message' && !events.includes(eventName)) {
+          return;
+        }
+
         let parsed = {};
         try {
-          parsed = e?.data ? JSON.parse(e.data) : {};
+          parsed = JSON.parse(dataLines.join('\n'));
         } catch {}
+
         if (typeof onEvent === 'function') {
           onEvent(eventName, parsed);
         }
         triggerSafePoll(`sse:${eventName}`);
       };
 
-      events.forEach((evtName) => {
-        es.addEventListener(evtName, (e) => handleIncoming(evtName, e));
-      });
-
-      es.onmessage = (e) => handleIncoming('message', e);
-
-      es.onerror = () => {
-        if (es) {
-          try {
-            es.close();
-          } catch {}
-          es = null;
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        let boundaryIdx = buffer.indexOf('\n\n');
+        while (boundaryIdx !== -1) {
+          const frame = buffer.slice(0, boundaryIdx);
+          buffer = buffer.slice(boundaryIdx + 2);
+          dispatchFrame(frame);
+          boundaryIdx = buffer.indexOf('\n\n');
         }
-        if (closed) return;
-        reconnectAttempt = Math.min(reconnectAttempt + 1, 5);
-        const delayMs = Math.min(30000, 2000 * Math.pow(1.6, reconnectAttempt));
-        reconnectTimer = setTimeout(connectSSE, delayMs);
-      };
+      }
+
+      scheduleReconnect();
     } catch {
-      // Fallback sang silent polling nếu SSE bị chặn
+      if (!closed) {
+        scheduleReconnect();
+      }
     }
   };
 
@@ -212,11 +259,11 @@ export function subscribeRealtimeStream({
     closed = true;
     if (reconnectTimer) clearTimeout(reconnectTimer);
     if (pollTimer) clearInterval(pollTimer);
-    if (es) {
+    if (abortController) {
       try {
-        es.close();
+        abortController.abort();
       } catch {}
-      es = null;
+      abortController = null;
     }
     if (bc) {
       bc.removeEventListener('message', bcHandler);

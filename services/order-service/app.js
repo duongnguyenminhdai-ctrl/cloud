@@ -8,6 +8,7 @@ const orderRoutes = require('./src/routes/orderRoutes');
 const { sanitizeNoSql, securityHeaders } = require('./src/middlewares/securityMiddleware');
 
 const app = express();
+app.set('trust proxy', 1);
 const SERVICE_NAME = 'order-service';
 
 // Security Headers & CORS

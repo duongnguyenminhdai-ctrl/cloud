@@ -29,18 +29,29 @@ connectRabbitMQ().then(() => {
 
         console.log(`[${SERVICE_NAME}] 💳 Nhận sự kiện order.created: Đơn [${orderId}] - Phương thức: ${method} - Số tiền: ${Number(amount).toLocaleString('vi-VN')} VNĐ`);
 
+        // Chống trùng lặp event: nếu giao dịch đã tồn tại SUCCESS hoặc COD_PENDING thì bỏ qua
+        if (mongoose.connection.readyState === 1) {
+          const existingPay = await Payment.findOne({ orderId: orderId.toString() });
+          if (existingPay && ['SUCCESS', 'COD_PENDING'].includes(existingPay.status)) {
+            console.log(`[${SERVICE_NAME}] ⏭️ Bỏ qua event order.created trùng lặp cho đơn [${orderId}] (${existingPay.status})`);
+            return;
+          }
+        }
+
         // Nếu thanh toán qua VNPay, không auto-pay mà lưu trạng thái PENDING chờ khách thanh toán trên cổng VNPay
         if (method === 'VNPAY') {
           console.log(`[${SERVICE_NAME}] ⏳ Đơn [${orderId}] chọn thanh toán qua VNPay Sandbox. Chờ kết quả từ Return URL...`);
           if (mongoose.connection.readyState === 1) {
             await Payment.findOneAndUpdate(
-              { orderId: orderId.toString() },
+              { orderId: orderId.toString(), status: { $ne: 'SUCCESS' } },
               {
-                orderId: orderId.toString(),
-                amount: Number(amount),
-                paymentMethod: 'VNPAY',
-                status: 'PENDING',
-                transactionId: `VNP-${Date.now()}`
+                $setOnInsert: {
+                  orderId: orderId.toString(),
+                  amount: Number(amount),
+                  paymentMethod: 'VNPAY',
+                  status: 'PENDING',
+                  transactionId: `VNP-${Date.now()}`
+                }
               },
               { upsert: true, new: true }
             );
@@ -54,13 +65,15 @@ connectRabbitMQ().then(() => {
           const codTransactionId = `COD-${Date.now()}`;
           if (mongoose.connection.readyState === 1) {
             await Payment.findOneAndUpdate(
-              { orderId: orderId.toString() },
+              { orderId: orderId.toString(), status: { $ne: 'SUCCESS' } },
               {
-                orderId: orderId.toString(),
-                amount: Number(amount),
-                paymentMethod: 'COD',
-                status: 'COD_PENDING',
-                transactionId: codTransactionId
+                $setOnInsert: {
+                  orderId: orderId.toString(),
+                  amount: Number(amount),
+                  paymentMethod: 'COD',
+                  status: 'COD_PENDING',
+                  transactionId: codTransactionId
+                }
               },
               { upsert: true, new: true }
             );

@@ -18,6 +18,8 @@ const { sanitizeNoSql, securityHeaders } = require('./src/middlewares/securityMi
 const app = express();
 const SERVICE_NAME = 'auth-service';
 
+app.set('trust proxy', 1);
+
 // 1. HTTP Security Headers & NoSQL Injection Protection
 app.use(securityHeaders);
 

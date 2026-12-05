@@ -51,9 +51,10 @@ const securityHeaders = (req, res, next) => {
  */
 function createRateLimiter({ windowMs = 60000, max = 60, message = 'Quá nhiều yêu cầu. Vui lòng thử lại sau.' }) {
   const hits = new Map();
+  const MAX_TRACKED_IPS = 10000;
 
   // Dọn dẹp bộ nhớ định kỳ mỗi 5 phút
-  setInterval(() => {
+  const cleanupTimer = setInterval(() => {
     const now = Date.now();
     for (const [ip, data] of hits.entries()) {
       if (now - data.resetTime > windowMs) {
@@ -61,6 +62,7 @@ function createRateLimiter({ windowMs = 60000, max = 60, message = 'Quá nhiều
       }
     }
   }, 300000);
+  if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
 
   return (req, res, next) => {
     // Không chặn test environment
@@ -68,15 +70,17 @@ function createRateLimiter({ windowMs = 60000, max = 60, message = 'Quá nhiều
       return next();
     }
 
-    const ip =
-      req.headers['x-forwarded-for']?.split(',')[0].trim() ||
-      req.socket?.remoteAddress ||
-      '127.0.0.1';
+    // Tin cậy req.ip (dựa trên app.set('trust proxy', 1)), không tự parse X-Forwarded-For[0] do client giả mạo
+    const ip = req.ip || req.socket?.remoteAddress || '127.0.0.1';
 
     const now = Date.now();
     let record = hits.get(ip);
 
     if (!record || now > record.resetTime) {
+      if (!record && hits.size >= MAX_TRACKED_IPS) {
+        const oldestKey = hits.keys().next().value;
+        if (oldestKey) hits.delete(oldestKey);
+      }
       record = { count: 1, resetTime: now + windowMs };
       hits.set(ip, record);
       return next();

@@ -1,4 +1,13 @@
 const request = require('supertest');
+const crypto = require('crypto');
+
+const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+function signTestJwt(payload) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, ...payload })).toString('base64url');
+  const sig = crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
 
 // 1. Mocking RabbitMQ và Model Delivery
 jest.mock('../src/rabbitmq', () => ({
@@ -37,6 +46,8 @@ const { handlePaymentSuccess } = require('../src/workers/deliveryWorker');
 const app = require('../app');
 
 describe('Delivery Service - Unit Tests (Jest + Supertest)', () => {
+  const custToken = signTestJwt({ userId: 'cust_deliv_1', role: 'CUSTOMER' });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -55,7 +66,9 @@ describe('Delivery Service - Unit Tests (Jest + Supertest)', () => {
         })
       });
 
-      const res = await request(app).get('/api/v1/deliveries/order/order_test_999');
+      const res = await request(app)
+        .get('/api/v1/deliveries/order/order_test_999')
+        .set('Authorization', `Bearer ${custToken}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);

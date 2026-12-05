@@ -1,4 +1,31 @@
 const amqp = require('amqplib');
+const crypto = require('crypto');
+
+function getAmqpHmacSecret() {
+  return process.env.INTERNAL_SERVICE_SECRET || process.env.JWT_SECRET || '';
+}
+
+function signAmqpPayload(rawString) {
+  const secret = getAmqpHmacSecret();
+  if (!secret) return null;
+  return crypto.createHmac('sha256', secret).update(rawString, 'utf8').digest('hex');
+}
+
+function verifyAmqpPayload(rawString, receivedSig) {
+  const secret = getAmqpHmacSecret();
+  if (!secret) return true;
+  if (!receivedSig) {
+    return process.env.RABBITMQ_STRICT_HMAC !== 'true';
+  }
+  try {
+    const expected = crypto.createHmac('sha256', secret).update(rawString, 'utf8').digest('hex');
+    const a = Buffer.from(String(receivedSig), 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
 
 const DEFAULT_EXCHANGE = 'food_order_topic';
 const DEFAULT_URL = process.env.RABBITMQ_URL || 'amqp://guest:guest@localhost:5672';
@@ -147,11 +174,14 @@ async function publishEvent(exchange = DEFAULT_EXCHANGE, routingKey, data) {
     // Khởi tạo exchange dạng topic, bền vững (durable: true)
     await ch.assertExchange(exchange, 'topic', { durable: true });
 
-    const payload = Buffer.from(JSON.stringify(data));
+    const rawString = JSON.stringify(data);
+    const payload = Buffer.from(rawString);
+    const sig = signAmqpPayload(rawString);
     const published = ch.publish(exchange, routingKey, payload, {
       persistent: true, // Tin nhắn lưu trên disk phòng khi broker restart
       contentType: 'application/json',
-      timestamp: Date.now()
+      timestamp: Date.now(),
+      ...(sig ? { headers: { 'x-foodfast-sig': sig } } : {})
     });
 
     console.log(`[RabbitMQ] 📤 Đã bắn sự kiện [${routingKey}] lên exchange [${exchange}]:`, data);
@@ -188,6 +218,12 @@ async function setupConsumer({ exchange, queueName, routingKey, callback }) {
 
         try {
           const rawContent = msg.content.toString();
+          const sigHeader = msg.properties?.headers?.['x-foodfast-sig'];
+          if (!verifyAmqpPayload(rawContent, sigHeader)) {
+            console.error(`[RabbitMQ] 🚫 [${queueName}] Từ chối message sai chữ ký HMAC [${routingKey}]`);
+            ch.nack(msg, false, false);
+            return;
+          }
           const parsedData = JSON.parse(rawContent);
 
           console.log(`[RabbitMQ] 📩 [${queueName}] Nhận được tin nhắn [${routingKey}]:`, parsedData);

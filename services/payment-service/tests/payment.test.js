@@ -1,4 +1,13 @@
 const request = require('supertest');
+const crypto = require('crypto');
+
+const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+function signTestJwt(payload) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, ...payload })).toString('base64url');
+  const sig = crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
 
 // Mocking RabbitMQ, Payment Model và VNPay Service
 jest.mock('../src/rabbitmq', () => ({
@@ -34,6 +43,8 @@ const { createVNPayUrl, verifyVNPayReturn } = require('../src/services/vnpayServ
 const app = require('../app');
 
 describe('Payment Service - Unit Tests (Jest + Supertest)', () => {
+  const custToken = signTestJwt({ userId: 'cust_vnpay_1', role: 'CUSTOMER' });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -42,9 +53,17 @@ describe('Payment Service - Unit Tests (Jest + Supertest)', () => {
   // 1. Test POST /api/v1/payments/create-vnpay-url
   // ---------------------------------------------------------------------------
   describe('POST /api/v1/payments/create-vnpay-url', () => {
+    it('Từ chối 401 khi không có token xác thực', async () => {
+      const res = await request(app)
+        .post('/api/v1/payments/create-vnpay-url')
+        .send({ orderId: 'order_vnpay_123', amount: 150000 });
+      expect(res.statusCode).toBe(401);
+    });
+
     it('Sinh URL thanh toán VNPay hợp lệ (200)', async () => {
       const res = await request(app)
         .post('/api/v1/payments/create-vnpay-url')
+        .set('Authorization', `Bearer ${custToken}`)
         .send({
           orderId: 'order_vnpay_123',
           amount: 150000,

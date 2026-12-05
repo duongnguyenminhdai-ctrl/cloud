@@ -1,3 +1,4 @@
+const bcrypt = require('bcryptjs');
 const Restaurant = require('../models/Restaurant');
 const CustomerNotification = require('../models/CustomerNotification');
 const mongoose = require('mongoose');
@@ -7,6 +8,18 @@ const { calculateMerchantSettlement } = require('../utils/settlementEngine');
 const { subscribe, emitStoreUpdate, emitUserEvent, broadcastAdminEvent, broadcastPublicEvent } = require('../utils/realtimeHub');
 const { JWT_SECRET } = require('../middlewares/authMiddleware');
 const { uploadToCloudinary } = require('../utils/cloudinary');
+
+const ALLOWED_STORE_SORT_FIELDS = new Set(['createdAt', 'name', 'status', 'rating', 'completed_orders', 'review_count']);
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+function sanitizeWallet(wallet) {
+  if (!wallet) return wallet;
+  const w = typeof wallet.toObject === 'function' ? wallet.toObject() : { ...wallet };
+  const hasPin = Boolean(w.walletPinHash);
+  delete w.walletPinHash;
+  return { ...w, hasPin };
+}
 const {
   ALL_STORE_ROLES,
   MANAGER_ROLES,
@@ -241,13 +254,19 @@ exports.createRestaurant = async (req, res) => {
   }
 };
 
-// 4. Cập nhật thông tin quán ăn / menu (PUT) + Tự động xóa cache
+// 4. Cập nhật thông tin quán ăn / menu (PUT) + Tự động xóa cache (ADMIN only, chặn mass assignment)
 exports.updateRestaurant = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
+    const rawBody = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+    delete rawBody.wallet;
+    delete rawBody.walletTransactions;
+    delete rawBody.payouts;
+    delete rawBody.staff;
+    delete rawBody.ownerId;
+    delete rawBody.commissionRate;
 
-    const updatedRestaurant = await Restaurant.findByIdAndUpdate(id, updateData, { new: true });
+    const updatedRestaurant = await Restaurant.findByIdAndUpdate(id, rawBody, { new: true });
     if (!updatedRestaurant) {
       return res.status(404).json({
         success: false,
@@ -452,7 +471,18 @@ exports.registerStore = async (req, res) => {
       }
     }
 
-    if (!isStorePhoneVerified && process.env.REQUIRE_PHONE_VERIFICATION === 'true') {
+    let requirePhoneVerification = process.env.REQUIRE_PHONE_VERIFICATION !== 'false';
+    if (mongoose.connection && mongoose.connection.readyState === 1) {
+      try {
+        const authDb = mongoose.connection.useDb('auth_db');
+        const cfg = await authDb.collection('systemconfigs').findOne({ key: 'REQUIRE_PHONE_VERIFICATION' });
+        if (cfg && cfg.value !== undefined && cfg.value !== null) {
+          requirePhoneVerification = Boolean(cfg.value);
+        }
+      } catch {}
+    }
+
+    if (!isStorePhoneVerified && requirePhoneVerification) {
       return res.status(400).json({
         success: false,
         message: 'Vui lòng xác thực số điện thoại liên hệ của quán qua mã OTP SMS trước khi gửi hồ sơ.'
@@ -537,8 +567,8 @@ exports.registerStore = async (req, res) => {
       parkingFee: parkingFee || 'Miễn phí',
       menuImages: menuImages || [],
       growthPackage: growthPackage || 'FREE',
-      packagePrice: packagePrice || 0,
-      paymentStatus: (packagePrice > 0) ? 'PAID' : 'FREE',
+      packagePrice: Number(packagePrice) > 0 ? Number(packagePrice) : 0,
+      paymentStatus: (Number(packagePrice) > 0) ? 'PENDING' : 'FREE',
       latitude: latitude !== undefined ? Number(latitude) : 10.7769,
       longitude: longitude !== undefined ? Number(longitude) : 106.7009,
       prep_time: prep_time !== undefined ? Number(prep_time) : 15,
@@ -832,21 +862,23 @@ exports.adminGetRestaurants = async (req, res) => {
     const { search, status, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
 
     const query = {};
-    if (search) {
+    if (typeof search === 'string' && search.trim()) {
+      const safeSearch = escapeRegex(search.trim().slice(0, 100));
       query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { address: { $regex: search, $options: 'i' } },
-        { phone: { $regex: search, $options: 'i' } },
-        { representativeName: { $regex: search, $options: 'i' } },
-        { repEmail: { $regex: search, $options: 'i' } }
+        { name: { $regex: safeSearch, $options: 'i' } },
+        { address: { $regex: safeSearch, $options: 'i' } },
+        { phone: { $regex: safeSearch, $options: 'i' } },
+        { representativeName: { $regex: safeSearch, $options: 'i' } },
+        { repEmail: { $regex: safeSearch, $options: 'i' } }
       ];
     }
-    if (status && status !== 'ALL') {
+    if (typeof status === 'string' && status && status !== 'ALL') {
       query.status = status;
     }
 
+    const safeSortBy = ALLOWED_STORE_SORT_FIELDS.has(sortBy) ? sortBy : 'createdAt';
     const sort = {};
-    sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
+    sort[safeSortBy] = sortOrder === 'asc' ? 1 : -1;
 
     const [stores, total] = await Promise.all([
       Restaurant.find(query).sort(sort).skip(skip).limit(limit),
@@ -1191,10 +1223,10 @@ exports.streamAdmin = (req, res) => {
 
 exports.streamPublicStores = (req, res) => {
   const storeId = req.query?.storeId ? String(req.query.storeId) : null;
-  const userId = req.query?.userId ? String(req.query.userId) : (req.user?.userId || req.user?.id || null);
+  const authUserId = req.user?.userId || req.user?.id || null;
   const channels = ['public'];
-  if (storeId) channels.push(`store:${storeId}`);
-  if (userId) channels.push(`user:${userId}`);
+  if (storeId) channels.push(`store_public:${storeId}`);
+  if (authUserId) channels.push(`user:${authUserId}`);
   return subscribe(req, res, channels);
 };
 
@@ -1208,6 +1240,10 @@ exports.adminDeleteRestaurant = async (req, res) => {
     }
 
     await invalidateRestaurantCache(id);
+    if (store.ownerId) await deleteCache(`store_status:${store.ownerId}`);
+    for (const st of (Array.isArray(store.staff) ? store.staff : [])) {
+      if (st?.userId) await deleteCache(`store_status:${st.userId}`);
+    }
     emitStoreUpdate({ store, storeId: id, event: 'store.deleted', includePublic: true });
 
     return res.status(200).json({
@@ -1346,6 +1382,9 @@ exports.manageToppingGroups = async (req, res) => {
 // 20.1 Tra cứu thông tin người dùng thật theo Số Điện Thoại trước khi gửi lời mời (GET /my-store/staff/lookup)
 exports.lookupStaffUser = async (req, res) => {
   try {
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+
     const rawPhone = String(req.query.phone || '').trim();
     const norm = normalizeVietnamPhone(rawPhone);
     if (!norm.valid) {
@@ -1367,13 +1406,17 @@ exports.lookupStaffUser = async (req, res) => {
       });
     }
 
+    const maskedEmail = userDoc.email
+      ? userDoc.email.replace(/^([^@]{2})[^@]*(@.*)$/, '$1***$2')
+      : '';
+
     return res.status(200).json({
       success: true,
       data: {
         userId: userDoc._id.toString(),
         name: userDoc.name || 'Người dùng',
         phone: userDoc.phone,
-        email: userDoc.email || '',
+        email: maskedEmail,
         avatar: userDoc.avatar || '',
         phoneVerified: !!userDoc.phoneVerified
       }
@@ -1692,12 +1735,38 @@ exports.manageStaff = async (req, res) => {
   try {
     const access = await requireStoreAccess(req, res, MANAGER_ROLES);
     if (!access) return;
-    const { store } = access;
+    const { store, userRoleInStore } = access;
     const { staff } = req.body;
-    const prevUserIds = new Set((Array.isArray(store.staff) ? store.staff : []).map((s) => String(s.userId || '')).filter(Boolean));
+    const existingStaff = Array.isArray(store.staff) ? store.staff : [];
+    const existingByUserId = new Map(existingStaff.map((s) => [String(s.userId || ''), s]));
+    const prevUserIds = new Set(existingStaff.map((s) => String(s.userId || '')).filter(Boolean));
     if (staff && Array.isArray(staff)) {
-      // Giữ lại các nhân viên hợp lệ (có userId thật trên hệ thống)
-      store.staff = staff.filter((s) => s.userId && !s.userId.startsWith('staff_'));
+      const sanitized = [];
+      for (const item of staff) {
+        const uid = String(item?.userId || '').trim();
+        if (!uid || uid.startsWith('staff_')) continue;
+        const existing = existingByUserId.get(uid);
+        // Chặn tự ý ép status='ACTIVE' qua manageStaff cho người chưa nhận lời mời
+        if (!existing) continue;
+        const requestedRole = item.role || existing.role;
+        if (
+          userRoleInStore !== 'OWNER' &&
+          (existing.role === 'MANAGER' || requestedRole === 'MANAGER') &&
+          requestedRole !== existing.role
+        ) {
+          return res.status(403).json({
+            success: false,
+            message: 'Chỉ Chủ quán (OWNER) mới được thay đổi vai trò Quản lý (MANAGER).'
+          });
+        }
+        sanitized.push({
+          ...existing,
+          role: requestedRole,
+          scope: item.scope || existing.scope || 'ALL',
+          status: existing.status
+        });
+      }
+      store.staff = sanitized;
       await store.save();
       const nextUserIds = new Set(store.staff.map((s) => String(s.userId || '')).filter(Boolean));
       for (const uid of prevUserIds) {
@@ -1731,7 +1800,7 @@ exports.manageWallet = async (req, res) => {
   try {
     const access = await requireStoreAccess(req, res, OWNER_ONLY_ROLES);
     if (!access) return;
-    const { store } = access;
+    const { store, userId } = access;
 
     if (!store.wallet) {
       store.wallet = {
@@ -1759,14 +1828,38 @@ exports.manageWallet = async (req, res) => {
       await store.save();
     }
 
-    const { action, amount, pin, newPin, bankAccount } = req.body;
+    const { action, amount, pin, oldPin, newPin, bankAccount } = req.body;
+
+    const verifyWalletPin = async (enteredPin, storedPin) => {
+      if (!enteredPin || !storedPin) return false;
+      if (String(storedPin).startsWith('$2')) {
+        return await bcrypt.compare(String(enteredPin), String(storedPin));
+      }
+      return String(enteredPin) === String(storedPin);
+    };
 
     if (action === 'set_pin') {
-      if (!newPin || newPin.length !== 6) {
+      if (store.wallet.pinLockedUntil && new Date(store.wallet.pinLockedUntil) > new Date()) {
+        return res.status(423).json({
+          success: false,
+          message: 'Ví đang tạm khóa PIN do nhập sai nhiều lần. Vui lòng thử lại sau.'
+        });
+      }
+      if (!newPin || !/^\d{6}$/.test(String(newPin))) {
         return res.status(400).json({ success: false, message: 'Mã PIN bảo mật phải gồm đúng 6 chữ số.' });
       }
-      store.wallet.walletPinHash = newPin;
+      if (store.wallet.walletPinHash) {
+        const currentOk = await verifyWalletPin(oldPin || pin, store.wallet.walletPinHash);
+        if (!currentOk) {
+          return res.status(400).json({
+            success: false,
+            message: 'Vui lòng cung cấp đúng mã PIN hiện tại (oldPin) để đổi mã PIN.'
+          });
+        }
+      }
+      store.wallet.walletPinHash = await bcrypt.hash(String(newPin), 10);
       store.wallet.failedPinAttempts = 0;
+      store.wallet.pinLockedUntil = null;
       await store.save();
       emitStoreUpdate({ store, event: 'wallet.updated' });
       return res.status(200).json({ success: true, message: 'Thiết lập mã PIN rút tiền 6 số thành công!' });
@@ -1786,6 +1879,13 @@ exports.manageWallet = async (req, res) => {
     }
 
     if (action === 'withdraw') {
+      if (store.wallet.pinLockedUntil && new Date(store.wallet.pinLockedUntil) > new Date()) {
+        return res.status(423).json({
+          success: false,
+          message: 'Chức năng rút tiền tạm khóa 15 phút do nhập sai mã PIN quá 5 lần.'
+        });
+      }
+
       const withdrawAmount = Number(amount);
       if (!withdrawAmount || withdrawAmount < 100000) {
         return res.status(400).json({ success: false, message: 'Số tiền rút tối thiểu là 100.000đ.' });
@@ -1795,20 +1895,33 @@ exports.manageWallet = async (req, res) => {
         return res.status(400).json({ success: false, message: 'Số dư khả dụng không đủ để thực hiện yêu cầu rút tiền.' });
       }
 
-      // Xác thực mã PIN (Mặc định mã PIN 123456 nếu chưa tạo)
-      const correctPin = store.wallet.walletPinHash || '123456';
-      if (pin !== correctPin) {
-        store.wallet.failedPinAttempts = (store.wallet.failedPinAttempts || 0) + 1;
-        await store.save();
+      if (!store.wallet.walletPinHash) {
         return res.status(400).json({
           success: false,
-          message: `Mã PIN bảo mật không chính xác (Đã thử sai ${store.wallet.failedPinAttempts}/5 lần).`
+          message: 'Vui lòng thiết lập mã PIN bảo mật 6 chữ số trước khi thực hiện rút tiền.'
+        });
+      }
+
+      const isPinValid = await verifyWalletPin(pin, store.wallet.walletPinHash);
+      if (!isPinValid) {
+        store.wallet.failedPinAttempts = (store.wallet.failedPinAttempts || 0) + 1;
+        if (store.wallet.failedPinAttempts >= 5) {
+          store.wallet.pinLockedUntil = new Date(Date.now() + 15 * 60 * 1000);
+        }
+        await store.save();
+        return res.status(store.wallet.failedPinAttempts >= 5 ? 423 : 400).json({
+          success: false,
+          message:
+            store.wallet.failedPinAttempts >= 5
+              ? 'Đã nhập sai mã PIN 5 lần. Ví tạm khóa 15 phút để bảo vệ tài khoản.'
+              : `Mã PIN bảo mật không chính xác (Đã thử sai ${store.wallet.failedPinAttempts}/5 lần).`
         });
       }
 
       // Trừ tiền khỏi Số dư khả dụng
       store.wallet.availableBalance -= withdrawAmount;
       store.wallet.failedPinAttempts = 0;
+      store.wallet.pinLockedUntil = null;
 
       const payoutRecord = {
         id: 'WD_' + Date.now(),
@@ -1834,7 +1947,7 @@ exports.manageWallet = async (req, res) => {
         amount: -withdrawAmount,
         desc: `Rút tiền thủ công về ${payoutRecord.bankInfo?.bankName || 'Ngân hàng'} (${payoutRecord.bankInfo?.accountNumber || 'N/A'})`,
         status: 'PENDING',
-        createdBy: userId,
+        createdBy: userId || 'OWNER',
         createdAt: new Date()
       });
 
@@ -1844,18 +1957,18 @@ exports.manageWallet = async (req, res) => {
         success: true,
         message: 'Tạo yêu cầu rút tiền thành công! Tiền sẽ được chuyển về tài khoản ngân hàng từ 2 - 4 ngày làm việc.',
         data: {
-          wallet: store.wallet,
+          wallet: sanitizeWallet(store.wallet),
           payout: payoutRecord,
           walletTransactions: store.walletTransactions
         }
       });
     }
 
-    // Default: Trả về thông tin ví & sổ cái giao dịch thật
+    // Default: Trả về thông tin ví & sổ cái giao dịch thật (ẩn walletPinHash)
     return res.status(200).json({
       success: true,
       data: {
-        wallet: store.wallet,
+        wallet: sanitizeWallet(store.wallet),
         payouts: store.payouts || [],
         walletTransactions: store.walletTransactions || []
       }
@@ -1873,7 +1986,7 @@ exports.manageWallet = async (req, res) => {
 exports.toggleRestaurantLike = async (req, res) => {
   try {
     const { id } = req.params;
-    const userId = req.user?.id || req.user?.userId || req.body?.userId || req.query?.userId;
+    const userId = req.user?.id || req.user?.userId;
 
     if (!userId) {
       return res.status(401).json({
@@ -1919,10 +2032,10 @@ exports.toggleRestaurantLike = async (req, res) => {
 // 21. Lấy danh sách các quán đã thả tim của khách hàng
 exports.getFavoriteRestaurants = async (req, res) => {
   try {
-    const userId = req.user?.id || req.user?.userId || req.query?.userId;
+    const userId = req.user?.id || req.user?.userId;
 
     if (!userId) {
-      return res.status(200).json({ success: true, count: 0, data: [] });
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập.' });
     }
 
     const favorites = await Restaurant.find({
@@ -1963,7 +2076,33 @@ exports.syncMyStoreSettlements = async (req, res) => {
       store.wallet.pendingBalance = 0;
     }
 
-    const { completedOrders = [], pendingOrders = [], reviewStats } = req.body;
+    let completedOrders = [];
+    let pendingOrders = [];
+    let reviewStats = null;
+
+    if (mongoose.connection && mongoose.connection.readyState === 1) {
+      // Đọc trực tiếp đơn hàng & đánh giá thật từ order_db và restaurant_db để chống client giả mạo số dư
+      const orderDb = mongoose.connection.useDb('order_db');
+      const ordersCol = orderDb.collection('orders');
+      const storeIdStr = String(store._id);
+      const storeIdFilters = mongoose.isValidObjectId(storeIdStr)
+        ? [storeIdStr, new mongoose.Types.ObjectId(storeIdStr)]
+        : [storeIdStr];
+
+      const [dbCompleted, dbPending] = await Promise.all([
+        ordersCol.find({ restaurantId: { $in: storeIdFilters }, status: { $in: ['DELIVERED', 'COMPLETED'] } }).toArray(),
+        ordersCol.find({ restaurantId: { $in: storeIdFilters }, status: { $nin: ['DELIVERED', 'COMPLETED', 'CANCELLED', 'FAILED'] } }).toArray()
+      ]);
+      completedOrders = dbCompleted;
+      pendingOrders = dbPending;
+    } else if (process.env.NODE_ENV === 'test') {
+      completedOrders = Array.isArray(req.body?.completedOrders) ? req.body.completedOrders : [];
+      pendingOrders = Array.isArray(req.body?.pendingOrders) ? req.body.pendingOrders : [];
+      reviewStats = req.body?.reviewStats || null;
+    } else {
+      return res.status(503).json({ success: false, message: 'Chưa kết nối cơ sở dữ liệu đơn hàng.' });
+    }
+
     let settledNewCount = 0;
 
     if (Array.isArray(completedOrders)) {
@@ -2017,7 +2156,7 @@ exports.syncMyStoreSettlements = async (req, res) => {
     await store.save();
     await invalidateRestaurantCache(store._id.toString());
     if (settledNewCount > 0) {
-      emitStoreUpdate({ store, event: 'wallet.settled', includePublic: true, extra: { settledNewCount } });
+      emitStoreUpdate({ store, event: 'wallet.settled', includePublic: false, extra: { settledNewCount } });
     }
 
     return res.status(200).json({

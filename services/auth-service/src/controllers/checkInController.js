@@ -145,56 +145,61 @@ exports.claimDailyCheckIn = async (req, res) => {
     }
 
     const vn = getVietnamTime();
-    let checkInDoc = await DailyCheckIn.findOne({ userId, monthYear: vn.monthYear });
-    if (!checkInDoc) {
-      checkInDoc = new DailyCheckIn({
-        userId,
-        monthYear: vn.monthYear,
-        checkedInDays: [],
-        currentStreak: 0,
-        highestStreak: 0,
-        claimedMilestones: []
-      });
+    let existingDoc = await DailyCheckIn.findOne({ userId, monthYear: vn.monthYear });
+
+    if (existingDoc) {
+      const lastCheckInStr = toVNDateStr(existingDoc.lastCheckInDate);
+      if (existingDoc.checkedInDays.includes(vn.day) || lastCheckInStr === vn.dateStr) {
+        return res.status(400).json({
+          success: false,
+          message: 'Bạn đã điểm danh ngày hôm nay rồi! Hãy quay lại vào ngày mai nhé.'
+        });
+      }
     }
 
-    const lastCheckInStr = toVNDateStr(checkInDoc.lastCheckInDate);
+    // Tính toán chuỗi điểm danh liên tục (Streak)
+    const lastCheckInStr = existingDoc ? toVNDateStr(existingDoc.lastCheckInDate) : null;
+    const yesterdayStr = getYesterdayDateStr(vn.dateStr);
+    const newStreak = lastCheckInStr === yesterdayStr ? (existingDoc.currentStreak || 0) + 1 : 1;
+    const rewardCoins = newStreak > 7 ? 1000 : 500;
 
-    // Chặn điểm danh trùng nếu hôm nay đã điểm danh
-    if (checkInDoc.checkedInDays.includes(vn.day) || lastCheckInStr === vn.dateStr) {
+    let checkInDoc;
+    try {
+      checkInDoc = await DailyCheckIn.findOneAndUpdate(
+        {
+          userId,
+          monthYear: vn.monthYear,
+          checkedInDays: { $ne: vn.day }
+        },
+        {
+          $addToSet: { checkedInDays: vn.day },
+          $set: {
+            currentStreak: newStreak,
+            lastCheckInDate: vn.now
+          },
+          $max: { highestStreak: newStreak },
+          $inc: { totalCoinsEarned: rewardCoins }
+        },
+        { new: true, upsert: true, setDefaultsOnInsert: true }
+      );
+    } catch (dupErr) {
+      if (dupErr && dupErr.code === 11000) {
+        return res.status(400).json({
+          success: false,
+          message: 'Bạn đã điểm danh ngày hôm nay rồi! Hãy quay lại vào ngày mai nhé.'
+        });
+      }
+      throw dupErr;
+    }
+
+    if (!checkInDoc) {
       return res.status(400).json({
         success: false,
         message: 'Bạn đã điểm danh ngày hôm nay rồi! Hãy quay lại vào ngày mai nhé.'
       });
     }
 
-    // Tính toán chuỗi điểm danh liên tục (Streak)
-    const yesterdayStr = getYesterdayDateStr(vn.dateStr);
-    let newStreak = 1;
-    if (lastCheckInStr === yesterdayStr) {
-      newStreak = (checkInDoc.currentStreak || 0) + 1;
-    } else {
-      newStreak = 1; // Đứt chuỗi, bắt đầu lại chuỗi mới
-    }
-
-    // Quy tắc thưởng Xu:
-    // Ngày 1 - 7: nhận 500 Xu / ngày
-    // Streak trên 7 ngày (từ ngày thứ 8 trở đi): nhận 1.000 Xu / ngày
-    const rewardCoins = newStreak > 7 ? 1000 : 500;
-
-    // Cập nhật bản ghi điểm danh
-    if (!checkInDoc.checkedInDays.includes(vn.day)) {
-      checkInDoc.checkedInDays.push(vn.day);
-      checkInDoc.checkedInDays.sort((a, b) => a - b);
-    }
-    checkInDoc.currentStreak = newStreak;
-    if (newStreak > (checkInDoc.highestStreak || 0)) {
-      checkInDoc.highestStreak = newStreak;
-    }
-    checkInDoc.lastCheckInDate = vn.now;
-    checkInDoc.totalCoinsEarned = (checkInDoc.totalCoinsEarned || 0) + rewardCoins;
-    await checkInDoc.save();
-
-    // Tăng số xu cho User trong DB thật
+    // Tăng số xu cho User sau khi cập nhật nguyên tử bản ghi điểm danh thành công
     const updatedUser = await User.findByIdAndUpdate(
       userId,
       { $inc: { coins: rewardCoins } },
@@ -242,23 +247,32 @@ exports.claimMilestoneReward = async (req, res) => {
     }
 
     const vn = getVietnamTime();
-    const checkInDoc = await DailyCheckIn.findOne({ userId, monthYear: vn.monthYear });
-    if (!checkInDoc) {
-      return res.status(400).json({
-        success: false,
-        message: 'Bạn chưa có dữ liệu điểm danh tháng này.'
-      });
-    }
+    // Cập nhật nguyên tử mốc đã nhận trước khi cộng Xu để chặn race condition
+    const updatedCheckInDoc = await DailyCheckIn.findOneAndUpdate(
+      {
+        userId,
+        monthYear: vn.monthYear,
+        claimedMilestones: { $ne: targetMilestone },
+        [`checkedInDays.${targetMilestone - 1}`]: { $exists: true }
+      },
+      {
+        $addToSet: { claimedMilestones: targetMilestone }
+      },
+      { new: true }
+    );
 
-    const totalDays = checkInDoc.checkedInDays.length;
-    if (totalDays < targetMilestone) {
-      return res.status(400).json({
-        success: false,
-        message: `Chưa đạt điều kiện nhận thưởng. Bạn đã điểm danh ${totalDays}/${targetMilestone} ngày.`
-      });
-    }
-
-    if (checkInDoc.claimedMilestones.includes(targetMilestone)) {
+    if (!updatedCheckInDoc) {
+      const existing = await DailyCheckIn.findOne({ userId, monthYear: vn.monthYear });
+      if (!existing) {
+        return res.status(400).json({ success: false, message: 'Bạn chưa có dữ liệu điểm danh tháng này.' });
+      }
+      const totalDays = existing.checkedInDays.length;
+      if (totalDays < targetMilestone) {
+        return res.status(400).json({
+          success: false,
+          message: `Chưa đạt điều kiện nhận thưởng. Bạn đã điểm danh ${totalDays}/${targetMilestone} ngày.`
+        });
+      }
       return res.status(400).json({
         success: false,
         message: `Bạn đã nhận phần thưởng mốc ${targetMilestone} ngày của tháng này rồi!`
@@ -278,23 +292,17 @@ exports.claimMilestoneReward = async (req, res) => {
       updatedCoins = user?.coins || 0;
       rewardMessage = `Chúc mừng bạn đã nhận thưởng mốc ${targetMilestone} ngày: +${rewardCoins.toLocaleString('vi-VN')} Xu FoodFast!`;
     } else if (config.type === 'VOUCHER') {
-      // Mốc 25 ngày: Mở khóa Voucher GIAM30K độc quyền
       rewardMessage = `🎉 Chúc mừng bạn đã mở khóa thành công Voucher GIAM30K (Giảm ngay 30.000đ khi đặt món)!`;
       const user = await User.findById(userId).select('coins');
       updatedCoins = user?.coins || 0;
     }
-
-    // Đánh dấu mốc đã nhận
-    checkInDoc.claimedMilestones.push(targetMilestone);
-    checkInDoc.claimedMilestones.sort((a, b) => a - b);
-    await checkInDoc.save();
 
     return res.status(200).json({
       success: true,
       message: rewardMessage,
       data: {
         claimedMilestone: targetMilestone,
-        claimedMilestones: checkInDoc.claimedMilestones,
+        claimedMilestones: updatedCheckInDoc.claimedMilestones,
         newCoinsBalance: updatedCoins,
         rewardType: config.type,
         voucherCode: config.voucherCode || null
@@ -313,7 +321,9 @@ exports.claimMilestoneReward = async (req, res) => {
  */
 exports.verifyGiam30kEligibility = async (req, res) => {
   try {
-    const targetUserId = req.query.userId || req.user?.userId || req.user?.id;
+    const canQueryOther = Boolean(req.isInternalService || req.user?.role === 'ADMIN');
+    const authUserId = req.user?.userId || req.user?.id;
+    const targetUserId = canQueryOther ? (req.query.userId || authUserId) : authUserId;
     if (!targetUserId) {
       return res.status(200).json({ eligible: false });
     }

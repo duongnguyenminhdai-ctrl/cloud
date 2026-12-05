@@ -31,25 +31,46 @@ export default function Login() {
 
   const from = location.state?.from?.pathname || '/';
 
-  // Lắng nghe token hoặc lỗi từ Google OAuth callback
+  // Lắng nghe oauthCode (one-time code) hoặc lỗi từ Google OAuth callback và xóa sạch URL
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    const token = params.get('token');
+    const oauthCode = params.get('oauthCode');
     const authError = params.get('error');
 
     if (authError) {
       setError(decodeURIComponent(authError));
-    } else if (token) {
-      const name = params.get('name') || 'Người dùng Google';
-      const userEmail = params.get('email') || '';
-      const role = params.get('role') || 'CUSTOMER';
-      setSuccessMsg(`Chào mừng ${name}! Đăng nhập Google thành công.`);
-      loginWithToken(token, { name, email: userEmail, role });
-      setTimeout(() => {
-        navigate(from, { replace: true });
-      }, 800);
+      window.history.replaceState({}, document.title, location.pathname);
+    } else if (oauthCode) {
+      window.history.replaceState({}, document.title, location.pathname);
+      let cancelled = false;
+      (async () => {
+        try {
+          setLoading(true);
+          const res = await authApi.exchangeGoogleCode(oauthCode);
+          if (cancelled) return;
+          if (res.data?.success && res.data?.token) {
+            const userObj = res.data.user || { role: 'CUSTOMER' };
+            setSuccessMsg(`Chào mừng ${userObj.name || 'bạn'}! Đăng nhập Google thành công.`);
+            loginWithToken(res.data.token, userObj);
+            setTimeout(() => {
+              navigate(from, { replace: true });
+            }, 600);
+          } else {
+            setError(res.data?.message || 'Không thể hoàn tất đăng nhập Google');
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setError(err.response?.data?.message || 'Mã đăng nhập Google đã hết hạn hoặc không hợp lệ');
+          }
+        } finally {
+          if (!cancelled) setLoading(false);
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [location.search, loginWithToken, navigate, from]);
+  }, [location.search, location.pathname, loginWithToken, navigate, from]);
 
   const handleGoogleLogin = () => {
     setError(null);

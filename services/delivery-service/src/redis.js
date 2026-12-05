@@ -26,7 +26,6 @@ const clientOptions = {
 
 if (isTLS) {
   clientOptions.socket.tls = true;
-  clientOptions.socket.rejectUnauthorized = false;
 }
 
 const client = createClient(clientOptions);
@@ -64,12 +63,17 @@ if (process.env.NODE_ENV !== 'test') {
   connectRedis().catch(() => {});
 }
 
+function isRedisReady() {
+  if (!client) return false;
+  return client.isReady !== undefined ? Boolean(client.isReady) : Boolean(client.isOpen);
+}
+
 /**
  * Đọc dữ liệu từ Redis Cache theo Key (Fallback về Memory Cache nếu Redis không khả dụng)
  */
 async function getCache(key) {
   try {
-    if (client.isOpen) {
+    if (isRedisReady()) {
       const data = await client.get(key);
       return data ? JSON.parse(data) : null;
     }
@@ -93,7 +97,7 @@ async function getCache(key) {
  */
 async function setCache(key, value, ttlSeconds = 900) {
   try {
-    if (client.isOpen) {
+    if (isRedisReady()) {
       await client.set(key, JSON.stringify(value), { EX: ttlSeconds });
       return true;
     }

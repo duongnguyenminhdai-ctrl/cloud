@@ -1,28 +1,27 @@
 const nodemailer = require('nodemailer');
 
-const EMAIL_USER = process.env.EMAIL_USER || 'nguyenminhdaiduongtest1@gmail.com';
-const EMAIL_PASS = process.env.EMAIL_APP_PASS || process.env.EMAIL_APP_PASSWORD || 'nlqn ezsz ggjt wmnj';
+const EMAIL_USER = process.env.EMAIL_USER || '';
+const EMAIL_PASS = process.env.EMAIL_APP_PASS || process.env.EMAIL_APP_PASSWORD || '';
 
 // Google Apps Script Webhook URL (Bảo mật: Đọc từ biến môi trường, không lưu cứng trên Git)
 const GOOGLE_SCRIPT_WEBHOOK_URL = process.env.GOOGLE_SCRIPT_WEBHOOK_URL;
 const GOOGLE_SCRIPT_SECRET = process.env.GOOGLE_SCRIPT_SECRET;
 
-// Khởi tạo Transporter Gmail SMTP dự phòng với cổng 465 (SSL)
-const transporter = nodemailer.createTransport({
-  host: 'smtp.gmail.com',
-  port: 465,
-  secure: true,
-  auth: {
-    user: EMAIL_USER,
-    pass: EMAIL_PASS
-  },
-  tls: {
-    rejectUnauthorized: false
-  },
-  connectionTimeout: 4000,
-  greetingTimeout: 4000,
-  socketTimeout: 5000
-});
+// Khởi tạo Transporter Gmail SMTP dự phòng với cổng 465 (SSL) khi có cấu hình
+const transporter = EMAIL_USER && EMAIL_PASS
+  ? nodemailer.createTransport({
+      host: 'smtp.gmail.com',
+      port: 465,
+      secure: true,
+      auth: {
+        user: EMAIL_USER,
+        pass: EMAIL_PASS
+      },
+      connectionTimeout: 4000,
+      greetingTimeout: 4000,
+      socketTimeout: 5000
+    })
+  : null;
 
 /**
  * Sinh ngẫu nhiên chuỗi OTP 6 chữ số (100000 - 999999)
@@ -150,6 +149,11 @@ async function sendOTPEmail(email, otp, type = 'REGISTER') {
   }
 
   // 2. Dự phòng: Gửi qua Nodemailer SMTP nếu Webhook gặp sự cố
+  if (!transporter) {
+    console.warn(`[Mailer] ⚠️ Chưa cấu hình EMAIL_USER/EMAIL_APP_PASS để gửi OTP tới [${email}]`);
+    return { success: false, error: 'SMTP_NOT_CONFIGURED' };
+  }
+
   try {
     const info = await Promise.race([
       transporter.sendMail(mailOptions),
@@ -157,7 +161,7 @@ async function sendOTPEmail(email, otp, type = 'REGISTER') {
         setTimeout(() => reject(new Error('SMTP_TIMEOUT: Cloud firewall blocked outbound SMTP connection')), 4500)
       )
     ]);
-    console.log(`[Mailer] 📧 [SMTP 465] Đã gửi mã OTP [${otp}] tới [${email}] (Loại: ${type}) - MessageId: ${info.messageId}`);
+    console.log(`[Mailer] 📧 [SMTP 465] Đã gửi mã OTP tới [${email}] (Loại: ${type}) - MessageId: ${info.messageId}`);
     return { success: true, messageId: info.messageId, via: 'smtp' };
   } catch (err) {
     console.warn(`[Mailer] ⚠️ Không thể kết nối SMTP để gửi email tới [${email}]: ${err.message}`);

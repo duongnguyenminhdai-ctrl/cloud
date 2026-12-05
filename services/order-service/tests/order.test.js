@@ -1,4 +1,13 @@
 const request = require('supertest');
+const crypto = require('crypto');
+
+const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+function signTestJwt(payload) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, ...payload })).toString('base64url');
+  const sig = crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
 
 // 1. Mocking RabbitMQ và Model Order
 jest.mock('../src/rabbitmq', () => ({
@@ -41,6 +50,9 @@ const Order = require('../src/models/Order');
 const app = require('../app');
 
 describe('Order Service - Unit Tests (Jest + Supertest)', () => {
+  const custToken = signTestJwt({ userId: 'cust_456', role: 'CUSTOMER' });
+  const otherToken = signTestJwt({ userId: 'other_999', role: 'CUSTOMER' });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -49,6 +61,14 @@ describe('Order Service - Unit Tests (Jest + Supertest)', () => {
   // 1. Test POST /api/v1/orders
   // ---------------------------------------------------------------------------
   describe('POST /api/v1/orders', () => {
+    it('Từ chối 401 nếu chưa đăng nhập', async () => {
+      const res = await request(app)
+        .post('/api/v1/orders')
+        .send({ restaurantId: 'rest_123', items: [{ name: 'Burger Bò', price: 50000, quantity: 2 }] });
+
+      expect(res.statusCode).toBe(401);
+    });
+
     it('Tạo đơn thành công (201) và kiểm tra publish event RabbitMQ order.created đúng format', async () => {
       const orderPayload = {
         restaurantId: 'rest_123',
@@ -60,6 +80,7 @@ describe('Order Service - Unit Tests (Jest + Supertest)', () => {
 
       const res = await request(app)
         .post('/api/v1/orders')
+        .set('Authorization', `Bearer ${custToken}`)
         .send(orderPayload);
 
       expect(res.statusCode).toBe(201);
@@ -91,6 +112,7 @@ describe('Order Service - Unit Tests (Jest + Supertest)', () => {
 
       const res = await request(app)
         .post('/api/v1/orders')
+        .set('Authorization', `Bearer ${custToken}`)
         .send(invalidPayload);
 
       expect(res.statusCode).toBe(400);
@@ -104,15 +126,24 @@ describe('Order Service - Unit Tests (Jest + Supertest)', () => {
   // 2. Test GET /api/v1/orders/:orderId
   // ---------------------------------------------------------------------------
   describe('GET /api/v1/orders/:orderId', () => {
-    it('Lấy thông tin đơn hàng hiện tại thành công (200)', async () => {
+    it('Lấy thông tin đơn hàng hiện tại thành công (200) và chặn 403 người khác', async () => {
       Order.findById.mockResolvedValue({
         _id: '65f111222333444555666777',
+        customerId: 'cust_456',
+        restaurantId: 'rest_123',
         status: 'CONFIRMED',
         totalPrice: 100000,
         items: [{ name: 'Burger Bò', price: 50000, quantity: 2 }]
       });
 
-      const res = await request(app).get('/api/v1/orders/65f111222333444555666777');
+      const forbiddenRes = await request(app)
+        .get('/api/v1/orders/65f111222333444555666777')
+        .set('Authorization', `Bearer ${otherToken}`);
+      expect(forbiddenRes.statusCode).toBe(403);
+
+      const res = await request(app)
+        .get('/api/v1/orders/65f111222333444555666777')
+        .set('Authorization', `Bearer ${custToken}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);

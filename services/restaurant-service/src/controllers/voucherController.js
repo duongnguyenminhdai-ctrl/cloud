@@ -199,27 +199,47 @@ exports.applyVoucher = async (req, res) => {
       }
     }
 
-    // 2.4.1 Kiểm tra độc quyền voucher điểm danh 25 ngày: GIAM30K
+    // 2.4.1 Kiểm tra quyền sở hữu voucher riêng của user (SORRY-*, THANKYOU-*) và GIAM30K
+    const currentUserId = req.user?.userId || req.user?.id || null;
+    if (voucher.user_id) {
+      if (!currentUserId || String(voucher.user_id) !== String(currentUserId)) {
+        return res.status(currentUserId ? 403 : 401).json({
+          success: false,
+          message: currentUserId
+            ? 'Mã giảm giá này chỉ áp dụng riêng cho tài khoản được cấp.'
+            : 'Vui lòng đăng nhập để sử dụng mã giảm giá cá nhân.'
+        });
+      }
+    }
+
+    // Kiểm tra độc quyền voucher điểm danh 25 ngày: GIAM30K
     if (voucher.code === 'GIAM30K') {
       const authHeader = req.headers.authorization;
-      const currentUserId = req.user?.userId || req.user?.id || req.body?.user_id;
+      if (!currentUserId) {
+        return res.status(401).json({
+          success: false,
+          message: 'Vui lòng đăng nhập để kiểm tra điều kiện áp dụng mã GIAM30K.'
+        });
+      }
       let isEligible = false;
 
-      if (currentUserId) {
-        try {
-          const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
-          const axios = require('axios');
-          const verifyRes = await axios.get(
-            `${authUrl}/api/v1/auth/checkin/verify-giam30k-eligibility?userId=${currentUserId}`,
-            {
-              headers: authHeader ? { Authorization: authHeader } : {},
-              timeout: 4000
-            }
-          );
-          isEligible = Boolean(verifyRes.data?.eligible);
-        } catch (authErr) {
-          console.warn('[Voucher] Lỗi xác thực GIAM30K qua auth-service:', authErr.message);
-        }
+      try {
+        const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
+        const internalKey = process.env.INTERNAL_SERVICE_SECRET || process.env.JWT_SECRET || '';
+        const axios = require('axios');
+        const verifyRes = await axios.get(
+          `${authUrl}/api/v1/auth/checkin/verify-giam30k-eligibility?userId=${encodeURIComponent(currentUserId)}`,
+          {
+            headers: {
+              ...(authHeader ? { Authorization: authHeader } : {}),
+              ...(internalKey ? { 'x-internal-service-key': internalKey } : {})
+            },
+            timeout: 4000
+          }
+        );
+        isEligible = Boolean(verifyRes.data?.eligible);
+      } catch (authErr) {
+        console.warn('[Voucher] Lỗi xác thực GIAM30K qua auth-service:', authErr.message);
       }
 
       if (!isEligible) {
@@ -232,9 +252,10 @@ exports.applyVoucher = async (req, res) => {
 
     // 2.5 Kiểm tra số lượng còn lại bằng Redis (Concurrency Control / Race Condition Prevention)
     const redisQuotaKey = `voucher:quota:${voucher.code}`;
+    let decrementedAtomicallyInMongo = false;
 
     // Đảm bảo quota đã có trong Redis
-    if (client && client.isOpen) {
+    if (client && (client.isReady !== undefined ? client.isReady : client.isOpen)) {
       const exists = await client.exists(redisQuotaKey);
       if (!exists) {
         const initialQuota = Math.max(0, voucher.usage_limit - voucher.used_count);
@@ -251,9 +272,43 @@ exports.applyVoucher = async (req, res) => {
           message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
         });
       }
+      if (remaining === null) {
+        if (typeof Voucher.findOneAndUpdate === 'function') {
+          const updated = await Voucher.findOneAndUpdate(
+            { _id: voucher._id, $expr: { $lt: ['$used_count', '$usage_limit'] } },
+            { $inc: { used_count: 1 } },
+            { new: true }
+          );
+          if (!updated) {
+            return res.status(400).json({
+              success: false,
+              message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
+            });
+          }
+          decrementedAtomicallyInMongo = true;
+        } else if (voucher.used_count >= voucher.usage_limit) {
+          return res.status(400).json({
+            success: false,
+            message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
+          });
+        }
+      }
     } else {
-      // Fallback về kiểm tra Database khi Redis offline
-      if (voucher.used_count >= voucher.usage_limit) {
+      // Fallback nguyên tử trên MongoDB khi Redis offline
+      if (typeof Voucher.findOneAndUpdate === 'function') {
+        const updated = await Voucher.findOneAndUpdate(
+          { _id: voucher._id, $expr: { $lt: ['$used_count', '$usage_limit'] } },
+          { $inc: { used_count: 1 } },
+          { new: true }
+        );
+        if (!updated) {
+          return res.status(400).json({
+            success: false,
+            message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
+          });
+        }
+        decrementedAtomicallyInMongo = true;
+      } else if (voucher.used_count >= voucher.usage_limit) {
         return res.status(400).json({
           success: false,
           message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
@@ -276,8 +331,10 @@ exports.applyVoucher = async (req, res) => {
     discountAmount = Math.min(discountAmount, total);
     const finalTotal = Math.max(0, total - discountAmount);
 
-    // Cập nhật số lượt dùng trong MongoDB
-    await Voucher.updateOne({ _id: voucher._id }, { $inc: { used_count: 1 } });
+    // Cập nhật số lượt dùng trong MongoDB nếu chưa cộng nguyên tử ở fallback Redis offline
+    if (!decrementedAtomicallyInMongo) {
+      await Voucher.updateOne({ _id: voucher._id }, { $inc: { used_count: 1 } });
+    }
     emitVoucherUpdate('applied', voucher);
 
     return res.status(200).json({
@@ -468,11 +525,11 @@ exports.adminGetVouchers = async (req, res) => {
 
     const query = {};
 
-    if (search && search.trim()) {
-      const cleanSearch = search.trim();
+    if (typeof search === 'string' && search.trim()) {
+      const escapedSearch = search.trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       query.$or = [
-        { code: { $regex: cleanSearch, $options: 'i' } },
-        { title: { $regex: cleanSearch, $options: 'i' } }
+        { code: { $regex: escapedSearch, $options: 'i' } },
+        { title: { $regex: escapedSearch, $options: 'i' } }
       ];
     }
 
@@ -491,11 +548,13 @@ exports.adminGetVouchers = async (req, res) => {
     }
 
     if (city_code && city_code !== 'ALL') {
-      query.$or = [{ city_code: city_code.toLowerCase().trim() }, { city_code: 'ALL' }];
+      query.$or = [{ city_code: String(city_code).toLowerCase().trim() }, { city_code: 'ALL' }];
     }
 
+    const ALLOWED_VOUCHER_SORT = new Set(['createdAt', 'code', 'discount_value', 'used_count', 'usage_limit', 'end_date', 'is_active']);
+    const safeSortBy = ALLOWED_VOUCHER_SORT.has(sortBy) ? sortBy : 'createdAt';
     const sort = {};
-    sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
+    sort[safeSortBy] = sortOrder === 'asc' ? 1 : -1;
 
     const [vouchers, total] = await Promise.all([
       Voucher.find(query)
@@ -766,7 +825,7 @@ exports.adminDeleteVoucher = async (req, res) => {
     emitVoucherUpdate('deleted', voucher);
 
     // Dọn sạch key trong Redis Cache
-    if (client && client.isOpen) {
+    if (client && (client.isReady !== undefined ? client.isReady : client.isOpen)) {
       try {
         await client.del(`voucher:quota:${code}`);
         console.log(`[voucherController] 🧹 Đã dọn dẹp Redis key [voucher:quota:${code}]`);
@@ -1065,7 +1124,7 @@ exports.merchantDeleteVoucher = async (req, res) => {
     await Voucher.findByIdAndDelete(voucher._id);
     emitVoucherUpdate('deleted', voucher, store);
 
-    if (client && client.isOpen) {
+    if (client && (client.isReady !== undefined ? client.isReady : client.isOpen)) {
       try {
         await client.del(`voucher:quota:${code}`);
       } catch {}

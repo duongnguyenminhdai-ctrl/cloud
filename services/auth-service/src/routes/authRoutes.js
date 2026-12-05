@@ -2,7 +2,12 @@ const express = require('express');
 const router = express.Router();
 const authController = require('../controllers/authController');
 const checkInController = require('../controllers/checkInController');
-const { verifyToken, requireAdmin } = require('../middlewares/authMiddleware');
+const {
+  verifyToken,
+  requireAdmin,
+  verifyInternalServiceOrAdmin,
+  verifyInternalServiceOrToken
+} = require('../middlewares/authMiddleware');
 const { authRateLimiter, otpRateLimiter } = require('../middlewares/securityMiddleware');
 
 // 1. Gửi mã OTP (đăng ký hoặc quên mật khẩu) - Chống DoS OTP
@@ -63,6 +68,13 @@ router.get(
 router.post(
   ['/google', '/auth/google', '/api/auth/google', '/api/v1/auth/google', '/google/credential', '/auth/google/credential', '/api/auth/google/credential', '/api/v1/auth/google/credential'],
   authController.googleCredentialLogin
+);
+
+// 9b. Đổi OAuth one-time code lấy JWT + thông tin user (tránh đặt JWT lên URL redirect)
+router.post(
+  ['/google/exchange', '/auth/google/exchange', '/api/auth/google/exchange', '/api/v1/auth/google/exchange'],
+  authRateLimiter,
+  authController.googleExchangeCode
 );
 
 // -----------------------------------------------------------------------------
@@ -186,6 +198,7 @@ router.get(
 
 router.post(
   ['/coins/reward', '/auth/coins/reward', '/api/auth/coins/reward', '/api/v1/auth/coins/reward'],
+  verifyInternalServiceOrAdmin,
   authController.rewardCoins
 );
 
@@ -251,6 +264,7 @@ router.post(
 
 router.get(
   ['/checkin/verify-giam30k-eligibility', '/auth/checkin/verify-giam30k-eligibility', '/api/auth/checkin/verify-giam30k-eligibility', '/api/v1/auth/checkin/verify-giam30k-eligibility'],
+  verifyInternalServiceOrToken,
   checkInController.verifyGiam30kEligibility
 );
 

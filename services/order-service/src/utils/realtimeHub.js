@@ -23,7 +23,8 @@ function subscribe(req, res, filters = {}) {
     customerId: filters.customerId ? String(filters.customerId) : null,
     restaurantId: filters.restaurantId ? String(filters.restaurantId) : null,
     orderId: filters.orderId ? String(filters.orderId) : null,
-    roomCode: filters.roomCode ? String(filters.roomCode).toUpperCase() : null
+    roomCode: filters.roomCode ? String(filters.roomCode).toUpperCase() : null,
+    isAdmin: Boolean(filters.isAdmin)
   };
   clients.add(client);
 
@@ -89,7 +90,7 @@ function emitOrderEvent(eventName, order = {}) {
     const matchOrder = client.orderId && orderId && client.orderId === orderId;
     const matchCustomer = client.customerId && customerId && client.customerId === customerId;
     const matchRestaurant = client.restaurantId && restaurantId && client.restaurantId === restaurantId;
-    const isWildcard = !client.orderId && !client.customerId && !client.restaurantId;
+    const isWildcard = Boolean(client.isAdmin) && !client.orderId && !client.customerId && !client.restaurantId;
 
     if (!isWildcard && !matchOrder && !matchCustomer && !matchRestaurant) {
       continue;
@@ -125,12 +126,8 @@ function emitGroupOrderEvent(roomCode, eventName, data = {}) {
 
   let delivered = 0;
   for (const client of Array.from(clients)) {
-    // If client is subscribed to a room, must match roomCode
-    if (client.roomCode && client.roomCode !== upperCode) {
-      continue;
-    }
-    // If client is subscribed specifically to order/customer/store stream (not group room), skip
-    if (!client.roomCode && (client.orderId || client.customerId || client.restaurantId)) {
+    // Chỉ gửi tới client đã đăng ký đúng roomCode của phòng đặt nhóm
+    if (!client.roomCode || client.roomCode !== upperCode) {
       continue;
     }
 

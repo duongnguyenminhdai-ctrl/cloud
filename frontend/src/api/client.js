@@ -154,6 +154,18 @@ export const authApi = {
       throw err;
     }
   },
+  exchangeGoogleCode: async (code) => {
+    try {
+      return await apiClient.post(buildUrl(AUTH_SERVICE_URL, '/auth/google/exchange'), { code });
+    } catch (err) {
+      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !AUTH_SERVICE_URL) {
+        try {
+          return await axios.post('http://localhost:3005/api/v1/auth/google/exchange', { code });
+        } catch {}
+      }
+      throw err;
+    }
+  },
   getProfile: async () => {
     try {
       return await apiClient.get(buildUrl(AUTH_SERVICE_URL, '/auth/profile'));
@@ -1094,13 +1106,6 @@ export const buildStreamUrl = (service, path, queryParams = {}) => {
       url.searchParams.set(k, String(v));
     }
   });
-
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
-    if (token && !url.searchParams.has('token')) {
-      url.searchParams.set('token', token);
-    }
-  }
 
   return url.toString();
 };

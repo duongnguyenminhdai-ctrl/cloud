@@ -44,6 +44,15 @@ async function startDeliverySimulation(orderId, options = {}) {
 
   console.log(`[delivery-service] 🚀 Khởi tạo bản ghi giao hàng cho đơn [${cleanOrderId}]...`);
 
+  // Idempotency guard: Tránh tạo trùng bản ghi Delivery khi nhận cả payment.success và order.paid
+  if (typeof Delivery.findOne === 'function') {
+    const existingDelivery = await Delivery.findOne({ $or: [{ orderId: cleanOrderId }, { order_id: cleanOrderId }] });
+    if (existingDelivery && existingDelivery._id) {
+      console.log(`[delivery-service] ⏭️ Đã tồn tại chuyến giao cho đơn [${cleanOrderId}], bỏ qua event trùng lặp.`);
+      return existingDelivery;
+    }
+  }
+
   // =========================================================================
   // BƯỚC 1: Nhận sự kiện (0s) -> FINDING_DRIVER ("Tìm tài xế")
   // =========================================================================

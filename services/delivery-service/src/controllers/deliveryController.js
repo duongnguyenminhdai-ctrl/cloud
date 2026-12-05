@@ -1,12 +1,56 @@
+const mongoose = require('mongoose');
 const Delivery = require('../models/Delivery');
 const {
   findDeliveryByAnyId,
   acceptDeliveryJob,
   pickUpDeliveryJob,
   completeDeliveryJob,
-  updateDeliveryLocation
+  updateDeliveryLocation,
+  VALID_TRANSITIONS
 } = require('../services/deliveryStateMachine');
 const { calculateShippingFee } = require('../utils/pricingEngine');
+
+async function canTrackOrderDelivery(user, orderId, delivery) {
+  const userId = user && (user.userId || user.id || user._id);
+  const role = String(user?.role || user?.userRole || '').toUpperCase();
+  if (!userId) return { allowed: false, status: 401, message: 'Vui lòng đăng nhập để theo dõi giao hàng' };
+  if (role === 'ADMIN') return { allowed: true };
+  if (role === 'DRIVER' && (!delivery?.driver_id || String(delivery.driver_id) === String(userId))) {
+    return { allowed: true };
+  }
+
+  if (mongoose.connection && mongoose.connection.readyState === 1) {
+    const orderDb = mongoose.connection.useDb('order_db');
+    const orderFilters = [{ _id: String(orderId) }];
+    if (mongoose.isValidObjectId(orderId)) {
+      orderFilters.push({ _id: new mongoose.Types.ObjectId(String(orderId)) });
+    }
+    const order = await orderDb.collection('orders').findOne({ $or: orderFilters });
+    if (order) {
+      if (String(order.customerId) === String(userId)) {
+        return { allowed: true };
+      }
+      if (order.restaurantId) {
+        const restDb = mongoose.connection.useDb('restaurant_db');
+        const restFilters = [{ _id: String(order.restaurantId) }];
+        if (mongoose.isValidObjectId(order.restaurantId)) {
+          restFilters.push({ _id: new mongoose.Types.ObjectId(String(order.restaurantId)) });
+        }
+        const uid = String(userId).trim();
+        const matchedStore = await restDb.collection('restaurants').findOne({
+          $and: [
+            { $or: restFilters },
+            { $or: [{ ownerId: uid }, { staff: { $elemMatch: { userId: uid, status: 'ACTIVE' } } }] }
+          ]
+        });
+        if (matchedStore) return { allowed: true };
+      }
+    }
+    return { allowed: false, status: 403, message: 'Bạn không có quyền theo dõi lộ trình đơn hàng này' };
+  }
+
+  return { allowed: true };
+}
 
 /**
  * 1. Theo dõi tiến trình giao hàng theo order_id (GET /api/v1/deliveries/track/:order_id)
@@ -21,6 +65,14 @@ exports.trackDelivery = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: `Chưa có thông tin chuyến giao hàng cho đơn hàng: ${orderId}`
+      });
+    }
+
+    const access = await canTrackOrderDelivery(req.user, orderId, delivery);
+    if (!access.allowed) {
+      return res.status(access.status).json({
+        success: false,
+        message: access.message
       });
     }
 
@@ -48,7 +100,11 @@ exports.getDeliveryByOrderId = exports.trackDelivery;
 exports.acceptDelivery = async (req, res) => {
   try {
     const id = req.params.id;
-    const updated = await acceptDeliveryJob(id, req.body || {});
+    const driverPayload = {
+      ...(req.body || {}),
+      userId: req.user?.userId || req.user?.id || req.user?._id
+    };
+    const updated = await acceptDeliveryJob(id, driverPayload);
 
     return res.status(200).json({
       success: true,
@@ -71,7 +127,10 @@ exports.acceptDelivery = async (req, res) => {
 exports.pickUpDelivery = async (req, res) => {
   try {
     const id = req.params.id;
-    const updated = await pickUpDeliveryJob(id);
+    const updated = await pickUpDeliveryJob(id, {
+      userId: req.user?.userId || req.user?.id,
+      role: req.user?.role || req.user?.userRole
+    });
 
     return res.status(200).json({
       success: true,
@@ -94,7 +153,12 @@ exports.pickUpDelivery = async (req, res) => {
 exports.completeDelivery = async (req, res) => {
   try {
     const id = req.params.id;
-    const updated = await completeDeliveryJob(id);
+    const updated = await completeDeliveryJob(id, {
+      driverContext: {
+        userId: req.user?.userId || req.user?.id,
+        role: req.user?.role || req.user?.userRole
+      }
+    });
 
     return res.status(200).json({
       success: true,
@@ -126,7 +190,10 @@ exports.updateLocation = async (req, res) => {
       });
     }
 
-    const updated = await updateDeliveryLocation(id, lat, lng);
+    const updated = await updateDeliveryLocation(id, lat, lng, {
+      userId: req.user?.userId || req.user?.id,
+      role: req.user?.role || req.user?.userRole
+    });
 
     return res.status(200).json({
       success: true,
@@ -146,13 +213,20 @@ exports.updateLocation = async (req, res) => {
 };
 
 /**
- * 6. Lấy danh sách tất cả các chuyến giao hàng (GET /api/v1/deliveries)
+ * 6. Lấy danh sách tất cả các chuyến giao hàng (GET /api/v1/deliveries - Admin Only + Phân trang)
  */
 exports.getAllDeliveries = async (req, res) => {
   try {
-    const deliveries = await Delivery.find().sort({ created_at: -1, createdAt: -1 });
+    const limit = Math.min(Math.max(1, Number(req.query?.limit) || 50), 100);
+    const page = Math.max(1, Number(req.query?.page) || 1);
+    const skip = (page - 1) * limit;
+
+    const query = Delivery.find().sort({ created_at: -1, createdAt: -1 });
+    const deliveries = typeof query.skip === 'function' ? await query.skip(skip).limit(limit) : await query;
     return res.status(200).json({
       success: true,
+      page,
+      limit,
       count: deliveries.length,
       data: deliveries
     });
@@ -173,7 +247,32 @@ exports.updateDeliveryStatus = async (req, res) => {
     const { orderId } = req.params;
     const { status, driverName } = req.body;
 
-    const updateFields = { updated_at: new Date() };
+    if (status && !Object.prototype.hasOwnProperty.call(VALID_TRANSITIONS, status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Trạng thái giao hàng không hợp lệ: ${status}`
+      });
+    }
+
+    const existing = await Delivery.findOne({ $or: [{ order_id: orderId }, { orderId }] });
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: `Không tìm thấy chuyến giao hàng cho đơn: ${orderId}`
+      });
+    }
+
+    if (status && existing.status && status !== existing.status) {
+      const allowedNext = VALID_TRANSITIONS[existing.status] || [];
+      if (!allowedNext.includes(status)) {
+        return res.status(409).json({
+          success: false,
+          message: `Không thể chuyển trạng thái giao hàng từ ${existing.status} sang ${status}`
+        });
+      }
+    }
+
+    const updateFields = { updated_at: new Date(), updatedAt: new Date() };
     if (status) updateFields.status = status;
     if (driverName) {
       updateFields.driver_name = driverName;
@@ -181,22 +280,15 @@ exports.updateDeliveryStatus = async (req, res) => {
     }
 
     const updatedDelivery = await Delivery.findOneAndUpdate(
-      { $or: [{ order_id: orderId }, { orderId }] },
+      { _id: existing._id, status: existing.status },
       updateFields,
       { new: true, runValidators: true }
     );
 
-    if (!updatedDelivery) {
-      return res.status(404).json({
-        success: false,
-        message: `Không tìm thấy chuyến giao hàng cho đơn: ${orderId}`
-      });
-    }
-
     return res.status(200).json({
       success: true,
       message: 'Cập nhật trạng thái giao hàng thành công!',
-      data: updatedDelivery
+      data: updatedDelivery || existing
     });
   } catch (error) {
     return res.status(400).json({
@@ -213,16 +305,23 @@ exports.updateDeliveryStatus = async (req, res) => {
 exports.getShippingFee = async (req, res) => {
   try {
     const rawDistance = req.method === 'POST' ? req.body.distanceKm : (req.query.distanceKm || req.query.distance);
-    const distanceKm = Number(rawDistance !== undefined ? rawDistance : 2.0);
+    const parsedDistance = Number(rawDistance !== undefined ? rawDistance : 2.0);
+    const distanceKm = !Number.isNaN(parsedDistance) && parsedDistance >= 0 ? Math.min(parsedDistance, 50) : 2.0;
 
     const lat = Number(req.query.lat || req.body?.lat || req.query.latitude || req.body?.latitude || 10.78);
     const lng = Number(req.query.lng || req.body?.lng || req.query.longitude || req.body?.longitude || 106.70);
 
-    const mockParams = {
-      hour: req.query.mock_hour || req.body?.mock_hour || req.query.hour || req.body?.hour || req.headers['x-mock-hour'],
-      simulate_rain: req.query.simulate_rain !== undefined ? req.query.simulate_rain : (req.body?.simulate_rain !== undefined ? req.body?.simulate_rain : req.headers['x-simulate-rain']),
-      isRaining: req.query.isRaining !== undefined ? req.query.isRaining : req.body?.isRaining
-    };
+    // Chỉ cho phép tham số mô phỏng khi ở môi trường dev/test hoặc bật rõ ENABLE_PRICING_MOCK=true
+    const allowMockOverrides =
+      process.env.NODE_ENV !== 'production' || process.env.ENABLE_PRICING_MOCK === 'true';
+
+    const mockParams = allowMockOverrides
+      ? {
+          hour: req.query.mock_hour || req.body?.mock_hour || req.query.hour || req.body?.hour || req.headers['x-mock-hour'],
+          simulate_rain: req.query.simulate_rain !== undefined ? req.query.simulate_rain : (req.body?.simulate_rain !== undefined ? req.body?.simulate_rain : req.headers['x-simulate-rain']),
+          isRaining: req.query.isRaining !== undefined ? req.query.isRaining : req.body?.isRaining
+        }
+      : {};
 
     const feeCalculation = await calculateShippingFee({
       distanceKm,

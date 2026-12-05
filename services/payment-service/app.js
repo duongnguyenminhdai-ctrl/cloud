@@ -8,6 +8,7 @@ const paymentRoutes = require('./src/routes/paymentRoutes');
 const { sanitizeNoSql, securityHeaders } = require('./src/middlewares/securityMiddleware');
 
 const app = express();
+app.set('trust proxy', 1);
 const SERVICE_NAME = 'payment-service';
 
 // Middleware

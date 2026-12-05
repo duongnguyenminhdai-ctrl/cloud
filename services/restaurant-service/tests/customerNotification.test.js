@@ -28,6 +28,7 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
     req.user = { userId: 'user_123', name: 'Nguyễn Văn Test', role: 'USER' };
     next();
   },
+  optionalAuth: (req, res, next) => next(),
   requireAdmin: (req, res, next) => next()
 }));
 

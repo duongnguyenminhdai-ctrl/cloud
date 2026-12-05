@@ -1,4 +1,13 @@
 const request = require('supertest');
+const crypto = require('crypto');
+
+const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+function signTestJwt(payload) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, ...payload })).toString('base64url');
+  const sig = crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
 
 // Mock Models và RabbitMQ
 jest.mock('../src/rabbitmq', () => ({
@@ -48,6 +57,9 @@ const { publishEvent, DEFAULT_EXCHANGE } = require('../src/rabbitmq');
 const { startDeliverySimulation } = require('../src/workers/deliveryWorker');
 
 describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
+  const custToken = signTestJwt({ userId: 'cust_driver_test_1', role: 'CUSTOMER' });
+  const driverToken = signTestJwt({ userId: '65f999999999999999999999', role: 'DRIVER' });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -66,7 +78,9 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
         current_location: { lat: 10.7769, lng: 106.7009 }
       });
 
-      const res = await request(app).get('/api/v1/deliveries/track/order_test_driver_777');
+      const res = await request(app)
+        .get('/api/v1/deliveries/track/order_test_driver_777')
+        .set('Authorization', `Bearer ${custToken}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
@@ -77,7 +91,9 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
     it('Báo lỗi 404 nếu không tìm thấy thông tin chuyến giao', async () => {
       Delivery.findOne.mockResolvedValue(null);
 
-      const res = await request(app).get('/api/v1/deliveries/track/order_not_found');
+      const res = await request(app)
+        .get('/api/v1/deliveries/track/order_not_found')
+        .set('Authorization', `Bearer ${custToken}`);
 
       expect(res.statusCode).toBe(404);
       expect(res.body.success).toBe(false);
@@ -88,6 +104,16 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
   // 2. PATCH /api/v1/deliveries/:id/accept (Tài xế nhận cuốc)
   // ---------------------------------------------------------------------------
   describe('PATCH /api/v1/deliveries/:id/accept', () => {
+    it('Chặn 401/403 nếu khách hàng thường hoặc chưa đăng nhập gọi API tài xế', async () => {
+      const unauth = await request(app).patch('/api/v1/deliveries/order_test_driver_777/accept');
+      expect(unauth.statusCode).toBe(401);
+
+      const forbidden = await request(app)
+        .patch('/api/v1/deliveries/order_test_driver_777/accept')
+        .set('Authorization', `Bearer ${custToken}`);
+      expect(forbidden.statusCode).toBe(403);
+    });
+
     it('Tài xế nhận cuốc: chuyển FINDING_DRIVER sang DRIVER_ASSIGNED và phát event RabbitMQ (200)', async () => {
       Delivery.findOneAndUpdate.mockResolvedValue({
         _id: '65f1234567890abcdef12345',
@@ -101,6 +127,7 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
 
       const res = await request(app)
         .patch('/api/v1/deliveries/order_test_driver_777/accept')
+        .set('Authorization', `Bearer ${driverToken}`)
         .send({
           driver_name: 'Nguyễn Văn Tài Xế Thực',
           driver_phone: '0933 888 999',
@@ -134,7 +161,9 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
         status: 'DELIVERING'
       });
 
-      const res = await request(app).patch('/api/v1/deliveries/order_test_driver_777/pick-up');
+      const res = await request(app)
+        .patch('/api/v1/deliveries/order_test_driver_777/pick-up')
+        .set('Authorization', `Bearer ${driverToken}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
@@ -162,7 +191,9 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
         status: 'COMPLETED'
       });
 
-      const res = await request(app).patch('/api/v1/deliveries/order_test_driver_777/complete');
+      const res = await request(app)
+        .patch('/api/v1/deliveries/order_test_driver_777/complete')
+        .set('Authorization', `Bearer ${driverToken}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
@@ -199,6 +230,7 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
 
       const res = await request(app)
         .patch('/api/v1/deliveries/order_test_driver_777/location')
+        .set('Authorization', `Bearer ${driverToken}`)
         .send({ lat: 10.7788, lng: 106.7022 });
 
       expect(res.statusCode).toBe(200);
@@ -209,6 +241,7 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
     it('Báo lỗi 400 nếu truyền tọa độ không hợp lệ', async () => {
       const res = await request(app)
         .patch('/api/v1/deliveries/order_test_driver_777/location')
+        .set('Authorization', `Bearer ${driverToken}`)
         .send({ lat: 'khong_phai_so', lng: 106.7022 });
 
       expect(res.statusCode).toBe(400);

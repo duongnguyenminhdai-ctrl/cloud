@@ -32,7 +32,9 @@ async function updateOrderDirectly(orderId, status, driverInfo = null) {
       if (driverInfo) {
         updateData.driver_info = driverInfo;
       }
-      const query = mongoose.isValidObjectId(orderId) ? { _id: orderId } : { orderId: orderId.toString() };
+      const query = mongoose.isValidObjectId(orderId)
+        ? { _id: new mongoose.Types.ObjectId(String(orderId)) }
+        : { orderId: orderId.toString() };
       await orderDb.collection('orders').updateOne(query, { $set: updateData });
       console.log(`[delivery-service] 🔄 [DB Sync] Đã đồng bộ Order [${orderId}] sang [${status}]`);
     }
@@ -75,6 +77,24 @@ async function findDeliveryByAnyId(idOrOrderId) {
   return null;
 }
 
+function buildDeliveryIdQuery(cleanId) {
+  return (mongoose.isValidObjectId(cleanId) && cleanId.length === 24)
+    ? { $or: [{ _id: cleanId }, { orderId: cleanId }, { order_id: cleanId }] }
+    : { orderId: cleanId };
+}
+
+function buildDriverOwnershipFilter(driverContext) {
+  if (!driverContext || !driverContext.userId || String(driverContext.role || '').toUpperCase() === 'ADMIN') {
+    return {};
+  }
+  const uid = String(driverContext.userId);
+  const driverMatches = [{ driver_id: null }, { driver_id: { $exists: false } }, { driver_id: uid }];
+  if (mongoose.isValidObjectId(uid)) {
+    driverMatches.push({ driver_id: new mongoose.Types.ObjectId(uid) });
+  }
+  return { $or: driverMatches };
+}
+
 /**
  * 1. Chuyển trạng thái sang DRIVER_ASSIGNED khi tài xế nhận cuốc (PATCH /api/v1/deliveries/:id/accept)
  */
@@ -83,7 +103,10 @@ async function acceptDeliveryJob(idOrOrderId, driverData = {}) {
   const driverName = driverData.name || driverData.driver_name || driverData.driverName || DEFAULT_SIMULATED_DRIVER.name;
   const driverPhone = driverData.phone || driverData.driver_phone || driverData.driverPhone || DEFAULT_SIMULATED_DRIVER.phone;
   const driverVehicle = driverData.vehicle || driverData.driver_vehicle || driverData.driverVehicle || DEFAULT_SIMULATED_DRIVER.vehicle;
-  const driverId = driverData.driver_id || driverData.driverId || null;
+  const rawDriverId = driverData.userId || driverData.driver_id || driverData.driverId || null;
+  const driverId = rawDriverId && mongoose.isValidObjectId(String(rawDriverId))
+    ? new mongoose.Types.ObjectId(String(rawDriverId))
+    : null;
 
   const driverInfoObj = {
     name: driverName,
@@ -91,28 +114,43 @@ async function acceptDeliveryJob(idOrOrderId, driverData = {}) {
     phone: driverPhone
   };
 
-  const query = (mongoose.isValidObjectId(cleanId) && cleanId.length === 24)
-    ? { $or: [{ _id: cleanId }, { orderId: cleanId }, { order_id: cleanId }] }
-    : { orderId: cleanId };
+  const existing = await findDeliveryByAnyId(cleanId);
+  if (existing && existing.status && !['PENDING', 'FINDING_DRIVER'].includes(existing.status)) {
+    const error = new Error(`Không thể nhận cuốc từ trạng thái ${existing.status}`);
+    error.statusCode = 409;
+    throw error;
+  }
 
-  const updatedDelivery = await Delivery.findOneAndUpdate(
-    query,
-    {
-      status: 'DRIVER_ASSIGNED',
-      driver_id: driverId,
-      driver_name: driverName,
-      driverName: driverName,
-      driver_phone: driverPhone,
-      driver_vehicle: driverVehicle,
-      driverInfo: driverInfoObj,
-      updated_at: new Date(),
-      updatedAt: new Date()
-    }
-  );
+  const baseQuery = buildDeliveryIdQuery(cleanId);
+  const isLiveDb = mongoose.connection && mongoose.connection.readyState === 1;
+  const query = isLiveDb
+    ? { $and: [baseQuery, { status: { $in: ['PENDING', 'FINDING_DRIVER'] } }] }
+    : baseQuery;
+
+  const updatePayload = {
+    status: 'DRIVER_ASSIGNED',
+    driver_id: driverId,
+    driver_name: driverName,
+    driverName: driverName,
+    driver_phone: driverPhone,
+    driver_vehicle: driverVehicle,
+    driverInfo: driverInfoObj,
+    updated_at: new Date(),
+    updatedAt: new Date()
+  };
+
+  const updatedDelivery = isLiveDb
+    ? await Delivery.findOneAndUpdate(query, updatePayload, { new: true })
+    : await Delivery.findOneAndUpdate(query, updatePayload);
 
   if (!updatedDelivery) {
-    const error = new Error(`Không tìm thấy chuyến giao hàng: ${idOrOrderId}`);
-    error.statusCode = 404;
+    if (!existing) {
+      const error = new Error(`Không tìm thấy chuyến giao hàng: ${idOrOrderId}`);
+      error.statusCode = 404;
+      throw error;
+    }
+    const error = new Error(`Không thể nhận cuốc từ trạng thái ${existing.status}`);
+    error.statusCode = 409;
     throw error;
   }
 
@@ -137,24 +175,58 @@ async function acceptDeliveryJob(idOrOrderId, driverData = {}) {
 /**
  * 2. Chuyển trạng thái sang DELIVERING khi tài xế lấy món (PATCH /api/v1/deliveries/:id/pick-up)
  */
-async function pickUpDeliveryJob(idOrOrderId) {
+async function pickUpDeliveryJob(idOrOrderId, driverContext = null) {
   const cleanId = (idOrOrderId || '').toString().trim();
-  const query = (mongoose.isValidObjectId(cleanId) && cleanId.length === 24)
-    ? { $or: [{ _id: cleanId }, { orderId: cleanId }, { order_id: cleanId }] }
-    : { orderId: cleanId };
-
-  const updatedDelivery = await Delivery.findOneAndUpdate(
-    query,
-    {
-      status: 'DELIVERING',
-      updated_at: new Date(),
-      updatedAt: new Date()
+  const existing = await findDeliveryByAnyId(cleanId);
+  if (existing) {
+    if (existing.status && existing.status !== 'DRIVER_ASSIGNED') {
+      const error = new Error(`Không thể chuyển sang DELIVERING từ trạng thái ${existing.status}`);
+      error.statusCode = 409;
+      throw error;
     }
-  );
+    if (
+      driverContext?.userId &&
+      String(driverContext.role || '').toUpperCase() !== 'ADMIN' &&
+      existing.driver_id &&
+      String(existing.driver_id) !== String(driverContext.userId)
+    ) {
+      const error = new Error('Bạn không phải tài xế được phân công cho chuyến giao này');
+      error.statusCode = 403;
+      throw error;
+    }
+  }
+
+  const baseQuery = buildDeliveryIdQuery(cleanId);
+  const driverFilter = buildDriverOwnershipFilter(driverContext);
+  const isLiveDb = mongoose.connection && mongoose.connection.readyState === 1;
+  const query = isLiveDb
+    ? {
+        $and: [
+          baseQuery,
+          { status: 'DRIVER_ASSIGNED' },
+          ...(Object.keys(driverFilter).length ? [driverFilter] : [])
+        ]
+      }
+    : baseQuery;
+
+  const updatePayload = {
+    status: 'DELIVERING',
+    updated_at: new Date(),
+    updatedAt: new Date()
+  };
+
+  const updatedDelivery = isLiveDb
+    ? await Delivery.findOneAndUpdate(query, updatePayload, { new: true })
+    : await Delivery.findOneAndUpdate(query, updatePayload);
 
   if (!updatedDelivery) {
-    const error = new Error(`Không tìm thấy chuyến giao hàng: ${idOrOrderId}`);
-    error.statusCode = 404;
+    if (!existing) {
+      const error = new Error(`Không tìm thấy chuyến giao hàng: ${idOrOrderId}`);
+      error.statusCode = 404;
+      throw error;
+    }
+    const error = new Error(`Không thể chuyển sang DELIVERING từ trạng thái ${existing.status} hoặc không đúng tài xế nhận cuốc`);
+    error.statusCode = 409;
     throw error;
   }
 
@@ -181,23 +253,56 @@ async function pickUpDeliveryJob(idOrOrderId) {
 async function completeDeliveryJob(idOrOrderId, options = {}) {
   const cleanId = (idOrOrderId || '').toString().trim();
   const targetStatus = options.status || 'COMPLETED';
-
-  const query = (mongoose.isValidObjectId(cleanId) && cleanId.length === 24)
-    ? { $or: [{ _id: cleanId }, { orderId: cleanId }, { order_id: cleanId }] }
-    : { orderId: cleanId };
-
-  const updatedDelivery = await Delivery.findOneAndUpdate(
-    query,
-    {
-      status: targetStatus,
-      updated_at: new Date(),
-      updatedAt: new Date()
+  const existing = await findDeliveryByAnyId(cleanId);
+  if (existing) {
+    if (existing.status && !['DRIVER_ASSIGNED', 'PICKED_UP', 'DELIVERING'].includes(existing.status)) {
+      const error = new Error(`Không thể hoàn tất đơn từ trạng thái ${existing.status}`);
+      error.statusCode = 409;
+      throw error;
     }
-  );
+    if (
+      options.driverContext?.userId &&
+      String(options.driverContext.role || '').toUpperCase() !== 'ADMIN' &&
+      existing.driver_id &&
+      String(existing.driver_id) !== String(options.driverContext.userId)
+    ) {
+      const error = new Error('Bạn không phải tài xế được phân công cho chuyến giao này');
+      error.statusCode = 403;
+      throw error;
+    }
+  }
+
+  const baseQuery = buildDeliveryIdQuery(cleanId);
+  const driverFilter = buildDriverOwnershipFilter(options.driverContext);
+  const isLiveDb = mongoose.connection && mongoose.connection.readyState === 1;
+  const query = isLiveDb
+    ? {
+        $and: [
+          baseQuery,
+          { status: { $in: ['DRIVER_ASSIGNED', 'PICKED_UP', 'DELIVERING'] } },
+          ...(Object.keys(driverFilter).length ? [driverFilter] : [])
+        ]
+      }
+    : baseQuery;
+
+  const updatePayload = {
+    status: targetStatus,
+    updated_at: new Date(),
+    updatedAt: new Date()
+  };
+
+  const updatedDelivery = isLiveDb
+    ? await Delivery.findOneAndUpdate(query, updatePayload, { new: true })
+    : await Delivery.findOneAndUpdate(query, updatePayload);
 
   if (!updatedDelivery) {
-    const error = new Error(`Không tìm thấy chuyến giao hàng: ${idOrOrderId}`);
-    error.statusCode = 404;
+    if (!existing) {
+      const error = new Error(`Không tìm thấy chuyến giao hàng: ${idOrOrderId}`);
+      error.statusCode = 404;
+      throw error;
+    }
+    const error = new Error(`Không thể hoàn tất đơn từ trạng thái ${existing.status} hoặc không đúng tài xế nhận cuốc`);
+    error.statusCode = 409;
     throw error;
   }
 
@@ -235,7 +340,7 @@ async function completeDeliveryJob(idOrOrderId, options = {}) {
 /**
  * 4. Cập nhật tọa độ GPS thời gian thực (PATCH /api/v1/deliveries/:id/location)
  */
-async function updateDeliveryLocation(idOrOrderId, lat, lng) {
+async function updateDeliveryLocation(idOrOrderId, lat, lng, driverContext = null) {
   const cleanId = (idOrOrderId || '').toString().trim();
   const numLat = Number(lat);
   const numLng = Number(lng);
@@ -246,21 +351,25 @@ async function updateDeliveryLocation(idOrOrderId, lat, lng) {
     throw error;
   }
 
-  const query = (mongoose.isValidObjectId(cleanId) && cleanId.length === 24)
-    ? { $or: [{ _id: cleanId }, { orderId: cleanId }, { order_id: cleanId }] }
-    : { orderId: cleanId };
+  const baseQuery = buildDeliveryIdQuery(cleanId);
+  const driverFilter = buildDriverOwnershipFilter(driverContext);
+  const isLiveDb = mongoose.connection && mongoose.connection.readyState === 1;
+  const query = isLiveDb && Object.keys(driverFilter).length
+    ? { $and: [baseQuery, driverFilter] }
+    : baseQuery;
 
-  const updatedDelivery = await Delivery.findOneAndUpdate(
-    query,
-    {
-      current_location: {
-        lat: numLat,
-        lng: numLng
-      },
-      updated_at: new Date(),
-      updatedAt: new Date()
-    }
-  );
+  const updatePayload = {
+    current_location: {
+      lat: numLat,
+      lng: numLng
+    },
+    updated_at: new Date(),
+    updatedAt: new Date()
+  };
+
+  const updatedDelivery = isLiveDb
+    ? await Delivery.findOneAndUpdate(query, updatePayload, { new: true })
+    : await Delivery.findOneAndUpdate(query, updatePayload);
 
   if (!updatedDelivery) {
     const error = new Error(`Không tìm thấy chuyến giao hàng: ${idOrOrderId}`);

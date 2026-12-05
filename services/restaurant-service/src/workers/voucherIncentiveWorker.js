@@ -14,6 +14,8 @@ const { emitStoreUpdate, broadcastAdminEvent, emitUserEvent } = require('../util
 async function startVoucherIncentiveWorker() {
   console.log('[Voucher Worker] 🚀 Đang khởi động Voucher Incentive Worker lắng nghe [review.submitted]...');
 
+  const crypto = require('crypto');
+
   const handleReviewEvent = async (data) => {
     try {
       const { user_id, store_id, rating, review_id } = data;
@@ -21,7 +23,19 @@ async function startVoucherIncentiveWorker() {
 
       console.log(`[Voucher Worker] 🔔 Nhận sự kiện review.submitted: Đánh giá ${numRating} sao từ user [${user_id}] cho quán [${store_id}]`);
 
-      const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
+      // Idempotency guard: Nếu sự kiện có review_id và đã phát voucher rồi thì bỏ qua
+      const dedupCodePrefix = review_id ? String(review_id).replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase() : null;
+      if (review_id && typeof Voucher.findOne === 'function') {
+        const already = await Voucher.findOne({
+          user_id: user_id || null,
+          code: { $in: [`SORRY-${dedupCodePrefix}`, `THANKYOU-${dedupCodePrefix}`] }
+        });
+        if (already) {
+          return;
+        }
+      }
+
+      const randomSuffix = dedupCodePrefix || crypto.randomBytes(3).toString('hex').toUpperCase();
 
       // Trường hợp 1: rating <= 2 (Đánh giá thấp / Không hài lòng) -> Tặng voucher SORRY-XXXXXX giảm 20%
       if (numRating <= 2) {

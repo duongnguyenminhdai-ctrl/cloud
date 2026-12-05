@@ -6,6 +6,7 @@ const { publishEvent } = require('../rabbitmq');
 const { invalidateRestaurantCache } = require('../config/redis');
 const { emitStoreUpdate, emitUserEvent } = require('../utils/realtimeHub');
 const { uploadToCloudinary } = require('../utils/cloudinary');
+const { MANAGER_ROLES, requireStoreAccess } = require('../utils/storeAccess');
 
 /**
  * Hàm hỗ trợ cộng 1.000 Xu cho người dùng (Thực hiện trực tiếp trên Atlas auth_db hoặc qua API)
@@ -34,9 +35,13 @@ async function creditUserCoins(userId, amount = 1000, reason = 'REVIEW_REWARD', 
 
   try {
     const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
+    const internalKey = process.env.INTERNAL_SERVICE_SECRET || process.env.JWT_SECRET || '';
     const resp = await fetch(`${authUrl}/api/v1/auth/coins/reward`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(internalKey ? { 'x-internal-service-key': internalKey } : {})
+      },
       body: JSON.stringify({ userId, amount, reason, orderId })
     });
     const data = await resp.json();
@@ -66,7 +71,13 @@ exports.createReview = async (req, res) => {
       images,
       purchasedItem
     } = req.body;
-    const userId = (req.user && (req.user.userId || req.user.id)) || req.body.user_id || 'guest_user';
+    const userId = req.user && (req.user.userId || req.user.id);
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        message: 'Vui lòng đăng nhập để gửi đánh giá đơn hàng.'
+      });
+    }
     const authorName = (req.user && req.user.name) || userName || 'Khách hàng FoodFast';
     const authorAvatar = (req.user && req.user.avatar) || userAvatar || '';
 
@@ -75,6 +86,28 @@ exports.createReview = async (req, res) => {
         success: false,
         message: 'Vui lòng cung cấp đầy đủ: order_id, store_id, rating (1-5 sao)'
       });
+    }
+
+    // Khi kết nối DB thật, xác minh đơn hàng thuộc userId, store_id và đã hoàn tất DELIVERED
+    if (mongoose.connection && mongoose.connection.readyState === 1) {
+      if (!mongoose.isValidObjectId(order_id)) {
+        return res.status(400).json({ success: false, message: 'Mã đơn hàng không hợp lệ.' });
+      }
+      const orderDb = mongoose.connection.useDb('order_db');
+      const ordersCol = orderDb.collection('orders');
+      const realOrder = await ordersCol.findOne({ _id: new mongoose.Types.ObjectId(order_id) });
+      if (!realOrder) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng để đánh giá.' });
+      }
+      if (String(realOrder.customerId) !== String(userId)) {
+        return res.status(403).json({ success: false, message: 'Bạn chỉ được đánh giá đơn hàng do chính mình đặt.' });
+      }
+      if (String(realOrder.restaurantId) !== String(store_id)) {
+        return res.status(400).json({ success: false, message: 'Đơn hàng không khớp với quán ăn được đánh giá.' });
+      }
+      if (!['DELIVERED', 'COMPLETED'].includes(String(realOrder.status || '').toUpperCase())) {
+        return res.status(400).json({ success: false, message: 'Chỉ được đánh giá sau khi đơn hàng đã giao thành công.' });
+      }
     }
 
     const numRating = Number(rating);
@@ -328,7 +361,10 @@ exports.getStoreReviews = async (req, res) => {
 exports.toggleLikeReview = async (req, res) => {
   try {
     const { reviewId } = req.params;
-    const userId = (req.user && (req.user.userId || req.user.id)) || req.body.user_id || 'anonymous';
+    const userId = req.user && (req.user.userId || req.user.id);
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để thao tác.' });
+    }
 
     const review = await Review.findById(reviewId);
     if (!review) {
@@ -373,6 +409,9 @@ exports.toggleLikeReview = async (req, res) => {
  */
 exports.replyReview = async (req, res) => {
   try {
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+
     const { reviewId } = req.params;
     const { comment } = req.body;
 
@@ -386,6 +425,13 @@ exports.replyReview = async (req, res) => {
     const review = await Review.findById(reviewId);
     if (!review) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy đánh giá' });
+    }
+
+    if (String(review.store_id) !== String(access.store._id)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Bạn không có quyền phản hồi đánh giá của quán khác.'
+      });
     }
 
     review.sellerReply = {
