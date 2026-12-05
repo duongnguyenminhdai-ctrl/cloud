@@ -18,7 +18,7 @@ const JWT_SECRET = resolveJwtSecret();
 /**
  * Hàm giải mã và xác thực JWT HS256 chuẩn Native Node.js (chống Timing Attacks & không phụ thuộc external lib)
  */
-function verifyJwtToken(token, secret = JWT_SECRET) {
+function verifyJwtToken(token, secret = resolveJwtSecret()) {
   try {
     if (!token || typeof token !== 'string') return null;
     const parts = token.split('.');
@@ -108,11 +108,34 @@ const optionalAuth = (req, res, next) => {
   next();
 };
 
+function signInternalServiceToken(secret = resolveJwtSecret()) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      userId: 'internal_service',
+      role: 'INTERNAL',
+      iss: 'foodfast-internal',
+      exp: Math.floor(Date.now() / 1000) + 60
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+  return `${header}.${payload}.${sig}`;
+}
+
+function buildInternalServiceHeaders(extra = {}) {
+  const headers = { ...extra, 'x-internal-token': signInternalServiceToken() };
+  const secret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
+  if (secret) {
+    headers['x-internal-secret'] = secret;
+  }
+  return headers;
+}
+
 /**
- * Cho phép truy cập bằng khóa nội bộ liên dịch vụ (x-internal-secret) HOẶC JWT hợp lệ
+ * Cho phép truy cập bằng khóa nội bộ liên dịch vụ (x-internal-secret / x-internal-token) HOẶC JWT hợp lệ
  */
 const verifyTokenOrInternal = (req, res, next) => {
-  const configuredSecret = process.env.INTERNAL_API_SECRET ? String(process.env.INTERNAL_API_SECRET).trim() : '';
+  const configuredSecret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
   const providedSecret = req.headers['x-internal-secret'] ? String(req.headers['x-internal-secret']).trim() : '';
 
   if (configuredSecret && providedSecret) {
@@ -125,6 +148,16 @@ const verifyTokenOrInternal = (req, res, next) => {
     }
   }
 
+  const internalToken = req.headers['x-internal-token'] ? String(req.headers['x-internal-token']).trim() : '';
+  if (internalToken) {
+    const decoded = verifyJwtToken(internalToken, resolveJwtSecret());
+    if (decoded && decoded.role === 'INTERNAL' && decoded.iss === 'foodfast-internal') {
+      req.isInternal = true;
+      req.user = decoded;
+      return next();
+    }
+  }
+
   return verifyToken(req, res, next);
 };
 
@@ -133,6 +166,8 @@ module.exports = {
   verifyTokenOrInternal,
   optionalAuth,
   verifyJwtToken,
+  signInternalServiceToken,
+  buildInternalServiceHeaders,
   resolveJwtSecret,
   JWT_SECRET
 };

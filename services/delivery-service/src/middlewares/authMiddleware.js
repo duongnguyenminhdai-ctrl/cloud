@@ -15,7 +15,7 @@ function resolveJwtSecret(env = process.env) {
 
 const JWT_SECRET = resolveJwtSecret();
 
-function verifyJwtToken(token, secret = JWT_SECRET) {
+function verifyJwtToken(token, secret = resolveJwtSecret()) {
   try {
     if (!token || typeof token !== 'string') return null;
     const parts = token.split('.');
@@ -69,8 +69,31 @@ const verifyToken = (req, res, next) => {
   next();
 };
 
+function signInternalServiceToken(secret = resolveJwtSecret()) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      userId: 'internal_service',
+      role: 'INTERNAL',
+      iss: 'foodfast-internal',
+      exp: Math.floor(Date.now() / 1000) + 60
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+  return `${header}.${payload}.${sig}`;
+}
+
+function buildInternalServiceHeaders(extra = {}) {
+  const headers = { ...extra, 'x-internal-token': signInternalServiceToken() };
+  const secret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
+  if (secret) {
+    headers['x-internal-secret'] = secret;
+  }
+  return headers;
+}
+
 const verifyDriverOrInternal = (req, res, next) => {
-  const configuredSecret = process.env.INTERNAL_API_SECRET ? String(process.env.INTERNAL_API_SECRET).trim() : '';
+  const configuredSecret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
   const providedSecret = req.headers['x-internal-secret'] ? String(req.headers['x-internal-secret']).trim() : '';
 
   if (configuredSecret && providedSecret) {
@@ -79,6 +102,16 @@ const verifyDriverOrInternal = (req, res, next) => {
     if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
       req.isInternal = true;
       req.user = { userId: 'internal_service', role: 'INTERNAL' };
+      return next();
+    }
+  }
+
+  const internalToken = req.headers['x-internal-token'] ? String(req.headers['x-internal-token']).trim() : '';
+  if (internalToken) {
+    const decoded = verifyJwtToken(internalToken, resolveJwtSecret());
+    if (decoded && decoded.role === 'INTERNAL' && decoded.iss === 'foodfast-internal') {
+      req.isInternal = true;
+      req.user = decoded;
       return next();
     }
   }
@@ -99,6 +132,8 @@ module.exports = {
   verifyToken,
   verifyDriverOrInternal,
   verifyJwtToken,
+  signInternalServiceToken,
+  buildInternalServiceHeaders,
   resolveJwtSecret,
   JWT_SECRET
 };

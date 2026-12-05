@@ -444,7 +444,17 @@ const restaurantSchema = new mongoose.Schema(
     ]
   },
   {
-    timestamps: true
+    timestamps: true,
+    toJSON: {
+      transform: (_doc, ret) => {
+        if (ret && ret.wallet && typeof ret.wallet === 'object') {
+          const hasPin = Boolean(ret.wallet.walletPinHash);
+          ret.wallet = { ...ret.wallet, hasPin };
+          delete ret.wallet.walletPinHash;
+        }
+        return ret;
+      }
+    }
   }
 );
 

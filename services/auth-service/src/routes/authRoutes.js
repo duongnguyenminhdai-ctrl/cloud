@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const authController = require('../controllers/authController');
 const checkInController = require('../controllers/checkInController');
-const { verifyToken, requireAdmin, verifyInternalOrAdmin } = require('../middlewares/authMiddleware');
+const { verifyToken, requireAdmin, verifyInternalOrAdmin, verifyTokenOrInternal } = require('../middlewares/authMiddleware');
 const { authRateLimiter, otpRateLimiter } = require('../middlewares/securityMiddleware');
 
 // 1. Gửi mã OTP (đăng ký hoặc quên mật khẩu) - Chống DoS OTP
@@ -185,14 +185,20 @@ router.get(
 );
 
 router.post(
-  ['/coins/reward', '/auth/coins/reward', '/api/auth/coins/reward', '/api/v1/auth/coins/reward'],
+  ['/coins/reward', '/auth/coins/reward', '/api/auth/coins/reward', '/api/v1/auth/coins/reward', '/coins/internal/refund', '/auth/coins/internal/refund', '/api/v1/auth/coins/internal/refund'],
   verifyInternalOrAdmin,
   authController.rewardCoins
 );
 
 router.post(
   ['/coins/deduct', '/auth/coins/deduct', '/api/auth/coins/deduct', '/api/v1/auth/coins/deduct'],
-  verifyToken,
+  verifyTokenOrInternal,
+  authController.deductCoins
+);
+
+router.post(
+  ['/coins/internal/deduct', '/auth/coins/internal/deduct', '/api/auth/coins/internal/deduct', '/api/v1/auth/coins/internal/deduct'],
+  verifyInternalOrAdmin,
   authController.deductCoins
 );
 
@@ -252,6 +258,7 @@ router.post(
 
 router.get(
   ['/checkin/verify-giam30k-eligibility', '/auth/checkin/verify-giam30k-eligibility', '/api/auth/checkin/verify-giam30k-eligibility', '/api/v1/auth/checkin/verify-giam30k-eligibility'],
+  verifyTokenOrInternal,
   checkInController.verifyGiam30kEligibility
 );
 

@@ -2,6 +2,29 @@ const Order = require('../models/Order');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 const { subscribe, emitOrderEvent } = require('../utils/realtimeHub');
 const { calculateMerchantSettlement } = require('../utils/settlementEngine');
+const { buildInternalServiceHeaders } = require('../middlewares/authMiddleware');
+
+function isCloudProduction() {
+  return Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
+}
+
+function getRestaurantServiceUrl() {
+  if (process.env.RESTAURANT_SERVICE_URL) return process.env.RESTAURANT_SERVICE_URL.replace(/\/+$/, '');
+  return isCloudProduction()
+    ? 'https://food-delivery-restaurant-service-cdna.onrender.com'
+    : 'http://localhost:3001';
+}
+
+function getAuthServiceUrl() {
+  if (process.env.AUTH_SERVICE_URL) return process.env.AUTH_SERVICE_URL.replace(/\/+$/, '');
+  return isCloudProduction()
+    ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+    : 'http://localhost:3005';
+}
+
+function getInternalTimeoutMs() {
+  return process.env.NODE_ENV === 'test' ? 3500 : 25000;
+}
 
 /**
  * Hàm helper kiểm tra độ tương đồng tên món ăn (cho ưu đãi vòng quay Roulette)
@@ -48,10 +71,10 @@ function nameSimilarityMatch(nameA, nameB) {
  */
 async function fetchRouletteSession(sessionId) {
   if (!sessionId || typeof fetch !== 'function') return null;
-  const restaurantUrl = process.env.RESTAURANT_SERVICE_URL || 'http://localhost:3001';
+  const restaurantUrl = getRestaurantServiceUrl();
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
+    const timeoutId = setTimeout(() => controller.abort(), getInternalTimeoutMs());
     const resp = await fetch(`${restaurantUrl}/api/v1/restaurants/roulette/session/${sessionId}`, {
       headers: { Accept: 'application/json' },
       signal: controller.signal
@@ -72,10 +95,10 @@ async function fetchRouletteSession(sessionId) {
  */
 async function consumeRouletteSession(sessionId, { orderId, userId, menuItemId, orderItemName }) {
   if (!sessionId || typeof fetch !== 'function') return false;
-  const restaurantUrl = process.env.RESTAURANT_SERVICE_URL || 'http://localhost:3001';
+  const restaurantUrl = getRestaurantServiceUrl();
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
+    const timeoutId = setTimeout(() => controller.abort(), getInternalTimeoutMs());
     const resp = await fetch(`${restaurantUrl}/api/v1/restaurants/roulette/session/${sessionId}/consume`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -102,11 +125,10 @@ async function creditUserCoins(userId, amount = 2000, reason = 'ROULETTE_DOUBLE_
   if (!userId || amount <= 0 || typeof fetch !== 'function') return null;
 
   try {
-    const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
-    const headers = { 'Content-Type': 'application/json' };
-    if (process.env.INTERNAL_API_SECRET) {
-      headers['x-internal-secret'] = process.env.INTERNAL_API_SECRET;
-    }
+    const authUrl = getAuthServiceUrl();
+    const headers = buildInternalServiceHeaders({ 'Content-Type': 'application/json' });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), getInternalTimeoutMs());
     const resp = await fetch(`${authUrl}/api/v1/auth/coins/reward`, {
       method: 'POST',
       headers,
@@ -115,8 +137,10 @@ async function creditUserCoins(userId, amount = 2000, reason = 'ROULETTE_DOUBLE_
         amount,
         reason,
         orderId: orderId ? String(orderId) : null
-      })
+      }),
+      signal: controller.signal
     });
+    clearTimeout(timeoutId);
     if (resp.ok) {
       const data = await resp.json();
       return data?.coins;
@@ -141,10 +165,10 @@ async function rewardRouletteCoinsIfEligible() {
  */
 async function fetchStoreDetails(restaurantId) {
   if (!restaurantId || typeof fetch !== 'function') return null;
-  const restaurantUrl = process.env.RESTAURANT_SERVICE_URL || 'http://localhost:3001';
+  const restaurantUrl = getRestaurantServiceUrl();
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
+    const timeoutId = setTimeout(() => controller.abort(), getInternalTimeoutMs());
     const resp = await fetch(`${restaurantUrl}/api/v1/restaurants/${encodeURIComponent(String(restaurantId))}`, {
       headers: { Accept: 'application/json' },
       signal: controller.signal
@@ -156,6 +180,197 @@ async function fetchStoreDetails(restaurantId) {
     }
   } catch {}
   return null;
+}
+
+const VALID_PAYMENT_METHODS = ['VNPAY', 'COD'];
+const MIN_BASE_SHIPPING_FEE = 16000;
+
+/**
+ * Đối chiếu danh sách món ăn với thực đơn gốc từ restaurant-service để chống sửa giá (Price Tampering)
+ */
+function sanitizeMenuItemsAgainstStore(items, storeData) {
+  const storeMenu = Array.isArray(storeData?.menuItems)
+    ? storeData.menuItems
+    : Array.isArray(storeData?.menu)
+    ? storeData.menu
+    : null;
+
+  return (items || []).map((item) => {
+    let verifiedUnitPrice = Number(item.price) || 0;
+    if (storeMenu && storeMenu.length > 0) {
+      const itemIdStr = String(item.menuItemId || item._id || '');
+      const itemNameLower = String(item.name || '').trim().toLowerCase();
+      const matchedDish = storeMenu.find(
+        (m) =>
+          (itemIdStr && String(m._id || m.menuItemId || '') === itemIdStr) ||
+          (itemNameLower && String(m.name || '').trim().toLowerCase() === itemNameLower)
+      );
+      if (matchedDish && Number(matchedDish.price) >= 0) {
+        const sizeExtra = Math.max(0, Number(item.selectedSize?.price) || 0);
+        const toppingsExtra = Array.isArray(item.selectedToppings)
+          ? item.selectedToppings.reduce((s, t) => s + Math.max(0, Number(t?.price) || 0), 0)
+          : 0;
+        const baseMenuPrice = Number(matchedDish.price) + sizeExtra + toppingsExtra;
+        verifiedUnitPrice = Math.max(baseMenuPrice, verifiedUnitPrice);
+      }
+    }
+    return {
+      ...item,
+      price: verifiedUnitPrice,
+      quantity: Number(item.quantity) || 1
+    };
+  });
+}
+
+/**
+ * Xác thực & trừ nguyên tử lượt Voucher qua API nội bộ restaurant-service (Fail-Closed)
+ */
+async function redeemVoucherInternal({ voucherCode, cartTotal, storeId, userId, authHeader }) {
+  if (!voucherCode || typeof fetch !== 'function') {
+    return { ok: false, status: 503, message: 'Dịch vụ xác thực mã giảm giá hiện không khả dụng.' };
+  }
+  const restaurantUrl = getRestaurantServiceUrl();
+  try {
+    const headers = buildInternalServiceHeaders({ 'Content-Type': 'application/json' });
+    if (authHeader) {
+      headers.Authorization = authHeader;
+    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), getInternalTimeoutMs());
+    const resp = await fetch(`${restaurantUrl}/api/v1/vouchers/internal/redeem`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        voucher_code: String(voucherCode).trim().toUpperCase(),
+        cart_total: Number(cartTotal) || 0,
+        store_id: storeId ? String(storeId) : null,
+        user_id: userId ? String(userId) : null
+      }),
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+    const payload = await resp.json().catch(() => ({}));
+    if (resp.ok && payload?.success && payload?.data) {
+      return { ok: true, data: payload.data };
+    }
+    return {
+      ok: false,
+      status: resp.status >= 400 && resp.status < 600 ? resp.status : 400,
+      message: payload?.message || 'Mã giảm giá không hợp lệ hoặc không thể áp dụng.'
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      message: 'Không thể kết nối dịch vụ kiểm tra mã giảm giá: ' + err.message
+    };
+  }
+}
+
+/**
+ * Hoàn trả lại 1 lượt Voucher qua API nội bộ restaurant-service khi hủy đơn / lỗi tạo đơn
+ */
+async function releaseVoucherInternal(voucherCode) {
+  if (!voucherCode || typeof fetch !== 'function') return false;
+  const restaurantUrl = getRestaurantServiceUrl();
+  try {
+    const headers = buildInternalServiceHeaders({ 'Content-Type': 'application/json' });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), getInternalTimeoutMs());
+    const resp = await fetch(`${restaurantUrl}/api/v1/vouchers/internal/release`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ voucher_code: String(voucherCode).trim().toUpperCase() }),
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+    return Boolean(resp && resp.ok);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Trừ nguyên tử số Xu tích lũy của khách qua API nội bộ auth-service (Fail-Closed)
+ */
+async function deductCoinsInternal({ userId, amount, orderId = null }) {
+  const cleanAmount = Math.floor(Number(amount) || 0);
+  if (!userId || cleanAmount <= 0 || typeof fetch !== 'function') {
+    return { ok: false, status: 400, message: 'Yêu cầu trừ Xu không hợp lệ.' };
+  }
+  const authUrl = getAuthServiceUrl();
+  try {
+    const headers = buildInternalServiceHeaders({ 'Content-Type': 'application/json' });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), getInternalTimeoutMs());
+    const resp = await fetch(`${authUrl}/api/v1/auth/coins/internal/deduct`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        userId: String(userId),
+        amount: cleanAmount,
+        orderId: orderId ? String(orderId) : null
+      }),
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+    const payload = await resp.json().catch(() => ({}));
+    if (resp.ok && payload?.success) {
+      return {
+        ok: true,
+        deductedAmount: Number(payload.deductedAmount) || cleanAmount,
+        coins: payload.coins
+      };
+    }
+    return {
+      ok: false,
+      status: resp.status >= 400 && resp.status < 600 ? resp.status : 400,
+      message: payload?.message || 'Số dư Xu không đủ hoặc không thể trừ Xu.'
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      message: 'Không thể kết nối Auth Service để kiểm tra số dư Xu: ' + err.message
+    };
+  }
+}
+
+/**
+ * Hoàn trả idempotent cả Xu lẫn lượt Voucher khi đơn hàng chuyển sang CANCELLED
+ */
+async function refundOrderBenefitsIfNeeded(orderDoc, reason = 'ORDER_CANCELLED') {
+  if (!orderDoc) return false;
+  const coinsToRefund = Math.max(0, Math.floor(Number(orderDoc.coinDiscount) || 0));
+  const vCode = orderDoc.voucherCode ? String(orderDoc.voucherCode).trim().toUpperCase() : null;
+  if (coinsToRefund <= 0 && !vCode) return false;
+  if (orderDoc.benefitsRefunded === true) return false;
+
+  let claimed = false;
+  if (typeof Order.findOneAndUpdate === 'function' && orderDoc._id) {
+    const locked = await Order.findOneAndUpdate(
+      { _id: orderDoc._id, benefitsRefunded: { $ne: true } },
+      { $set: { benefitsRefunded: true } },
+      { new: true }
+    );
+    if (locked) {
+      claimed = true;
+      orderDoc.benefitsRefunded = true;
+    }
+  } else {
+    orderDoc.benefitsRefunded = true;
+    claimed = true;
+  }
+
+  if (!claimed) return false;
+
+  if (coinsToRefund > 0 && orderDoc.customerId) {
+    await creditUserCoins(orderDoc.customerId, coinsToRefund, reason, orderDoc._id);
+  }
+  if (vCode) {
+    await releaseVoucherInternal(vCode);
+  }
+  return true;
 }
 
 function isUserManagingStore(storeData, user) {
@@ -189,19 +404,13 @@ exports.createOrder = async (req, res) => {
       customerId,
       items,
       totalPrice,
-      originalTotal,
       paymentMethod,
       restaurantName,
       restaurantImage,
       driverNote,
       coinDiscount,
-      voucherDiscount,
       voucherCode,
-      voucherIssuerType,
-      storeVoucherDiscount,
-      platformVoucherDiscount,
       shippingFee,
-      rouletteSessionId,
       isGroupOrder,
       groupOrderRoomCode,
       groupOrderInfo
@@ -218,6 +427,21 @@ exports.createOrder = async (req, res) => {
       });
     }
 
+    const rawPaymentMethod = paymentMethod ? String(paymentMethod).trim().toUpperCase() : 'VNPAY';
+    if (!VALID_PAYMENT_METHODS.includes(rawPaymentMethod)) {
+      return res.status(400).json({
+        success: false,
+        message: `Phương thức thanh toán không hợp lệ (${paymentMethod}). Chỉ hỗ trợ VNPAY hoặc COD.`
+      });
+    }
+
+    if (coinDiscount !== undefined && (isNaN(Number(coinDiscount)) || Number(coinDiscount) < 0)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Số Xu giảm giá không hợp lệ.'
+      });
+    }
+
     // Bảo mật STRIDE (Tampering): Kiểm tra giá tiền và số lượng từng món ăn không được âm
     for (const item of items) {
       const price = Number(item.price);
@@ -230,75 +454,88 @@ exports.createOrder = async (req, res) => {
       }
     }
 
-    // Vòng quay gợi ý món chỉ mang tính giải trí — không áp dụng kiểm tra session hay thưởng x2 Xu vào đơn hàng
     const coinBonusMultiplier = 1;
-    const validatedRouletteSession = null;
     const rouletteMenuItemId = null;
 
-    // Đối chiếu bảng giá gốc từ restaurant-service (nếu kết nối được) để chống Price Tampering
+    // Đối chiếu bảng giá gốc từ restaurant-service để chống Price Tampering
     const storeData = await fetchStoreDetails(restaurantId);
-    const storeMenu = Array.isArray(storeData?.menuItems)
-      ? storeData.menuItems
-      : Array.isArray(storeData?.menu)
-      ? storeData.menu
-      : null;
-
-    const sanitizedItems = items.map((item) => {
-      let verifiedUnitPrice = Number(item.price) || 0;
-      if (storeMenu && storeMenu.length > 0) {
-        const itemIdStr = String(item.menuItemId || item._id || '');
-        const itemNameLower = String(item.name || '').trim().toLowerCase();
-        const matchedDish = storeMenu.find(
-          (m) =>
-            (itemIdStr && String(m._id || m.menuItemId || '') === itemIdStr) ||
-            (itemNameLower && String(m.name || '').trim().toLowerCase() === itemNameLower)
-        );
-        if (matchedDish && Number(matchedDish.price) >= 0) {
-          const baseMenuPrice = Number(matchedDish.price);
-          verifiedUnitPrice = Math.max(baseMenuPrice, verifiedUnitPrice);
-        }
-      }
-      return {
-        ...item,
-        price: verifiedUnitPrice,
-        quantity: Number(item.quantity) || 1
-      };
-    });
+    const sanitizedItems = sanitizeMenuItemsAgainstStore(items, storeData);
 
     const grossItemsTotal = sanitizedItems.reduce(
       (sum, item) => sum + (Number(item.price) || 0) * (Number(item.quantity) || 1),
       0
     );
 
-    const resolvedShippingFee = shippingFee !== undefined ? Math.max(0, Number(shippingFee) || 0) : 16000;
-    const totalVoucherDisc = Math.max(0, Number(voucherDiscount) || 0);
-    const validCoinDiscount = Math.max(0, Number(coinDiscount) || 0);
+    // Chống ép phí giao hàng về 0đ từ phía client (tối thiểu 16.000đ theo pricingEngine)
+    const resolvedShippingFee =
+      shippingFee !== undefined ? Math.max(MIN_BASE_SHIPPING_FEE, Number(shippingFee) || 0) : MIN_BASE_SHIPPING_FEE;
 
-    // Luôn tính tổng tiền ở phía Server dựa trên giá món thực tế + phí ship - giảm giá hợp lệ
+    // 1. Xác thực & trừ nguyên tử lượt Voucher từ restaurant-service (TUYỆT ĐỐI không tin voucherDiscount từ client)
+    const cleanVoucherCode = voucherCode ? String(voucherCode).trim().toUpperCase() : null;
+    let totalVoucherDisc = 0;
+    let resolvedIssuerType = null;
+    let resolvedStoreDiscount = 0;
+    let resolvedPlatformDiscount = 0;
+
+    if (cleanVoucherCode) {
+      const voucherRes = await redeemVoucherInternal({
+        voucherCode: cleanVoucherCode,
+        cartTotal: grossItemsTotal,
+        storeId: restaurantId,
+        userId: resolvedCustomerId,
+        authHeader: req.headers.authorization
+      });
+      if (!voucherRes.ok) {
+        return res.status(voucherRes.status || 400).json({
+          success: false,
+          message: voucherRes.message
+        });
+      }
+      totalVoucherDisc = Math.min(grossItemsTotal, Math.max(0, Number(voucherRes.data.discount_amount) || 0));
+      resolvedIssuerType = voucherRes.data.issuer_type === 'STORE' ? 'STORE' : 'PLATFORM';
+      resolvedStoreDiscount = resolvedIssuerType === 'STORE' ? totalVoucherDisc : 0;
+      resolvedPlatformDiscount = resolvedIssuerType === 'PLATFORM' ? totalVoucherDisc : 0;
+    }
+
+    // 2. Xác thực & trừ nguyên tử Xu từ auth-service (nếu khách chọn dùng Xu)
+    const requestedCoins = Math.max(0, Math.floor(Number(coinDiscount) || 0));
+    let validCoinDiscount = 0;
+    if (requestedCoins > 0) {
+      const coinRes = await deductCoinsInternal({
+        userId: resolvedCustomerId,
+        amount: requestedCoins
+      });
+      if (!coinRes.ok) {
+        if (cleanVoucherCode) {
+          await releaseVoucherInternal(cleanVoucherCode);
+        }
+        return res.status(coinRes.status || 400).json({
+          success: false,
+          message: coinRes.message
+        });
+      }
+      const maxPayableBeforeCoins = Math.max(
+        0,
+        grossItemsTotal - totalVoucherDisc + resolvedShippingFee
+      );
+      validCoinDiscount = Math.min(coinRes.deductedAmount, maxPayableBeforeCoins);
+      // Nếu khách truyền lố số xu vượt quá tổng đơn cần trả, hoàn lại phần dư ngay lập tức
+      if (coinRes.deductedAmount > validCoinDiscount) {
+        await creditUserCoins(
+          resolvedCustomerId,
+          coinRes.deductedAmount - validCoinDiscount,
+          'EXCESS_COIN_ADJUSTMENT'
+        );
+      }
+    }
+
+    // 3. Tính tổng tiền thanh toán 100% ở phía Server
     const resolvedOriginalTotal = grossItemsTotal;
     const serverPayableTotal = Math.max(
       0,
-      grossItemsTotal - totalVoucherDisc - validCoinDiscount + (shippingFee !== undefined ? resolvedShippingFee : 0)
+      grossItemsTotal - totalVoucherDisc - validCoinDiscount + resolvedShippingFee
     );
-    const calculatedTotal =
-      shippingFee === undefined && totalPrice !== undefined
-        ? Math.max(serverPayableTotal, Number(totalPrice) || 0)
-        : serverPayableTotal;
-    const resolvedIssuerType =
-      voucherIssuerType === 'STORE' || voucherIssuerType === 'PLATFORM'
-        ? voucherIssuerType
-        : totalVoucherDisc > 0
-        ? 'PLATFORM'
-        : null;
-
-    const resolvedStoreDiscount =
-      resolvedIssuerType === 'STORE'
-        ? Math.min(resolvedOriginalTotal, Math.max(0, Number(storeVoucherDiscount ?? totalVoucherDisc) || 0))
-        : 0;
-    const resolvedPlatformDiscount =
-      resolvedIssuerType === 'PLATFORM'
-        ? Math.max(0, Number(platformVoucherDiscount ?? totalVoucherDisc) || 0)
-        : 0;
+    const calculatedTotal = serverPayableTotal;
 
     // Tính snapshot quyết toán Single Source of Truth ngay tại thời điểm tạo đơn
     const settlementSnapshot = calculateMerchantSettlement(
@@ -306,7 +543,7 @@ exports.createOrder = async (req, res) => {
         items: sanitizedItems,
         originalTotal: resolvedOriginalTotal,
         totalPrice: calculatedTotal,
-        voucherCode: voucherCode || null,
+        voucherCode: cleanVoucherCode,
         voucherIssuerType: resolvedIssuerType,
         voucherDiscount: totalVoucherDisc,
         storeVoucherDiscount: resolvedStoreDiscount,
@@ -315,7 +552,10 @@ exports.createOrder = async (req, res) => {
       storeData || {}
     );
 
-    // Tạo đơn hàng trạng thái PENDING
+    // Nếu đơn thanh toán 0đ hợp lệ (được phủ kín bởi Voucher + Xu), xác nhận và phát order.paid ngay cho cả VNPAY lẫn COD
+    const isZeroPayableConfirmed = calculatedTotal === 0;
+    const initialStatus = isZeroPayableConfirmed ? 'CONFIRMED' : 'PENDING';
+
     const newOrder = new Order({
       restaurantId,
       customerId: resolvedCustomerId,
@@ -324,12 +564,12 @@ exports.createOrder = async (req, res) => {
       items: sanitizedItems,
       totalPrice: calculatedTotal,
       originalTotal: resolvedOriginalTotal,
-      status: 'PENDING',
-      paymentMethod: paymentMethod || 'VNPAY',
+      status: initialStatus,
+      paymentMethod: rawPaymentMethod,
       driverNote: driverNote || '',
       coinDiscount: validCoinDiscount,
       voucherDiscount: totalVoucherDisc,
-      voucherCode: voucherCode || null,
+      voucherCode: cleanVoucherCode,
       voucherIssuerType: resolvedIssuerType,
       storeVoucherDiscount: resolvedStoreDiscount,
       platformVoucherDiscount: resolvedPlatformDiscount,
@@ -340,12 +580,21 @@ exports.createOrder = async (req, res) => {
       rouletteMenuItemId,
       coinsRewarded: false,
       coinsRewardAmount: 0,
+      benefitsRefunded: false,
       isGroupOrder: Boolean(isGroupOrder),
       groupOrderRoomCode: groupOrderRoomCode || null,
       groupOrderInfo: groupOrderInfo || null
     });
 
-    const savedOrder = await newOrder.save();
+    let savedOrder;
+    try {
+      savedOrder = await newOrder.save();
+    } catch (saveErr) {
+      if (cleanVoucherCode) await releaseVoucherInternal(cleanVoucherCode);
+      if (validCoinDiscount > 0) await creditUserCoins(resolvedCustomerId, validCoinDiscount, 'ORDER_SAVE_ROLLBACK');
+      throw saveErr;
+    }
+
     emitOrderEvent('order.created', savedOrder);
     console.log(`[orderController] 📝 Đã lưu đơn hàng vào MongoDB: ${savedOrder._id} (Phương thức: ${savedOrder.paymentMethod})`);
 
@@ -372,6 +621,16 @@ exports.createOrder = async (req, res) => {
 
     try {
       await publishEvent(DEFAULT_EXCHANGE, 'order.created', eventPayload);
+      if (isZeroPayableConfirmed) {
+        await publishEvent(DEFAULT_EXCHANGE, 'order.paid', {
+          orderId: savedOrder._id.toString(),
+          amount: 0,
+          paymentMethod: savedOrder.paymentMethod,
+          status: 'SUCCESS',
+          isZeroPayable: true,
+          paidAt: new Date().toISOString()
+        });
+      }
     } catch (eventError) {
       console.warn('[orderController] ⚠️ Lưu ý: Chưa thể bắn event RabbitMQ lúc này:', eventError.message);
     }
@@ -400,6 +659,22 @@ exports.getOrderById = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: `Không tìm thấy đơn hàng với ID: ${id}`
+      });
+    }
+
+    const callerRole = req.user?.role || req.user?.userRole || 'USER';
+    const callerId = String(req.user?.userId || req.user?.id || '');
+    if (
+      !req.isInternal &&
+      ['CUSTOMER', 'USER'].includes(callerRole) &&
+      order.customerId &&
+      !order.isGroupOrder &&
+      callerId &&
+      String(order.customerId) !== callerId
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: 'Quyền truy cập bị từ chối: Bạn không thể xem đơn hàng của người khác.'
       });
     }
 
@@ -474,12 +749,25 @@ exports.getAllOrders = async (req, res) => {
  */
 async function expireStalePendingOrders(maxAgeMs = 15 * 60 * 1000) {
   const threshold = new Date(Date.now() - maxAgeMs);
+  const staleFilter = {
+    status: 'PENDING',
+    paymentMethod: 'VNPAY',
+    createdAt: { $lt: threshold }
+  };
+
+  if (typeof Order.find === 'function') {
+    try {
+      const staleDocs = await Order.find(staleFilter);
+      if (Array.isArray(staleDocs) && staleDocs.length > 0) {
+        for (const doc of staleDocs) {
+          await refundOrderBenefitsIfNeeded(doc, 'STALE_VNPAY_TIMEOUT');
+        }
+      }
+    } catch {}
+  }
+
   const result = await Order.updateMany(
-    {
-      status: 'PENDING',
-      paymentMethod: 'VNPAY',
-      createdAt: { $lt: threshold }
-    },
+    staleFilter,
     {
       $set: {
         status: 'CANCELLED',
@@ -543,7 +831,7 @@ exports.updateOrderStatus = async (req, res) => {
     }
 
     // Bảo mật STRIDE (Elevation of Privilege): Kiểm tra quyền nếu có token định danh
-    if (req.user) {
+    if (req.user && !req.isInternal) {
       const userRole = req.user.role || req.user.userRole;
       const userId = req.user.userId || req.user.id;
       // Khách hàng thông thường chỉ có thể hủy đơn (CANCELLED) khi đơn đang ở PENDING
@@ -566,11 +854,25 @@ exports.updateOrderStatus = async (req, res) => {
             message: 'Đơn hàng đã được quán xác nhận hoặc đang chuẩn bị, không thể tự hủy!'
           });
         }
+      } else if (!['ADMIN', 'DRIVER', 'INTERNAL'].includes(userRole)) {
+        // Chủ quán / Nhân viên chỉ được phép thao tác trên đơn hàng thuộc đúng cửa hàng của mình
+        const storeData = order.restaurantId ? await fetchStoreDetails(order.restaurantId) : null;
+        if (storeData && !isUserManagingStore(storeData, req.user)) {
+          return res.status(403).json({
+            success: false,
+            message: 'Quyền truy cập bị từ chối: Bạn không phải chủ quán hoặc nhân viên của cửa hàng này!'
+          });
+        }
       }
     }
 
+    const previousStatus = order.status;
     if (status) order.status = status;
     if (note) order.driverNote = (order.driverNote ? order.driverNote + ' | ' : '') + note;
+
+    if (order.status === 'CANCELLED' && previousStatus !== 'CANCELLED') {
+      await refundOrderBenefitsIfNeeded(order, 'ORDER_CANCELLED');
+    }
 
     // Tự động thưởng x2 Xu khi hoàn tất giao hàng thành công (DELIVERED / COMPLETED)
     if (['DELIVERED', 'COMPLETED'].includes(order.status)) {
@@ -613,15 +915,18 @@ exports.modifyOrderItems = async (req, res) => {
     }
 
     const callerRole = req.user?.role || req.user?.userRole || 'USER';
-    const callerId = String(req.user?.userId || req.user?.id || '');
-    const isBuyerOnly =
-      (callerRole === 'CUSTOMER' || callerRole === 'USER') &&
-      String(order.customerId || '') === callerId;
-
-    if (isBuyerOnly) {
+    if (callerRole === 'CUSTOMER' || callerRole === 'USER') {
       return res.status(403).json({
         success: false,
         message: 'Chỉ cửa hàng hoặc quản trị viên mới được phép chỉnh sửa món trong đơn hàng.'
+      });
+    }
+
+    const storeData = order.restaurantId ? await fetchStoreDetails(order.restaurantId) : null;
+    if (!['ADMIN', 'INTERNAL'].includes(callerRole) && storeData && !isUserManagingStore(storeData, req.user)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Quyền truy cập bị từ chối: Bạn không phải chủ quán hoặc nhân viên của cửa hàng này.'
       });
     }
 
@@ -645,13 +950,14 @@ exports.modifyOrderItems = async (req, res) => {
         }
       }
 
-      order.items = items;
-      const newItemsTotal = items.reduce((sum, it) => sum + (Number(it.price) || 0) * (Number(it.quantity) || 1), 0);
+      const verifiedItems = sanitizeMenuItemsAgainstStore(items, storeData);
+      order.items = verifiedItems;
+      const newItemsTotal = verifiedItems.reduce((sum, it) => sum + (Number(it.price) || 0) * (Number(it.quantity) || 1), 0);
       order.originalTotal = newItemsTotal;
       const discount = (order.coinDiscount || 0) + (order.voucherDiscount || 0);
       const shipping = order.shippingFee || 16000;
       order.totalPrice = Math.max(0, newItemsTotal - discount + shipping);
-      order.settlement = calculateMerchantSettlement(order);
+      order.settlement = calculateMerchantSettlement(order, storeData || {});
     }
 
     order.isModifiedByMerchant = true;
@@ -675,3 +981,11 @@ exports.consumeRouletteSession = consumeRouletteSession;
 exports.creditUserCoins = creditUserCoins;
 exports.rewardRouletteCoinsIfEligible = rewardRouletteCoinsIfEligible;
 exports.expireStalePendingOrders = expireStalePendingOrders;
+exports.fetchStoreDetails = fetchStoreDetails;
+exports.sanitizeMenuItemsAgainstStore = sanitizeMenuItemsAgainstStore;
+exports.redeemVoucherInternal = redeemVoucherInternal;
+exports.releaseVoucherInternal = releaseVoucherInternal;
+exports.deductCoinsInternal = deductCoinsInternal;
+exports.refundOrderBenefitsIfNeeded = refundOrderBenefitsIfNeeded;
+exports.VALID_PAYMENT_METHODS = VALID_PAYMENT_METHODS;
+exports.MIN_BASE_SHIPPING_FEE = MIN_BASE_SHIPPING_FEE;

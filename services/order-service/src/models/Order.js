@@ -127,6 +127,10 @@ const orderSchema = new mongoose.Schema(
     cancelReason: {
       type: String,
       default: ''
+    },
+    benefitsRefunded: {
+      type: Boolean,
+      default: false
     }
   },
   {

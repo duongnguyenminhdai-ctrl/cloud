@@ -106,6 +106,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:3005}
+      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:3002}
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
     depends_on:
@@ -178,6 +179,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
       ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:3002}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
       VNP_TMN_CODE: ${VNP_TMN_CODE:-}
       VNP_HASH_SECRET: ${VNP_HASH_SECRET:-}

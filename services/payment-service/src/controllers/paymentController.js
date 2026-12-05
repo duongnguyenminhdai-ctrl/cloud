@@ -1,17 +1,18 @@
 const Payment = require('../models/Payment');
 const { createVNPayUrl, verifyVNPayReturn } = require('../services/vnpayService');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
+const { buildInternalServiceHeaders } = require('../middlewares/authMiddleware');
 
 async function fetchOrderForVerification(orderId) {
   if (!orderId || typeof fetch !== 'function') return null;
-  const orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:3002';
+  const isCloudProd = Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
+  const orderServiceUrl = (process.env.ORDER_SERVICE_URL || (isCloudProd ? 'https://food-delivery-order-service-4yzg.onrender.com' : 'http://localhost:3002')).replace(/\/+$/, '');
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
-    const headers = { Accept: 'application/json' };
-    if (process.env.INTERNAL_API_SECRET) {
-      headers['x-internal-secret'] = process.env.INTERNAL_API_SECRET;
-    }
+    const timeoutId = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 3500 : 25000);
+    const headers = typeof buildInternalServiceHeaders === 'function'
+      ? buildInternalServiceHeaders({ Accept: 'application/json' })
+      : { Accept: 'application/json' };
     const resp = await fetch(`${orderServiceUrl}/api/v1/orders/${encodeURIComponent(String(orderId))}`, {
       headers,
       signal: controller.signal
@@ -178,10 +179,18 @@ exports.vnpayReturn = async (req, res) => {
       rawParams
     } = verifyVNPayReturn(req.query);
 
-    // Xác định frontend URL để redirect
-    let frontendUrl = process.env.FRONTEND_URL || 'http://localhost:8080';
-    if (req.headers.host && req.headers.host.includes(':3000')) {
-      frontendUrl = 'http://localhost:3000';
+    // Xác định frontend URL để redirect (hỗ trợ cả Render/Vercel proxy lẫn Local Gateway)
+    let frontendUrl = process.env.FRONTEND_URL ? String(process.env.FRONTEND_URL).replace(/\/+$/, '') : '';
+    if (!frontendUrl) {
+      const fwdHost = req.headers['x-forwarded-host'] ? String(req.headers['x-forwarded-host']).split(',')[0].trim() : '';
+      if (fwdHost && !fwdHost.endsWith('.onrender.com')) {
+        const fwdProto = req.headers['x-forwarded-proto'] ? String(req.headers['x-forwarded-proto']).split(',')[0].trim() : 'https';
+        frontendUrl = `${fwdProto}://${fwdHost}`;
+      } else if (req.headers.host && req.headers.host.includes(':3000')) {
+        frontendUrl = 'http://localhost:3000';
+      } else {
+        frontendUrl = 'http://localhost:8080';
+      }
     }
 
     if (!isValid) {
@@ -204,6 +213,12 @@ exports.vnpayReturn = async (req, res) => {
 
     // vnp_ResponseCode === '00' là Thành công
     if (responseCode === '00') {
+      // Chống Replay khi khách hàng F5 lại trang vnpay-return: nếu đã SUCCESS trước đó thì redirect luôn, không bắn lặp event RabbitMQ
+      if (existingPayment && existingPayment.status === 'SUCCESS') {
+        const prevTxn = existingPayment.transactionId || transactionNo;
+        return res.redirect(`${frontendUrl}/orders/${orderId}?payment=success&txnRef=${prevTxn}`);
+      }
+
       console.log(`[paymentController] ✅ VNPay thanh toán THÀNH CÔNG cho đơn [${orderId}]! Mã GD VNPay: ${transactionNo}`);
 
       // Cập nhật bản ghi Payment sang SUCCESS
@@ -241,6 +256,14 @@ exports.vnpayReturn = async (req, res) => {
       // Chuyển hướng trình duyệt về màn hình theo dõi đơn hàng
       return res.redirect(`${frontendUrl}/orders/${orderId}?payment=success&txnRef=${transactionNo}`);
     } else {
+      // Nếu đơn đã thanh toán SUCCESS trước đó, tuyệt đối không cho callback lỗi ghi đè lùi về FAILED
+      if (existingPayment && existingPayment.status === 'SUCCESS') {
+        return res.redirect(`${frontendUrl}/orders/${orderId}?payment=success&txnRef=${existingPayment.transactionId || ''}`);
+      }
+      if (existingPayment && existingPayment.status === 'FAILED') {
+        return res.redirect(`${frontendUrl}/orders/${orderId}?payment=failed&code=${responseCode}`);
+      }
+
       console.warn(`[paymentController] ⚠️ VNPay thanh toán THẤT BẠI cho đơn [${orderId}]! Mã lỗi: ${responseCode}`);
 
       // Cập nhật bản ghi Payment sang FAILED

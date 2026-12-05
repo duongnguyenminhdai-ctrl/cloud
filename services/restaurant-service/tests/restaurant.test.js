@@ -199,6 +199,26 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
   // ---------------------------------------------------------------------------
   describe('POST /api/v1/reviews', () => {
     it('Lưu đánh giá thành công và bắn sự kiện review.submitted lên RabbitMQ', async () => {
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn().mockImplementation(async (url) => {
+        if (String(url).includes('/api/v1/orders/ord_123456')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: {
+                _id: 'ord_123456',
+                customerId: 'user_001',
+                restaurantId: '65f9876543210fedcba54321',
+                status: 'DELIVERED'
+              }
+            })
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true, coins: 1000 }) };
+      });
+
       Review.findOne.mockResolvedValue(null);
       const mockSavedReview = {
         _id: '65f999888777666555444333',
@@ -236,6 +256,7 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
           rating: 5
         })
       );
+      global.fetch = originalFetch;
     });
   });
 });

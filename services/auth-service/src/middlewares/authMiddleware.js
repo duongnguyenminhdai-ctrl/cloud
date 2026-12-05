@@ -38,7 +38,7 @@ const verifyToken = (req, res, next) => {
   }
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, resolveJwtSecret());
     req.user = decoded; // { userId, role, email, iat, exp }
     next();
   } catch (error) {
@@ -77,23 +77,69 @@ const requireAdmin = (req, res, next) => {
   next();
 };
 
-/**
- * Middleware chỉ cho phép gọi nội bộ giữa các Microservices (x-internal-secret) hoặc tài khoản ADMIN
- */
-const verifyInternalOrAdmin = (req, res, next) => {
-  const configuredSecret = process.env.INTERNAL_API_SECRET ? String(process.env.INTERNAL_API_SECRET).trim() : '';
+function signInternalServiceToken(secret = resolveJwtSecret()) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      userId: 'internal_service',
+      role: 'INTERNAL',
+      iss: 'foodfast-internal',
+      exp: Math.floor(Date.now() / 1000) + 60
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+  return `${header}.${payload}.${sig}`;
+}
+
+function isVerifiedInternalRequest(req) {
+  const configuredSecret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
   const providedSecret = req.headers['x-internal-secret'] ? String(req.headers['x-internal-secret']).trim() : '';
 
   if (configuredSecret && providedSecret) {
     const a = Buffer.from(configuredSecret, 'utf-8');
     const b = Buffer.from(providedSecret, 'utf-8');
     if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-      req.isInternal = true;
-      return next();
+      return true;
     }
   }
 
+  const internalToken = req.headers['x-internal-token'] ? String(req.headers['x-internal-token']).trim() : '';
+  if (internalToken) {
+    try {
+      const decoded = jwt.verify(internalToken, resolveJwtSecret());
+      if (decoded && decoded.role === 'INTERNAL' && decoded.iss === 'foodfast-internal') {
+        return true;
+      }
+    } catch {}
+  }
+
+  return false;
+}
+
+/**
+ * Middleware chỉ cho phép gọi nội bộ giữa các Microservices (x-internal-secret / x-internal-token) hoặc tài khoản ADMIN
+ */
+const verifyInternalOrAdmin = (req, res, next) => {
+  if (isVerifiedInternalRequest(req)) {
+    req.isInternal = true;
+    req.user = { userId: 'internal_service', role: 'INTERNAL' };
+    return next();
+  }
+
   return verifyToken(req, res, () => requireAdmin(req, res, next));
+};
+
+/**
+ * Middleware cho phép gọi nội bộ (x-internal-secret / x-internal-token) hoặc người dùng có Bearer JWT hợp lệ
+ */
+const verifyTokenOrInternal = (req, res, next) => {
+  if (isVerifiedInternalRequest(req)) {
+    req.isInternal = true;
+    req.user = { userId: 'internal_service', role: 'INTERNAL' };
+    return next();
+  }
+
+  return verifyToken(req, res, next);
 };
 
 module.exports = {
@@ -101,6 +147,8 @@ module.exports = {
   authorize,
   requireAdmin,
   verifyInternalOrAdmin,
+  verifyTokenOrInternal,
+  signInternalServiceToken,
   resolveJwtSecret,
   JWT_SECRET
 };

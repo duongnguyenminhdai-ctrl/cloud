@@ -99,28 +99,42 @@ export default function Checkout() {
   const [isVoucherModalOpen, setIsVoucherModalOpen] = useState(false);
   const [vouchersList, setVouchersList] = useState([]);
 
-  // Quản lý Xu tích lũy (FoodFast Coins đồng bộ với tài khoản)
+  // Quản lý Xu tích lũy (FoodFast Coins đồng bộ 100% từ tài khoản thật trên Auth Service, không cấp số ảo)
   const currentUserId = (user?.id || user?.userId || user?._id || user?.email || 'guest').toString();
   const coinsStorageKey = `user_coins_${currentUserId}`;
   const [userCoins, setUserCoins] = useState(() => {
     if (user?.coins !== undefined && user?.coins !== null) {
-      return Number(user.coins) || 0;
+      return Math.max(0, Number(user.coins) || 0);
     }
-    try {
-      const saved = localStorage.getItem(coinsStorageKey);
-      if (saved !== null) return Number(saved) || 0;
-      return 1000;
-    } catch {
-      return 1000;
-    }
+    return 0;
   });
   const [useCoins, setUseCoins] = useState(false);
 
   useEffect(() => {
     if (user?.coins !== undefined && user?.coins !== null) {
-      setUserCoins(Number(user.coins) || 0);
+      setUserCoins(Math.max(0, Number(user.coins) || 0));
     }
   }, [user?.coins]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    authApi
+      .getCoinsBalance()
+      .then((res) => {
+        if (active && res.data?.success && res.data.coins !== undefined) {
+          const freshCoins = Math.max(0, Number(res.data.coins) || 0);
+          setUserCoins(freshCoins);
+          if (typeof updateUserProfile === 'function') {
+            updateUserProfile({ coins: freshCoins });
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
 
   // Trạng thái tính cước phí giao hàng động (Dynamic Surge Pricing & Demo Simulator)
   const [shippingFeeData, setShippingFeeData] = useState(null);
@@ -200,7 +214,8 @@ export default function Checkout() {
     setApplyingVoucher(true);
     setVoucherError(null);
     try {
-      const res = await voucherApi.apply({
+      // Chỉ gọi preview tại màn Checkout để KHÔNG làm mất lượt dùng trước khi khách bấm Đặt hàng
+      const res = await voucherApi.preview({
         voucher_code: code,
         cart_total: totalPrice,
         store_id: currentRestaurant?._id
@@ -212,37 +227,9 @@ export default function Checkout() {
         setVoucherError(res.data?.message || 'Mã giảm giá không hợp lệ.');
       }
     } catch (err) {
-      // Nếu server trả lỗi logic (chưa đủ min order, hết hạn, sai quán...), hiển thị lỗi rõ ràng cho khách
-      if (err.response?.data?.message) {
-        setVoucherError(err.response.data.message);
-      } else {
-        // Chỉ fallback khi mất kết nối mạng hoàn toàn
-        const matched = vouchersList.find((v) => (v.code || '').toUpperCase() === code);
-        if (matched && matched.min_order_value && totalPrice < matched.min_order_value) {
-          setVoucherError(`Đơn hàng tối thiểu phải từ ${Number(matched.min_order_value).toLocaleString('vi-VN')} đ để áp dụng mã này.`);
-        } else {
-          let discountAmount = 15000;
-          if (matched) {
-            discountAmount =
-              matched.discount_type === 'PERCENTAGE'
-                ? Math.round((totalPrice * matched.discount_value) / 100)
-                : matched.discount_value;
-            if (matched.max_discount_amount && discountAmount > matched.max_discount_amount) {
-              discountAmount = matched.max_discount_amount;
-            }
-          } else if (code.includes('20')) {
-            discountAmount = Math.round(totalPrice * 0.2);
-          }
-          discountAmount = Math.min(totalPrice, discountAmount);
-          setAppliedVoucher({
-            voucher_code: code,
-            issuer_type: matched?.issuer_type || 'PLATFORM',
-            discount_amount: discountAmount,
-            final_total: Math.max(0, totalPrice - discountAmount)
-          });
-          setVoucherCode('');
-        }
-      }
+      setVoucherError(
+        err.response?.data?.message || 'Không thể kiểm tra mã giảm giá lúc này. Vui lòng thử lại.'
+      );
     } finally {
       setApplyingVoucher(false);
     }
@@ -260,8 +247,35 @@ export default function Checkout() {
     setVoucherError(null);
   };
 
+  // Tự động gỡ mã nếu khách giảm số lượng món xuống dưới giá trị đơn tối thiểu của Voucher
+  useEffect(() => {
+    if (appliedVoucher && appliedVoucher.min_order_value && totalPrice < Number(appliedVoucher.min_order_value)) {
+      const minVal = Number(appliedVoucher.min_order_value).toLocaleString('vi-VN');
+      setAppliedVoucher(null);
+      setVoucherError(`Mã giảm giá đã tự động gỡ do tổng tiền món hiện dưới mức tối thiểu (${minVal} đ).`);
+    }
+  }, [totalPrice, appliedVoucher]);
+
+  // Tính lại số tiền giảm Voucher động theo tổng tiền giỏ hàng hiện tại (tránh kẹt final_total cũ khi khách bấm +/- món)
+  const effectiveVoucherDiscount = useMemo(() => {
+    if (!appliedVoucher) return 0;
+    if (appliedVoucher.min_order_value && totalPrice < Number(appliedVoucher.min_order_value)) return 0;
+    let disc = 0;
+    if (appliedVoucher.discount_type === 'PERCENTAGE') {
+      disc = Math.round((totalPrice * (Number(appliedVoucher.discount_value) || 0)) / 100);
+      if (appliedVoucher.max_discount_amount && disc > Number(appliedVoucher.max_discount_amount)) {
+        disc = Number(appliedVoucher.max_discount_amount);
+      }
+    } else if (appliedVoucher.discount_type === 'FIXED_AMOUNT') {
+      disc = Number(appliedVoucher.discount_value) || 0;
+    } else {
+      disc = Number(appliedVoucher.discount_amount) || 0;
+    }
+    return Math.min(totalPrice, Math.max(0, disc));
+  }, [appliedVoucher, totalPrice]);
+
   const currentShippingFee = shippingFeeData ? shippingFeeData.totalShippingFee : 16000;
-  const foodTotal = appliedVoucher ? appliedVoucher.final_total : totalPrice;
+  const foodTotal = Math.max(0, totalPrice - effectiveVoucherDiscount);
   const maxCoinsCanUse = Math.min(userCoins, foodTotal);
   const coinDiscountAmount = useCoins ? maxCoinsCanUse : 0;
   const payableTotal = Math.max(0, foodTotal + currentShippingFee - coinDiscountAmount);
@@ -294,12 +308,13 @@ export default function Checkout() {
         image: item.image || item.imageUrl || getDishImageByName(item.name),
         selectedSize: item.selectedSize,
         selectedToppings: item.selectedToppings,
+        selectedOptionsSummary: item.selectedOptionsSummary || '',
         options: item.options,
         note: item.note
       }));
 
       const issuerType = appliedVoucher?.issuer_type || (appliedVoucher ? 'PLATFORM' : null);
-      const voucherDisc = appliedVoucher?.discount_amount || 0;
+      const voucherDisc = effectiveVoucherDiscount;
       const storeVoucherDiscount = issuerType === 'STORE' ? voucherDisc : 0;
       const platformVoucherDiscount = issuerType === 'PLATFORM' ? voucherDisc : 0;
 
@@ -329,9 +344,14 @@ export default function Checkout() {
 
       const res = await orderApi.create(orderPayload);
       if (res.data?.success) {
-        const orderId = res.data.data?._id || res.data.order?._id || res.data.data?.orderId;
+        const createdOrderData = res.data.data || res.data.order || {};
+        const orderId = createdOrderData._id || createdOrderData.orderId;
+        const authoritativePayable =
+          createdOrderData.totalPrice !== undefined ? Number(createdOrderData.totalPrice) : payableTotal;
+        const authoritativeCoinUsed =
+          createdOrderData.coinDiscount !== undefined ? Number(createdOrderData.coinDiscount) : coinDiscountAmount;
 
-        // Lưu đơn hàng vào LocalStorage riêng của tài khoản này
+        // Lưu đơn hàng vào LocalStorage riêng của tài khoản này theo số liệu đã xác thực từ Server
         try {
           const currentUserId = (user?.id || user?.userId || user?._id || '').toString();
           const currentUserEmail = (user?.email || '').toString().toLowerCase();
@@ -343,39 +363,36 @@ export default function Checkout() {
             customerId: currentUserId,
             restaurantName: currentRestaurant?.name || 'Quán ăn ngon',
             restaurantImage: currentRestaurant?.image,
-            items: formattedItems,
-            totalPrice: payableTotal,
-            originalTotal: totalPrice,
-            discountAmount: voucherDisc + coinDiscountAmount,
-            voucherDiscount: voucherDisc,
-            voucherCode: appliedVoucher?.voucher_code || null,
-            voucherIssuerType: issuerType,
-            storeVoucherDiscount,
-            platformVoucherDiscount,
-            coinDiscount: coinDiscountAmount,
+            items: createdOrderData.items || formattedItems,
+            totalPrice: authoritativePayable,
+            originalTotal: createdOrderData.originalTotal ?? totalPrice,
+            discountAmount: (createdOrderData.voucherDiscount || 0) + authoritativeCoinUsed,
+            voucherDiscount: createdOrderData.voucherDiscount ?? voucherDisc,
+            voucherCode: createdOrderData.voucherCode || null,
+            voucherIssuerType: createdOrderData.voucherIssuerType || null,
+            storeVoucherDiscount: createdOrderData.storeVoucherDiscount || 0,
+            platformVoucherDiscount: createdOrderData.platformVoucherDiscount || 0,
+            coinDiscount: authoritativeCoinUsed,
             driverNote: driverNote.trim() || undefined,
-            shippingFee: currentShippingFee,
+            shippingFee: createdOrderData.shippingFee ?? currentShippingFee,
             paymentMethod,
-            status: paymentMethod === 'COD' ? 'FINDING_DRIVER' : 'PENDING',
+            status: createdOrderData.status || (paymentMethod === 'COD' ? 'FINDING_DRIVER' : 'PENDING'),
             createdAt: new Date().toISOString()
           };
           localStorage.setItem(userOrderKey, JSON.stringify([newOrder, ...prevOrders]));
           localStorage.removeItem('my_orders');
         } catch (e) { }
 
-        // Trừ số xu tích lũy đã dùng
-        if (useCoins && coinDiscountAmount > 0) {
-          const remainingCoins = Math.max(0, userCoins - coinDiscountAmount);
+        // Đồng bộ lại số dư Xu hiển thị trên UI (Server order-service đã trừ nguyên tử tại auth-service, tuyệt đối không gọi deductCoins lần 2)
+        if (authoritativeCoinUsed > 0) {
+          const remainingCoins = Math.max(0, userCoins - authoritativeCoinUsed);
           setUserCoins(remainingCoins);
           try {
             localStorage.setItem(coinsStorageKey, remainingCoins.toString());
           } catch (e) { }
-          try {
-            authApi.deductCoins({ amount: coinDiscountAmount, orderId }).catch(() => {});
-            if (typeof updateUserProfile === 'function') {
-              updateUserProfile({ coins: remainingCoins });
-            }
-          } catch (e) { }
+          if (typeof updateUserProfile === 'function') {
+            updateUserProfile({ coins: remainingCoins });
+          }
         }
 
         clearCart();
@@ -385,12 +402,12 @@ export default function Checkout() {
           restaurantId: currentRestaurant?._id
         });
 
-        // Nếu chọn thanh toán qua VNPay Sandbox: lấy URL thanh toán và chuyển hướng ngay
-        if (paymentMethod === 'VNPAY') {
+        // Nếu chọn thanh toán qua VNPay Sandbox và còn số tiền cần thu (> 0đ): lấy URL thanh toán và chuyển hướng
+        if (paymentMethod === 'VNPAY' && authoritativePayable > 0) {
           try {
             const vnpRes = await paymentApi.createVNPayUrl({
               orderId,
-              amount: payableTotal,
+              amount: authoritativePayable,
               orderInfo: `Thanh toan don hang ${orderId} tai FoodFast`
             });
 
@@ -733,7 +750,7 @@ export default function Checkout() {
                       {appliedVoucher.voucher_code}
                     </span>
                     <span className="text-xs font-bold text-emerald-800">
-                      - {Number(appliedVoucher.discount_amount).toLocaleString('vi-VN')} đ
+                      - {effectiveVoucherDiscount.toLocaleString('vi-VN')} đ
                     </span>
                   </div>
                   <p className="text-[11px] text-emerald-700 truncate">
@@ -837,7 +854,7 @@ export default function Checkout() {
               {appliedVoucher && (
                 <div className="flex justify-between text-emerald-600 font-semibold animate-fadeIn">
                   <span>Giảm giá Voucher ({appliedVoucher.voucher_code})</span>
-                  <span>- {Number(appliedVoucher.discount_amount).toLocaleString('vi-VN')} đ</span>
+                  <span>- {effectiveVoucherDiscount.toLocaleString('vi-VN')} đ</span>
                 </div>
               )}
               {useCoins && coinDiscountAmount > 0 && (

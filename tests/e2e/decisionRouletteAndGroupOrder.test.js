@@ -373,6 +373,33 @@ beforeEach(() => {
       };
     }
 
+    // Redeem store/platform voucher internally: POST /api/v1/vouchers/internal/redeem
+    if (urlStr.includes('/api/v1/vouchers/internal/redeem')) {
+      const body = JSON.parse(options.body || '{}');
+      if (body.voucher_code === 'BUNBO20K') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              voucher_code: 'BUNBO20K',
+              issuer_type: 'STORE',
+              store_id: body.store_id,
+              discount_type: 'FIXED_AMOUNT',
+              discount_value: 20000,
+              discount_amount: 20000
+            }
+          })
+        };
+      }
+      return {
+        ok: false,
+        status: 404,
+        json: async () => ({ success: false, message: 'Mã giảm giá không tồn tại.' })
+      };
+    }
+
     // Fetch restaurant & menu for server-side price verification: GET /api/v1/restaurants/:id
     if (urlStr.includes('/api/v1/restaurants/')) {
       const restId = decodeURIComponent(urlStr.split('/api/v1/restaurants/')[1]?.split('?')[0] || '');
@@ -840,9 +867,7 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
         .send({
           restaurantId: 'res_bunbo_05',
           items: [{ menuItemId: 'dish_bun_bo_06', name: 'Bún bò Huế bắp bò giò heo', price: 65000, quantity: 2 }],
-          voucherDiscount: 20000,
-          storeVoucherDiscount: 20000,
-          voucherIssuerType: 'STORE',
+          voucherCode: 'BUNBO20K',
           shippingFee: 16000,
           totalPrice: 126000
         });

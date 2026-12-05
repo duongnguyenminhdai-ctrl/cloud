@@ -6,25 +6,57 @@ const { publishEvent } = require('../rabbitmq');
 const { invalidateRestaurantCache } = require('../../redis');
 const { emitStoreUpdate, emitUserEvent } = require('../utils/realtimeHub');
 const { uploadToCloudinary } = require('../utils/cloudinary');
+const authMiddleware = require('../middlewares/authMiddleware');
+
+function isCloudProduction() {
+  return Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
+}
+
+function getAuthServiceUrl() {
+  if (process.env.AUTH_SERVICE_URL) return process.env.AUTH_SERVICE_URL.replace(/\/+$/, '');
+  return isCloudProduction()
+    ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+    : 'http://localhost:3005';
+}
+
+function getOrderServiceUrl() {
+  if (process.env.ORDER_SERVICE_URL) return process.env.ORDER_SERVICE_URL.replace(/\/+$/, '');
+  return isCloudProduction()
+    ? 'https://food-delivery-order-service-4yzg.onrender.com'
+    : 'http://localhost:3002';
+}
+
+function getInternalTimeoutMs() {
+  return process.env.NODE_ENV === 'test' ? 3500 : 25000;
+}
+
+function makeInternalHeaders(extra = {}) {
+  if (typeof authMiddleware.buildInternalServiceHeaders === 'function') {
+    return authMiddleware.buildInternalServiceHeaders(extra);
+  }
+  const headers = { ...extra };
+  const secret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
+  if (secret) headers['x-internal-secret'] = secret;
+  return headers;
+}
 
 /**
- * Hàm hỗ trợ cộng 1.000 Xu cho người dùng qua API nội bộ của Auth Service (x-internal-secret)
+ * Hàm hỗ trợ cộng 1.000 Xu cho người dùng qua API nội bộ của Auth Service (x-internal-secret / x-internal-token)
  */
 async function creditUserCoins(userId, amount = 1000, reason = 'REVIEW_REWARD', orderId = null) {
-  if (process.env.NODE_ENV === 'test') {
-    return 1000;
-  }
+  if (!userId || typeof fetch !== 'function') return null;
   try {
-    const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
-    const headers = { 'Content-Type': 'application/json' };
-    if (process.env.INTERNAL_API_SECRET) {
-      headers['x-internal-secret'] = process.env.INTERNAL_API_SECRET;
-    }
+    const authUrl = getAuthServiceUrl();
+    const headers = makeInternalHeaders({ 'Content-Type': 'application/json' });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), getInternalTimeoutMs());
     const resp = await fetch(`${authUrl}/api/v1/auth/coins/reward`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ userId, amount, reason, orderId })
+      body: JSON.stringify({ userId, amount, reason, orderId }),
+      signal: controller.signal
     });
+    clearTimeout(timer);
     const data = await resp.json();
     if (data && data.success) {
       return data.coins;
@@ -33,6 +65,71 @@ async function creditUserCoins(userId, amount = 1000, reason = 'REVIEW_REWARD', 
     console.warn('[Review] Gọi API cộng xu auth-service thất bại:', apiErr.message);
   }
   return null;
+}
+
+/**
+ * Xác minh đơn hàng thật sự tồn tại, thuộc đúng người mua, đúng cửa hàng và đã giao hoàn tất (DELIVERED/COMPLETED)
+ */
+async function verifyOrderEligibleForReview(orderId, userId, storeId, authHeader) {
+  if (!orderId || typeof fetch !== 'function') {
+    return { ok: false, status: 503, message: 'Không thể xác minh thông tin đơn hàng lúc này.' };
+  }
+  const orderServiceUrl = getOrderServiceUrl();
+  try {
+    const headers = makeInternalHeaders({ Accept: 'application/json' });
+    if (authHeader) {
+      headers.Authorization = authHeader;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), getInternalTimeoutMs());
+    const resp = await fetch(`${orderServiceUrl}/api/v1/orders/${encodeURIComponent(String(orderId))}`, {
+      headers,
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+
+    if (resp.status === 404) {
+      return { ok: false, status: 404, message: 'Đơn hàng không tồn tại trên hệ thống, không thể gửi đánh giá.' };
+    }
+    const payload = await resp.json().catch(() => ({}));
+    const order = payload?.data;
+    if (!resp.ok || !order) {
+      return { ok: false, status: 400, message: payload?.message || 'Không thể xác minh đơn hàng cần đánh giá.' };
+    }
+
+    if (String(order.customerId || '') !== String(userId)) {
+      return {
+        ok: false,
+        status: 403,
+        message: 'Bạn chỉ được phép gửi đánh giá cho đơn hàng do chính tài khoản của bạn đặt mua.'
+      };
+    }
+
+    if (order.restaurantId && storeId && String(order.restaurantId) !== String(storeId)) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'Đơn hàng không thuộc cửa hàng bạn đang đánh giá.'
+      };
+    }
+
+    const orderStatus = String(order.status || '').toUpperCase();
+    if (!['DELIVERED', 'COMPLETED'].includes(orderStatus)) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'Đơn hàng chưa hoàn tất giao hàng, chưa thể gửi đánh giá nhận Xu.'
+      };
+    }
+
+    return { ok: true, order };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      message: 'Không thể kết nối Order Service để xác minh đơn hàng: ' + err.message
+    };
+  }
 }
 
 /**
@@ -83,6 +180,15 @@ exports.createReview = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'Đơn hàng này đã được gửi đánh giá trước đó.'
+      });
+    }
+
+    // 1.15 Đối chiếu chéo với Order Service: đơn phải có thật, đúng chủ sở hữu, đúng quán và đã DELIVERED/COMPLETED
+    const orderCheck = await verifyOrderEligibleForReview(order_id, userId, store_id, req.headers.authorization);
+    if (!orderCheck.ok) {
+      return res.status(orderCheck.status || 400).json({
+        success: false,
+        message: orderCheck.message
       });
     }
 

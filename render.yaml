@@ -83,7 +83,9 @@ services:
       - key: REQUIRE_PHONE_VERIFICATION
         value: "true"
       - key: AUTH_SERVICE_URL
-        sync: false
+        value: https://food-delivery-auth-service-mcmn.onrender.com
+      - key: ORDER_SERVICE_URL
+        value: https://food-delivery-order-service-4yzg.onrender.com
       - key: REDIS_URL
         sync: false
       - key: RABBITMQ_URL
@@ -120,9 +122,9 @@ services:
       - key: INTERNAL_API_SECRET
         sync: false
       - key: AUTH_SERVICE_URL
-        sync: false
+        value: https://food-delivery-auth-service-mcmn.onrender.com
       - key: RESTAURANT_SERVICE_URL
-        sync: false
+        value: https://food-delivery-restaurant-service-cdna.onrender.com
       - key: RABBITMQ_URL
         sync: false
       - key: CLOUDINARY_CLOUD_NAME
@@ -157,6 +159,8 @@ services:
       - key: INTERNAL_API_SECRET
         sync: false
       - key: ORDER_SERVICE_URL
+        value: https://food-delivery-order-service-4yzg.onrender.com
+      - key: FRONTEND_URL
         sync: false
       - key: RABBITMQ_URL
         sync: false
