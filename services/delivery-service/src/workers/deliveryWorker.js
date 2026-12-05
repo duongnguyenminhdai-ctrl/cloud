@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const Delivery = require('../models/Delivery');
-const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
+const { publishEvent, consumeEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 const {
   acceptDeliveryJob,
   pickUpDeliveryJob,
@@ -144,14 +144,22 @@ async function startDeliverySimulation(orderId, options = {}) {
   return savedDelivery;
 }
 
+// Khóa chống Race Condition trong tiến trình khi nhận đồng thời nhiều sự kiện cho cùng 1 orderId
+const inFlightOrderIds = new Set();
+
 /**
  * Handler khi nhận event order.paid hoặc payment.success từ RabbitMQ
  */
 async function handleOrderPaid(eventData) {
-  try {
-    const orderId = String(eventData.orderId || eventData.order_id || eventData._id || '').trim();
-    if (!orderId) return null;
+  const orderId = String(eventData?.orderId || eventData?.order_id || eventData?._id || '').trim();
+  if (!orderId) return null;
 
+  if (inFlightOrderIds.has(orderId)) {
+    return null;
+  }
+  inFlightOrderIds.add(orderId);
+
+  try {
     // Chống tạo trùng bản ghi vận đơn khi nhận đồng thời order.paid & payment.success
     if (typeof Delivery.findOne === 'function') {
       const existingQuery = Delivery.findOne({ orderId });
@@ -159,8 +167,9 @@ async function handleOrderPaid(eventData) {
         existingQuery && typeof existingQuery.lean === 'function'
           ? await existingQuery.lean()
           : await existingQuery;
-      if (existing && existing._id) {
-        return existing;
+      const existingDoc = Array.isArray(existing) ? existing[0] : existing;
+      if (existingDoc && existingDoc._id) {
+        return existingDoc;
       }
     }
 
@@ -169,6 +178,8 @@ async function handleOrderPaid(eventData) {
   } catch (err) {
     console.error(`[delivery-service] ❌ Lỗi xử lý order.paid:`, err.message);
     throw err;
+  } finally {
+    inFlightOrderIds.delete(orderId);
   }
 }
 
@@ -176,9 +187,26 @@ async function handlePaymentSuccess(paymentData) {
   return await handleOrderPaid(paymentData);
 }
 
+async function registerDeliveryEventConsumers() {
+  await consumeEvent(
+    DEFAULT_EXCHANGE,
+    'delivery_order_paid_queue',
+    'order.paid',
+    handleOrderPaid
+  );
+
+  await consumeEvent(
+    DEFAULT_EXCHANGE,
+    'delivery_payment_success_queue',
+    'payment.success',
+    handlePaymentSuccess
+  );
+}
+
 module.exports = {
   handleOrderPaid,
   handlePaymentSuccess,
+  registerDeliveryEventConsumers,
   startDeliverySimulation,
   SIMULATED_DRIVERS
 };

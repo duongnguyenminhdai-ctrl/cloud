@@ -1,6 +1,5 @@
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
-const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
 
 jest.mock('../redis', () => ({
   client: { isOpen: false },
@@ -24,6 +23,7 @@ jest.mock('../src/rabbitmq', () => ({
 }));
 
 const Restaurant = require('../src/models/Restaurant');
+const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
 const app = require('../app');
 
 describe('Real Wallet Ledger, Order Settlement Sync & Admin Grant API', () => {
@@ -93,6 +93,13 @@ describe('Real Wallet Ledger, Order Settlement Sync & Admin Grant API', () => {
       createdAt: new Date().toISOString()
     };
 
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: [realCompletedOrder] })
+    });
+
     // Lần sync 1: cộng đúng 58.800đ (80k - 25% CK - 1.5% Thuế HKD)
     const res1 = await request(app)
       .post('/api/v1/stores/my-store/sync-settlements')
@@ -115,5 +122,6 @@ describe('Real Wallet Ledger, Order Settlement Sync & Admin Grant API', () => {
     expect(res2.body.settledNewCount).toBe(0);
     expect(mockStore.wallet.availableBalance).toBe(58800);
     expect(mockStore.walletTransactions).toHaveLength(1);
+    global.fetch = originalFetch;
   });
 });

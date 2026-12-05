@@ -5,7 +5,7 @@ const jwt = require('jsonwebtoken');
 const { getCache, setCache, deleteCache, invalidateRestaurantCache, TTL } = require('../../redis');
 const { calculateMerchantSettlement } = require('../utils/settlementEngine');
 const { subscribe, emitStoreUpdate, emitUserEvent, broadcastAdminEvent, broadcastPublicEvent } = require('../utils/realtimeHub');
-const { JWT_SECRET } = require('../middlewares/authMiddleware');
+const { JWT_SECRET, resolveJwtSecret } = require('../middlewares/authMiddleware');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 
 function normalizeVietnamPhone(rawPhone) {
@@ -90,13 +90,14 @@ exports.getAllRestaurants = async (req, res) => {
     if (!isForceRefresh) {
       const cachedData = await getCache(CACHE_KEY);
       if (cachedData) {
-        console.log(`[restaurantController] ⚡ [Cache Hit] Lấy danh sách ${cachedData.length} quán ăn từ Redis [${CACHE_KEY}]`);
+        const safeCached = sanitizeStoreForClient(cachedData);
+        console.log(`[restaurantController] ⚡ [Cache Hit] Lấy danh sách ${safeCached.length} quán ăn từ Redis [${CACHE_KEY}]`);
         return res.status(200).json({
           success: true,
           source: 'cache',
-          count: cachedData.length,
+          count: safeCached.length,
           city: city || 'all',
-          data: cachedData
+          data: safeCached
         });
       }
     }
@@ -123,16 +124,17 @@ exports.getAllRestaurants = async (req, res) => {
     }
 
     const restaurants = await Restaurant.find(query).sort({ createdAt: -1 });
+    const safeRestaurants = sanitizeStoreForClient(restaurants);
 
     // 1.3 Lưu vào Redis Cache với TTL = 3600 giây (1 tiếng)
-    await setCache(CACHE_KEY, restaurants, TTL);
+    await setCache(CACHE_KEY, safeRestaurants, TTL);
 
     return res.status(200).json({
       success: true,
       source: 'database',
-      count: restaurants.length,
+      count: safeRestaurants.length,
       city: city || 'all',
-      data: restaurants
+      data: safeRestaurants
     });
   } catch (error) {
     console.error('[restaurantController] ❌ Lỗi lấy danh sách quán:', error.message);
@@ -156,7 +158,7 @@ exports.getRestaurantById = async (req, res) => {
       return res.status(200).json({
         success: true,
         source: 'cache',
-        data: cachedRestaurant
+        data: sanitizeStoreForClient(cachedRestaurant)
       });
     }
 
@@ -171,13 +173,14 @@ exports.getRestaurantById = async (req, res) => {
       });
     }
 
+    const safeRestaurant = sanitizeStoreForClient(restaurant);
     // 2.3 Lưu vào Redis Cache với TTL = 3600s
-    await setCache(CACHE_KEY, restaurant, TTL);
+    await setCache(CACHE_KEY, safeRestaurant, TTL);
 
     return res.status(200).json({
       success: true,
       source: 'database',
-      data: restaurant
+      data: safeRestaurant
     });
   } catch (error) {
     console.error('[restaurantController] ❌ Lỗi lấy chi tiết quán:', error.message);
@@ -231,13 +234,51 @@ exports.createRestaurant = async (req, res) => {
   }
 };
 
-// 4. Cập nhật thông tin quán ăn / menu (PUT) + Tự động xóa cache
+// 4. Cập nhật thông tin quán ăn / menu (PUT) + Tự động xóa cache (Chống IDOR & Mass Assignment)
 exports.updateRestaurant = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
+    const existingStore = await Restaurant.findById(id);
+    if (!existingStore) {
+      return res.status(404).json({
+        success: false,
+        message: `Không tìm thấy nhà hàng với ID: ${id}`
+      });
+    }
 
-    const updatedRestaurant = await Restaurant.findByIdAndUpdate(id, updateData, { new: true });
+    const isAdmin = req.user?.role === 'ADMIN';
+    const callerId = String(req.user?.userId || req.user?.id || '');
+    if (!isAdmin && String(existingStore.ownerId || '') !== callerId) {
+      return res.status(403).json({
+        success: false,
+        message: 'Quyền truy cập bị từ chối: Chỉ chủ quán hoặc Quản trị viên mới được cập nhật cửa hàng này.'
+      });
+    }
+
+    const rawBody = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+    const PROTECTED_FIELDS = [
+      '_id',
+      'ownerId',
+      'wallet',
+      'walletTransactions',
+      'payouts',
+      'commissionRate',
+      'rating',
+      'review_count',
+      'completed_orders',
+      'status',
+      'isBanned',
+      'banReason',
+      'banExpiresAt',
+      'notifications'
+    ];
+    if (!isAdmin) {
+      for (const field of PROTECTED_FIELDS) {
+        delete rawBody[field];
+      }
+    }
+
+    const updatedRestaurant = await Restaurant.findByIdAndUpdate(id, { $set: rawBody }, { new: true });
     if (!updatedRestaurant) {
       return res.status(404).json({
         success: false,
@@ -245,7 +286,6 @@ exports.updateRestaurant = async (req, res) => {
       });
     }
 
-    // Cache Invalidation: Xóa cả cache danh sách và cache menu của quán này
     await invalidateRestaurantCache(id);
     emitStoreUpdate({ store: updatedRestaurant, event: 'store.updated', includePublic: true });
 
@@ -418,7 +458,8 @@ exports.registerStore = async (req, res) => {
     let isStorePhoneVerified = false;
     if (storePhoneProofToken) {
       try {
-        const decodedProof = jwt.verify(storePhoneProofToken, JWT_SECRET);
+        const activeSecret = typeof resolveJwtSecret === 'function' ? resolveJwtSecret() : JWT_SECRET;
+        const decodedProof = jwt.verify(storePhoneProofToken, activeSecret);
         if (
           decodedProof &&
           decodedProof.type === 'STORE_PHONE_PROOF' &&
@@ -622,7 +663,7 @@ exports.getMyStore = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      data: store,
+      data: sanitizeStoreForClient(store),
       userRoleInStore,
       isOwner: userRoleInStore === 'OWNER'
     });
@@ -1351,13 +1392,18 @@ exports.manageToppingGroups = async (req, res) => {
 // 20. Quản lý Nhân viên của Quán (Module 4 - Người dùng thật & Xác nhận gia nhập)
 
 async function lookupUserByPhoneViaAuth(localPhone) {
-  const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
+  const isCloudProd = Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
+  const authUrl = (process.env.AUTH_SERVICE_URL || (isCloudProd ? 'https://food-delivery-auth-service-mcmn.onrender.com' : 'http://localhost:3005')).replace(/\/+$/, '');
+  const authMw = require('../middlewares/authMiddleware');
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 4000);
+  const timeoutId = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 3500 : 25000);
   try {
-    const headers = { Accept: 'application/json' };
-    if (process.env.INTERNAL_API_SECRET) {
-      headers['x-internal-secret'] = process.env.INTERNAL_API_SECRET;
+    const headers = typeof authMw.buildInternalServiceHeaders === 'function'
+      ? authMw.buildInternalServiceHeaders({ Accept: 'application/json' })
+      : { Accept: 'application/json' };
+    const secret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
+    if (secret) {
+      headers['x-internal-secret'] = secret;
     }
     const resp = await fetch(
       `${authUrl}/api/v1/auth/internal/users/by-phone?phone=${encodeURIComponent(localPhone)}`,
@@ -1758,6 +1804,49 @@ exports.manageStaff = async (req, res) => {
   }
 };
 
+function hashWalletPin(pin) {
+  const crypto = require('crypto');
+  return crypto.createHash('sha256').update(`foodfast_wallet_pin:${String(pin)}`).digest('hex');
+}
+
+function verifyWalletPin(inputPin, storedHashOrPin) {
+  const crypto = require('crypto');
+  const cleanInput = String(inputPin || '');
+  if (!storedHashOrPin) {
+    return cleanInput === '123456';
+  }
+  const storedStr = String(storedHashOrPin);
+  if (/^[a-f0-9]{64}$/i.test(storedStr)) {
+    const candidate = hashWalletPin(cleanInput);
+    const a = Buffer.from(candidate, 'utf-8');
+    const b = Buffer.from(storedStr, 'utf-8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  return cleanInput === storedStr;
+}
+
+function sanitizeWalletForClient(walletObj = {}) {
+  const raw = typeof walletObj.toObject === 'function' ? walletObj.toObject() : { ...walletObj };
+  const hasPin = Boolean(raw.walletPinHash || raw.hasPin);
+  delete raw.walletPinHash;
+  return {
+    ...raw,
+    hasPin
+  };
+}
+
+function sanitizeStoreForClient(store) {
+  if (!store) return store;
+  if (Array.isArray(store)) {
+    return store.map((item) => sanitizeStoreForClient(item));
+  }
+  const raw = typeof store.toObject === 'function' ? store.toObject() : { ...store };
+  if (raw.wallet && typeof raw.wallet === 'object') {
+    raw.wallet = sanitizeWalletForClient(raw.wallet);
+  }
+  return raw;
+}
+
 // 21. Quản lý Ví đối tác, Rút tiền thủ công & PIN bảo mật (Module 5)
 exports.manageWallet = async (req, res) => {
   try {
@@ -1787,20 +1876,20 @@ exports.manageWallet = async (req, res) => {
       store.wallet.availableBalance === 1368922 &&
       store.wallet.pendingBalance === 327850
     ) {
-      // Dọn dẹp số dư giả lập cũ không có giao dịch thật
       store.wallet.availableBalance = 0;
       store.wallet.pendingBalance = 0;
       await store.save();
     }
 
-    const { action, amount, pin, newPin, bankAccount } = req.body;
+    const { action, amount, pin, newPin, bankAccount } = req.body || {};
 
     if (action === 'set_pin') {
-      if (!newPin || newPin.length !== 6) {
+      if (!newPin || !/^\d{6}$/.test(String(newPin))) {
         return res.status(400).json({ success: false, message: 'Mã PIN bảo mật phải gồm đúng 6 chữ số.' });
       }
-      store.wallet.walletPinHash = newPin;
+      store.wallet.walletPinHash = hashWalletPin(newPin);
       store.wallet.failedPinAttempts = 0;
+      store.wallet.pinLockedUntil = null;
       await store.save();
       emitStoreUpdate({ store, event: 'wallet.updated' });
       return res.status(200).json({ success: true, message: 'Thiết lập mã PIN rút tiền 6 số thành công!' });
@@ -1820,6 +1909,13 @@ exports.manageWallet = async (req, res) => {
     }
 
     if (action === 'withdraw') {
+      if (store.wallet.pinLockedUntil && new Date(store.wallet.pinLockedUntil) > new Date()) {
+        return res.status(429).json({
+          success: false,
+          message: 'Ví tạm khóa rút tiền 15 phút do nhập sai mã PIN quá 5 lần liên tiếp. Vui lòng thử lại sau.'
+        });
+      }
+
       const withdrawAmount = Number(amount);
       if (!withdrawAmount || withdrawAmount < 100000) {
         return res.status(400).json({ success: false, message: 'Số tiền rút tối thiểu là 100.000đ.' });
@@ -1829,10 +1925,17 @@ exports.manageWallet = async (req, res) => {
         return res.status(400).json({ success: false, message: 'Số dư khả dụng không đủ để thực hiện yêu cầu rút tiền.' });
       }
 
-      // Xác thực mã PIN (Mặc định mã PIN 123456 nếu chưa tạo)
-      const correctPin = store.wallet.walletPinHash || '123456';
-      if (pin !== correctPin) {
+      const isPinValid = verifyWalletPin(pin, store.wallet.walletPinHash);
+      if (!isPinValid) {
         store.wallet.failedPinAttempts = (store.wallet.failedPinAttempts || 0) + 1;
+        if (store.wallet.failedPinAttempts >= 5) {
+          store.wallet.pinLockedUntil = new Date(Date.now() + 15 * 60 * 1000);
+          await store.save();
+          return res.status(429).json({
+            success: false,
+            message: 'Bạn đã nhập sai mã PIN 5/5 lần. Ví rút tiền đã tạm khóa trong 15 phút để bảo vệ tài sản.'
+          });
+        }
         await store.save();
         return res.status(400).json({
           success: false,
@@ -1840,9 +1943,14 @@ exports.manageWallet = async (req, res) => {
         });
       }
 
-      // Trừ tiền khỏi Số dư khả dụng
+      // Tự động nâng cấp mã PIN chữ rõ cũ sang SHA-256 nếu có
+      if (store.wallet.walletPinHash && !/^[a-f0-9]{64}$/i.test(String(store.wallet.walletPinHash))) {
+        store.wallet.walletPinHash = hashWalletPin(pin);
+      }
+
       store.wallet.availableBalance -= withdrawAmount;
       store.wallet.failedPinAttempts = 0;
+      store.wallet.pinLockedUntil = null;
 
       const payoutRecord = {
         id: 'WD_' + Date.now(),
@@ -1878,18 +1986,18 @@ exports.manageWallet = async (req, res) => {
         success: true,
         message: 'Tạo yêu cầu rút tiền thành công! Tiền sẽ được chuyển về tài khoản ngân hàng từ 2 - 4 ngày làm việc.',
         data: {
-          wallet: store.wallet,
+          wallet: sanitizeWalletForClient(store.wallet),
           payout: payoutRecord,
           walletTransactions: store.walletTransactions
         }
       });
     }
 
-    // Default: Trả về thông tin ví & sổ cái giao dịch thật
+    // Default: Trả về thông tin ví & sổ cái giao dịch thật (Ẩn tuyệt đối walletPinHash)
     return res.status(200).json({
       success: true,
       data: {
-        wallet: store.wallet,
+        wallet: sanitizeWalletForClient(store.wallet),
         payouts: store.payouts || [],
         walletTransactions: store.walletTransactions || []
       }
@@ -1967,14 +2075,46 @@ exports.getFavoriteRestaurants = async (req, res) => {
     return res.status(200).json({
       success: true,
       count: favorites.length,
-      data: favorites
+      data: sanitizeStoreForClient(favorites)
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
 };
 
-// 22. Đồng bộ doanh thu thật & quyết toán đơn hàng hoàn tất vào Ví đối tác (Idempotent)
+async function fetchStoreOrdersFromOrderService(storeId, authHeader) {
+  if (!storeId || typeof fetch !== 'function') return null;
+  const isCloudProd = Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
+  const orderServiceUrl = (
+    process.env.ORDER_SERVICE_URL ||
+    (isCloudProd ? 'https://food-delivery-order-service-4yzg.onrender.com' : 'http://localhost:3002')
+  ).replace(/\/+$/, '');
+  const authMw = require('../middlewares/authMiddleware');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 3500 : 25000);
+  try {
+    const headers = typeof authMw.buildInternalServiceHeaders === 'function'
+      ? authMw.buildInternalServiceHeaders({ Accept: 'application/json' })
+      : { Accept: 'application/json' };
+    const secret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
+    if (secret) headers['x-internal-secret'] = secret;
+    if (authHeader) headers.Authorization = authHeader;
+
+    const resp = await fetch(
+      `${orderServiceUrl}/api/v1/orders?restaurantId=${encodeURIComponent(String(storeId))}&limit=100`,
+      { headers, signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const payload = await resp.json().catch(() => ({}));
+    return Array.isArray(payload?.data) ? payload.data : null;
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+// 22. Đồng bộ doanh thu thật & quyết toán đơn hàng hoàn tất vào Ví đối tác (Idempotent & Server-Authoritative)
 exports.syncMyStoreSettlements = async (req, res) => {
   try {
     const userId = req.user.userId;
@@ -1999,66 +2139,92 @@ exports.syncMyStoreSettlements = async (req, res) => {
       store.wallet.pendingBalance = 0;
     }
 
-    const { completedOrders = [], pendingOrders = [], reviewStats } = req.body;
+    // TUYỆT ĐỐI không tin completedOrders hay reviewStats từ req.body phía client — truy vấn trực tiếp từ Order Service & DB Review
+    const authoritativeOrders = await fetchStoreOrdersFromOrderService(store._id, req.headers.authorization);
+    if (!authoritativeOrders) {
+      return res.status(503).json({
+        success: false,
+        message: 'Không thể kết nối Order Service để đối soát đơn hàng thực tế lúc này.'
+      });
+    }
+
+    const completedOrders = authoritativeOrders.filter(
+      (ord) =>
+        ord &&
+        String(ord.restaurantId) === String(store._id) &&
+        ['DELIVERED', 'COMPLETED'].includes(String(ord.status || '').toUpperCase())
+    );
+    const pendingOrders = authoritativeOrders.filter(
+      (ord) =>
+        ord &&
+        String(ord.restaurantId) === String(store._id) &&
+        ['PENDING', 'CONFIRMED', 'PREPARING', 'READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(
+          String(ord.status || '').toUpperCase()
+        )
+    );
+
     let settledNewCount = 0;
 
-    if (Array.isArray(completedOrders)) {
-      for (const ord of completedOrders) {
-        if (!ord || !ord._id) continue;
-        if (String(ord.restaurantId) !== String(store._id)) continue;
+    for (const ord of completedOrders) {
+      if (!ord || !ord._id) continue;
 
-        const alreadySettled = store.walletTransactions.some(
-          (tx) => tx.type === 'ORDER_SETTLEMENT' && String(tx.orderId) === String(ord._id)
-        );
-        if (!alreadySettled) {
-          const hasCustomStoreRate =
-            (store?.commissionRate !== undefined && store?.commissionRate !== null && Number(store.commissionRate) !== 0.25) ||
-            (store?.merchantType && store.merchantType !== 'HOUSEHOLD');
-          const s =
-            !hasCustomStoreRate && ord.settlement && typeof ord.settlement.netMerchant === 'number'
-              ? ord.settlement
-              : calculateMerchantSettlement(ord, store);
-          store.wallet.availableBalance = (store.wallet.availableBalance || 0) + s.netMerchant;
-          store.walletTransactions.unshift({
-            id: 'TX_ORD_' + String(ord._id).slice(-8),
-            code: 'ORD-' + String(ord._id).slice(-6).toUpperCase(),
-            type: 'ORDER_SETTLEMENT',
-            amount: s.netMerchant,
-            grossAmount: s.grossFoodTotal,
-            storeVoucherDiscount: s.storeVoucherDiscount,
-            platformVoucherDiscount: s.platformVoucherDiscount,
-            commission: s.platformCommission,
-            withholdingTax: s.withholdingTax,
-            orderId: String(ord._id),
-            desc: `Quyết toán đơn #${String(ord._id).slice(-6).toUpperCase()}${
-              s.storeVoucherDiscount > 0 ? ` (Đã trừ Voucher Quán ${s.voucherCode || ''})` : ''
-            }${s.isTaxWithheld ? ' • Đã khấu trừ thuế Hộ KD 1.5%' : ''}`,
-            status: 'SUCCESS',
-            createdBy: 'SYSTEM',
-            createdAt: ord.updatedAt ? new Date(ord.updatedAt) : new Date(ord.createdAt || Date.now())
-          });
-          settledNewCount += 1;
+      const alreadySettled = store.walletTransactions.some(
+        (tx) => tx.type === 'ORDER_SETTLEMENT' && String(tx.orderId) === String(ord._id)
+      );
+      if (!alreadySettled) {
+        const hasCustomStoreRate =
+          (store?.commissionRate !== undefined && store?.commissionRate !== null && Number(store.commissionRate) !== 0.25) ||
+          (store?.merchantType && store.merchantType !== 'HOUSEHOLD');
+        const s =
+          !hasCustomStoreRate && ord.settlement && typeof ord.settlement.netMerchant === 'number'
+            ? ord.settlement
+            : calculateMerchantSettlement(ord, store);
+        store.wallet.availableBalance = (store.wallet.availableBalance || 0) + s.netMerchant;
+        store.walletTransactions.unshift({
+          id: 'TX_ORD_' + String(ord._id).slice(-8),
+          code: 'ORD-' + String(ord._id).slice(-6).toUpperCase(),
+          type: 'ORDER_SETTLEMENT',
+          amount: s.netMerchant,
+          grossAmount: s.grossFoodTotal,
+          storeVoucherDiscount: s.storeVoucherDiscount,
+          platformVoucherDiscount: s.platformVoucherDiscount,
+          commission: s.platformCommission,
+          withholdingTax: s.withholdingTax,
+          orderId: String(ord._id),
+          desc: `Quyết toán đơn #${String(ord._id).slice(-6).toUpperCase()}${
+            s.storeVoucherDiscount > 0 ? ` (Đã trừ Voucher Quán ${s.voucherCode || ''})` : ''
+          }${s.isTaxWithheld ? ' • Đã khấu trừ thuế Hộ KD 1.5%' : ''}`,
+          status: 'SUCCESS',
+          createdBy: 'SYSTEM',
+          createdAt: ord.updatedAt ? new Date(ord.updatedAt) : new Date(ord.createdAt || Date.now())
+        });
+        settledNewCount += 1;
+      }
+    }
+    store.completed_orders = completedOrders.length;
+
+    const realPending = pendingOrders.reduce((sum, ord) => {
+      const net =
+        ord.settlement && typeof ord.settlement.netMerchant === 'number'
+          ? ord.settlement.netMerchant
+          : calculateMerchantSettlement(ord, store).netMerchant;
+      return sum + net;
+    }, 0);
+    store.wallet.pendingBalance = realPending;
+
+    try {
+      const Review = require('../models/Review');
+      if (typeof Review.find === 'function') {
+        const dbReviews = await Review.find({ store_id: store._id });
+        if (Array.isArray(dbReviews)) {
+          store.review_count = dbReviews.length;
+          store.rating =
+            dbReviews.length > 0
+              ? Number((dbReviews.reduce((acc, r) => acc + (Number(r.rating) || 0), 0) / dbReviews.length).toFixed(1))
+              : 0;
         }
       }
-      store.completed_orders = completedOrders.length;
-    }
-
-    if (Array.isArray(pendingOrders)) {
-      const realPending = pendingOrders.reduce((sum, ord) => {
-        if (String(ord.restaurantId) !== String(store._id)) return sum;
-        const net =
-          ord.settlement && typeof ord.settlement.netMerchant === 'number'
-            ? ord.settlement.netMerchant
-            : calculateMerchantSettlement(ord, store).netMerchant;
-        return sum + net;
-      }, 0);
-      store.wallet.pendingBalance = realPending;
-    }
-
-    if (reviewStats && typeof reviewStats.count === 'number') {
-      store.review_count = reviewStats.count;
-      store.rating = reviewStats.count > 0 ? Number(reviewStats.avgRating || 0) : 0;
-    }
+    } catch {}
 
     await store.save();
     await invalidateRestaurantCache(store._id.toString());
@@ -2066,10 +2232,15 @@ exports.syncMyStoreSettlements = async (req, res) => {
       emitStoreUpdate({ store, event: 'wallet.settled', includePublic: true, extra: { settledNewCount } });
     }
 
+    const sanitizedStore = typeof store.toObject === 'function' ? store.toObject() : { ...store };
+    if (sanitizedStore.wallet) {
+      sanitizedStore.wallet = sanitizeWalletForClient(sanitizedStore.wallet);
+    }
+
     return res.status(200).json({
       success: true,
       settledNewCount,
-      data: store
+      data: sanitizedStore
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Lỗi đồng bộ quyết toán ví: ' + error.message });
@@ -2163,7 +2334,7 @@ exports.adminGrantWallet = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: `Đã tặng +${grantAmount.toLocaleString('vi-VN')} đ vào Ví của quán [${store.name}] thành công!`,
-      data: store
+      data: sanitizeStoreForClient(store)
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Lỗi tặng tiền cho quán: ' + error.message });

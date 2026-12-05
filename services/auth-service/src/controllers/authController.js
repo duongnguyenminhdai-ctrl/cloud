@@ -1484,21 +1484,23 @@ exports.rewardCoins = async (req, res) => {
   }
 };
 
-// Sử dụng Xu trừ vào đơn hàng (POST /api/v1/auth/coins/deduct)
+// Sử dụng Xu trừ vào đơn hàng (POST /api/v1/auth/coins/deduct & /coins/internal/deduct)
+// Sử dụng thao tác nguyên tử findOneAndUpdate({ coins: { $gte: amount } }) để chống Race Condition (Double-Spend)
 exports.deductCoins = async (req, res) => {
   try {
     const authUserId = req.user?.userId || req.user?.id;
-    const isAdmin = req.user?.role === 'ADMIN';
+    const isPrivileged = Boolean(req.isInternal) || req.user?.role === 'ADMIN';
 
-    if (req.body.userId && String(req.body.userId) !== String(authUserId) && !isAdmin) {
+    if (req.body.userId && String(req.body.userId) !== String(authUserId) && !isPrivileged) {
       return res.status(403).json({
         success: false,
         message: 'Quyền truy cập bị từ chối: Không được phép trừ xu của tài khoản khác.'
       });
     }
 
-    const targetUserId = isAdmin && req.body.userId ? req.body.userId : authUserId;
-    const amount = Number(req.body.amount) || 0;
+    const targetUserId = isPrivileged && req.body.userId ? req.body.userId : authUserId;
+    const rawAmount = Number(req.body.amount);
+    const amount = Number.isFinite(rawAmount) ? Math.floor(rawAmount) : 0;
     const { orderId } = req.body;
 
     if (!targetUserId) {
@@ -1507,6 +1509,33 @@ exports.deductCoins = async (req, res) => {
 
     if (amount <= 0) {
       return res.status(400).json({ success: false, message: 'Số xu sử dụng phải lớn hơn 0' });
+    }
+
+    if (typeof User.findOneAndUpdate === 'function') {
+      const updatedUser = await User.findOneAndUpdate(
+        { _id: targetUserId, coins: { $gte: amount } },
+        { $inc: { coins: -amount } },
+        { new: true }
+      );
+
+      if (!updatedUser) {
+        const existingUser = await User.findById(targetUserId);
+        if (!existingUser) {
+          return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản' });
+        }
+        return res.status(400).json({
+          success: false,
+          message: `Số dư xu không đủ (hiện có ${existingUser.coins || 0} xu, yêu cầu ${amount} xu)`
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: `Đã sử dụng thành công ${amount.toLocaleString('vi-VN')} Xu FoodFast`,
+        coins: updatedUser.coins,
+        deductedAmount: amount,
+        orderId: orderId || null
+      });
     }
 
     const user = await User.findById(targetUserId);

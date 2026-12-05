@@ -313,7 +313,12 @@ exports.claimMilestoneReward = async (req, res) => {
  */
 exports.verifyGiam30kEligibility = async (req, res) => {
   try {
-    const targetUserId = req.query.userId || req.user?.userId || req.user?.id;
+    const callerId = req.user?.userId || req.user?.id;
+    const isPrivileged = Boolean(req.isInternal) || req.user?.role === 'ADMIN';
+    if (!isPrivileged && req.query.userId && callerId && String(req.query.userId) !== String(callerId)) {
+      return res.status(403).json({ success: false, eligible: false, message: 'Không có quyền tra cứu điểm danh của người dùng khác.' });
+    }
+    const targetUserId = isPrivileged ? (req.query.userId || callerId) : callerId;
     if (!targetUserId) {
       return res.status(200).json({ eligible: false });
     }

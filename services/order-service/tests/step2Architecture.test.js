@@ -128,6 +128,26 @@ describe('Order Service - Step 2 Architecture & Lifecycle Suite', () => {
   it('POST /orders tự động tính và lưu snapshot settlement vào bản ghi Order (Single Source of Truth)', async () => {
     const custToken = signToken('cust_settle_01', 'CUSTOMER');
 
+    global.fetch = jest.fn().mockImplementation(async (url) => {
+      if (String(url).includes('/api/v1/vouchers/internal/redeem')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              voucher_code: 'QUANGIAM20',
+              issuer_type: 'STORE',
+              discount_type: 'FIXED_AMOUNT',
+              discount_value: 20000,
+              discount_amount: 20000
+            }
+          })
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
     const res = await request(app)
       .post('/api/v1/orders')
       .set('Authorization', `Bearer ${custToken}`)
@@ -135,9 +155,6 @@ describe('Order Service - Step 2 Architecture & Lifecycle Suite', () => {
         restaurantId: 'rest_settle_01',
         items: [{ name: 'Cơm Tấm Sườn', price: 100000, quantity: 1 }],
         voucherCode: 'QUANGIAM20',
-        voucherIssuerType: 'STORE',
-        voucherDiscount: 20000,
-        storeVoucherDiscount: 20000,
         shippingFee: 16000
       });
 

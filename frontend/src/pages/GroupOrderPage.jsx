@@ -21,7 +21,7 @@ import {
   RefreshCw,
   ShoppingBag
 } from 'lucide-react';
-import { groupOrderApi, restaurantApi } from '../api/client';
+import { groupOrderApi, restaurantApi, paymentApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import GroupOrderMenuModal from '../components/GroupOrderMenuModal';
@@ -283,7 +283,27 @@ export default function GroupOrderPage() {
       if (res.data?.success) {
         playNotificationChime();
         setIsCheckoutModalOpen(false);
-        const orderId = res.data.order?._id || res.data.data?._id;
+        const createdOrder = res.data.order || res.data.data || {};
+        const orderId = createdOrder._id;
+        const authoritativePayable =
+          createdOrder.totalPrice !== undefined ? Number(createdOrder.totalPrice) : Number(summary?.finalTotal || 0);
+
+        if (checkoutPaymentMethod === 'VNPAY' && orderId && authoritativePayable > 0) {
+          try {
+            const vnpRes = await paymentApi.createVNPayUrl({
+              orderId,
+              amount: authoritativePayable,
+              orderInfo: `Thanh toan don nhom #${roomCode} (${orderId}) tai FoodFast`
+            });
+            if (vnpRes.data?.success && vnpRes.data?.paymentUrl) {
+              window.location.href = vnpRes.data.paymentUrl;
+              return;
+            }
+          } catch (vnpErr) {
+            console.error('[GroupOrderPage] Lỗi tạo link thanh toán VNPay:', vnpErr);
+          }
+        }
+
         alert('🎉 Chốt đơn nhóm thành công! Đơn hàng đang được điều phối giao.');
         if (orderId) {
           navigate(`/orders/${orderId}`);

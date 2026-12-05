@@ -748,6 +748,27 @@ export const storeApi = {
 // 7. Voucher Service Endpoints (FoodFast Style & Redis Concurrency Control)
 // -----------------------------------------------------------------------------
 export const voucherApi = {
+  preview: async ({ voucher_code, cart_total, store_id }) => {
+    try {
+      return await apiClient.post(buildUrl(RESTAURANT_SERVICE_URL, '/vouchers/preview'), {
+        voucher_code,
+        cart_total,
+        store_id
+      });
+    } catch (err) {
+      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
+        const token = localStorage.getItem('token');
+        try {
+          return await axios.post(
+            'http://localhost:3001/api/v1/vouchers/preview',
+            { voucher_code, cart_total, store_id },
+            { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+          );
+        } catch {}
+      }
+      throw err;
+    }
+  },
   apply: async ({ voucher_code, cart_total, store_id }) => {
     try {
       return await apiClient.post(buildUrl(RESTAURANT_SERVICE_URL, '/vouchers/apply'), {
@@ -779,8 +800,12 @@ export const voucherApi = {
       return res;
     } catch (err) {
       if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
+        const token = localStorage.getItem('token');
         try {
-          return await axios.get('http://localhost:3001/api/v1/vouchers', { params: { store_id } });
+          return await axios.get('http://localhost:3001/api/v1/vouchers', {
+            params: { store_id },
+            headers: token ? { Authorization: `Bearer ${token}` } : {}
+          });
         } catch {}
       }
       try {

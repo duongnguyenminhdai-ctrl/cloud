@@ -1,7 +1,6 @@
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const EventEmitter = require('events');
-const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
 
 jest.mock('../redis', () => ({
   client: { isOpen: false },
@@ -25,6 +24,7 @@ jest.mock('../src/rabbitmq', () => ({
 }));
 
 const Restaurant = require('../src/models/Restaurant');
+const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
 const app = require('../app');
 const realtimeHub = require('../src/utils/realtimeHub');
 

@@ -15,7 +15,7 @@ Toàn bộ các tính năng cốt lõi (**Decision Roulette**, **Group Order**, 
 | Hạng mục kiểm thử | Công cụ / Runner | Kết quả | Thời gian | Chi tiết |
 | :--- | :--- | :---: | :---: | :--- |
 | **Full 5-Service Backend Suite** | `npm test` (`scripts/run-all-tests.js`) | **PASS (5/5)** | 39.30s | Unit + Security Hardening + Step 2 Architecture đạt 100% |
-| **E2E Integration Suite** | `npm run test:e2e` (`tests/e2e/decisionRouletteAndGroupOrder.test.js`) | **PASS (1/1)** | 2.21s | 23/23 Tests (Tiers 1–4) đạt 100% |
+| **E2E Integration Suite** | `npm run test:e2e` (`tests/e2e/*`) | **PASS (2/2)** | 9.43s | 34/34 Tests (Roulette, Group Order, Cross-Service Hardening & Live Render) đạt 100% |
 | **Frontend Production Build** | `npm run build --prefix frontend` (Vite) | **PASS** | 5.15s | 1632 modules, main chunk giảm **83.7%** còn `246.28 kB` (`68.09 kB` gzip) |
 | **GitHub Actions CI Pipeline** | `.github/workflows/ci.yml` | **READY** | — | Tự động chạy Unit, E2E, Build Frontend & kiểm tra Icon |
 | **GEMINI.md Compliance Check** | PowerShell Regex Case-Insensitive Check | **PASS** | < 1s | **0 `Sparkles` icon** trong `frontend/src`, **0 `useDb()`** xuyên DB |
@@ -46,7 +46,7 @@ Toàn bộ các tính năng cốt lõi (**Decision Roulette**, **Group Order**, 
 
 ## 3. Chi Tiết Các Cấp Độ Kiểm Thử E2E (Tiers 1 – 4)
 
-Bộ test tích hợp E2E đặt tại `tests/e2e/decisionRouletteAndGroupOrder.test.js` đã thực thi thành công **23/23 tests** với thời gian **2.21 giây**:
+Bộ test tích hợp E2E đặt tại `tests/e2e/decisionRouletteAndGroupOrder.test.js` (23 tests) và `tests/e2e/crossServiceHardening.test.js` (11 tests) đã thực thi thành công **34/34 tests**:
 
 ### Tier 1: Functional Happy Paths (Features 1 – 8)
 - **T1.1 (F1):** `POST /api/v1/restaurants/roulette/spin` trả về đúng 8 món ăn gợi ý, chỉ số trúng `winnerIndex` (0–7), hạng độ hiếm (`COMMON`/`RARE`/`LEGENDARY`) và cờ giải trí không giới hạn `unlimited: true`.
@@ -161,7 +161,7 @@ Get-ChildItem -Path frontend/src -Recurse -Include *.js,*.jsx,*.ts,*.tsx | Selec
 
 - [x] **Bước 1 (Security & Cloud Config):** Gỡ bỏ mật khẩu lộ, khóa OTP leak/brute-force, phân quyền JWT/RBAC, chống sửa giá & đồng bộ `docker-compose.yml` / `render.yaml` / `vercel.json`.
 - [x] **Bước 2 (Architecture & Lifecycle):** Gỡ bỏ auto-`DELIVERED` 45s, hủy đơn VNPay treo >15m, xóa sạch 100% `useDb()` xuyên DB, gộp `settlement` snapshot & dọn sạch file thừa.
-- [x] **Bước 3 (Frontend Perf, Deep Links, E2E & CI):** Giảm 83.7% main bundle xuống `246.28 kB`, sửa `IntroGatekeeper` cho callback/deep link, đồng bộ 23/23 E2E tests & thiết lập `.github/workflows/ci.yml`.
+- [x] **Bước 3 (Frontend Perf, Deep Links, E2E & CI):** Giảm 83.7% main bundle xuống `246.28 kB`, sửa `IntroGatekeeper` cho callback/deep link, đồng bộ 34/34 E2E tests & thiết lập `.github/workflows/ci.yml`.
 - [x] **GEMINI.md Compliance:** 0 icon `Sparkles`, giao diện chuẩn thương hiệu **FoodFast**.
 
 **KẾT LUẬN:** Hệ thống đạt chuẩn nghiệm thu kỹ thuật cao nhất và sẵn sàng cho môi trường Production.
