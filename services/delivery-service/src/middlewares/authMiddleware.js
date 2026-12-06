@@ -1,20 +1,35 @@
 const crypto = require('crypto');
 
-const JWT_SECRET =
-  process.env.JWT_SECRET ||
-  (process.env.NODE_ENV === 'test' ? 'super_secret_jwt_key_123' : '');
+const verifiedTokenCache = new Map();
+const VERIFIED_CACHE_TTL_MS = 15000;
+
+function getJwtSecret() {
+  const raw =
+    process.env.JWT_SECRET ||
+    (process.env.NODE_ENV === 'test' ? 'super_secret_jwt_key_123' : '');
+  return String(raw).trim();
+}
+
+function getAuthServiceUrl() {
+  return String(
+    process.env.AUTH_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        : 'http://localhost:3005')
+  ).replace(/\/+$/, '');
+}
 
 function extractToken(req) {
   if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
-    return req.headers.authorization.split(' ')[1];
+    return req.headers.authorization.split(' ')[1].trim();
   }
   if (req.headers['x-access-token']) {
-    return req.headers['x-access-token'];
+    return String(req.headers['x-access-token']).trim();
   }
   return null;
 }
 
-function verifyJwtToken(token, secret = JWT_SECRET) {
+function verifyJwtToken(token, secret = getJwtSecret()) {
   try {
     if (!secret || !token || typeof token !== 'string') return null;
     const parts = token.split('.');
@@ -43,7 +58,59 @@ function verifyJwtToken(token, secret = JWT_SECRET) {
   }
 }
 
-const verifyToken = (req, res, next) => {
+/**
+ * Fallback xác thực token trực tiếp qua auth-service khi JWT_SECRET cục bộ chưa đồng bộ
+ * (an toàn 100%: auth-service kiểm tra chữ ký, hạn token, isActive và tokenVersion từ DB)
+ */
+async function verifyViaAuthService(token) {
+  if (process.env.NODE_ENV === 'test' || !token) return null;
+
+  const cacheKey = crypto.createHash('sha256').update(token).digest('hex');
+  const cached = verifiedTokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/verify`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      signal: controller.signal
+    });
+    if (!resp.ok) {
+      verifiedTokenCache.delete(cacheKey);
+      return null;
+    }
+    const data = await resp.json();
+    if (data && data.success && data.user) {
+      const normalizedUser = {
+        ...data.user,
+        userId: data.user.userId || data.user.id || data.user._id,
+        role: String(data.user.role || '').toUpperCase()
+      };
+      if (verifiedTokenCache.size > 500) {
+        verifiedTokenCache.clear();
+      }
+      verifiedTokenCache.set(cacheKey, {
+        user: normalizedUser,
+        expiresAt: Date.now() + VERIFIED_CACHE_TTL_MS
+      });
+      return normalizedUser;
+    }
+  } catch (err) {
+    console.warn('[delivery authMiddleware] ⚠️ Fallback auth-service verify lỗi:', err.message);
+  } finally {
+    clearTimeout(timeoutId);
+  }
+  return null;
+}
+
+const verifyToken = async (req, res, next) => {
   const token = extractToken(req);
   if (!token) {
     return res.status(401).json({
@@ -51,7 +118,10 @@ const verifyToken = (req, res, next) => {
       message: 'Không tìm thấy Token xác thực. Vui lòng đăng nhập.'
     });
   }
-  const decoded = verifyJwtToken(token);
+  let decoded = verifyJwtToken(token);
+  if (!decoded) {
+    decoded = await verifyViaAuthService(token);
+  }
   if (!decoded) {
     return res.status(401).json({
       success: false,

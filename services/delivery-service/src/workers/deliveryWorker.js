@@ -9,6 +9,7 @@ const {
   findDeliveryByAnyId,
   DEFAULT_SIMULATED_DRIVER
 } = require('../services/deliveryStateMachine');
+const { getAutoDeliverySimulation } = require('../utils/autoSimulationConfig');
 
 // Lưu giữ danh sách timer đang chạy theo orderId để có thể hủy ngay nếu đơn bị Hủy hoặc Tài xế nhận thủ công
 const activeSimTimers = new Map();
@@ -271,8 +272,7 @@ async function handleOrderReady(orderData = {}) {
     const orderId = orderData.orderId || orderData.order_id || orderData._id;
     if (!orderId) return null;
 
-    const autoSimAfterReady =
-      String(process.env.ENABLE_DELIVERY_SIMULATION || '').toLowerCase() === 'true';
+    const autoSimAfterReady = await getAutoDeliverySimulation();
 
     console.log(
       `[delivery-service] 🍳 Nhận sự kiện order.ready cho đơn [${orderId}] -> Mở tìm tài xế (autoSim=${autoSimAfterReady})`
@@ -342,6 +342,55 @@ async function handlePaymentSuccess(paymentData) {
   return await handleOrderPaid(paymentData);
 }
 
+async function triggerAutoSimulationForPendingDeliveries() {
+  const triggeredIds = [];
+  const seenIds = new Set();
+
+  if (typeof Delivery.find === 'function') {
+    const activeDeliveries = await Delivery.find({
+      status: { $in: ['PENDING', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'PICKED_UP', 'DELIVERING'] }
+    }).limit(50);
+
+    for (const del of activeDeliveries) {
+      const oid = String(del.orderId || del.order_id || del._id);
+      if (!oid || seenIds.has(oid)) continue;
+      seenIds.add(oid);
+      try {
+        await triggerSimulationForExistingDelivery(oid);
+        triggeredIds.push(oid);
+      } catch (err) {
+        console.warn(`[delivery-service] ⚠️ Không thể auto-sim đơn [${oid}]:`, err.message);
+      }
+    }
+  }
+
+  if (mongoose.connection && mongoose.connection.readyState === 1 && typeof mongoose.connection.useDb === 'function') {
+    try {
+      const orderDb = mongoose.connection.useDb('order_db');
+      const readyOrders = await orderDb
+        .collection('orders')
+        .find({ status: { $in: ['READY', 'FINDING_DRIVER'] } })
+        .limit(50)
+        .toArray();
+      for (const ord of readyOrders) {
+        const oid = String(ord._id);
+        if (!oid || seenIds.has(oid)) continue;
+        seenIds.add(oid);
+        try {
+          await triggerSimulationForExistingDelivery(oid);
+          triggeredIds.push(oid);
+        } catch (err) {
+          console.warn(`[delivery-service] ⚠️ Không thể auto-sim order_db [${oid}]:`, err.message);
+        }
+      }
+    } catch (err) {
+      console.warn('[delivery-service] ⚠️ Không thể quét order_db cho auto-sim:', err.message);
+    }
+  }
+
+  return triggeredIds;
+}
+
 module.exports = {
   handleOrderReady,
   handleOrderCancelled,
@@ -349,6 +398,7 @@ module.exports = {
   handlePaymentSuccess,
   startDeliverySimulation,
   triggerSimulationForExistingDelivery,
+  triggerAutoSimulationForPendingDeliveries,
   cancelDeliverySimulation,
   updateOrderDirectly,
   SIMULATED_DRIVERS

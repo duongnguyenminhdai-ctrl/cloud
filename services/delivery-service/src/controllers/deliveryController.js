@@ -11,8 +11,13 @@ const {
 const { calculateShippingFee } = require('../utils/pricingEngine');
 const {
   cancelDeliverySimulation,
-  triggerSimulationForExistingDelivery
+  triggerSimulationForExistingDelivery,
+  triggerAutoSimulationForPendingDeliveries
 } = require('../workers/deliveryWorker');
+const {
+  getAutoDeliverySimulation,
+  setAutoDeliverySimulation
+} = require('../utils/autoSimulationConfig');
 
 async function canTrackOrderDelivery(user, orderId, delivery) {
   const userId = user && (user.userId || user.id || user._id);
@@ -237,6 +242,59 @@ exports.simulateDelivery = async (req, res) => {
     return res.status(status).json({
       success: false,
       message: error.message
+    });
+  }
+};
+
+/**
+ * 5c. Đọc cấu hình Tài xế tự động (GET /api/v1/deliveries/auto-simulation)
+ */
+exports.getAutoSimulationStatus = async (req, res) => {
+  try {
+    const enabled = await getAutoDeliverySimulation();
+    return res.status(200).json({
+      success: true,
+      enabled
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi đọc cấu hình tài xế tự động: ' + error.message
+    });
+  }
+};
+
+/**
+ * 5d. Bật/Tắt chế độ Tài xế tự động mô phỏng nhận đơn & giao hàng (PUT /api/v1/deliveries/auto-simulation)
+ */
+exports.toggleAutoSimulation = async (req, res) => {
+  try {
+    const { enabled } = req.body || {};
+    if (typeof enabled !== 'boolean') {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng truyền trường boolean enabled (true/false).'
+      });
+    }
+
+    const saved = await setAutoDeliverySimulation(enabled);
+    let triggeredIds = [];
+    if (saved) {
+      triggeredIds = await triggerAutoSimulationForPendingDeliveries();
+    }
+
+    return res.status(200).json({
+      success: true,
+      enabled: saved,
+      triggeredCount: triggeredIds.length,
+      message: saved
+        ? `Đã BẬT Tài xế tự động! Đã kích hoạt mô phỏng cho ${triggeredIds.length} đơn đang chờ.`
+        : 'Đã TẮT Tài xế tự động. Các đơn mới sẽ chờ Admin/Tài xế thao tác thủ công.'
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi cập nhật cấu hình tài xế tự động: ' + error.message
     });
   }
 };

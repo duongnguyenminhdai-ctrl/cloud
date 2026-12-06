@@ -189,6 +189,8 @@ services:
         sync: false
       - key: ENABLE_DELIVERY_SIMULATION
         value: "false"
+      - key: AUTH_SERVICE_URL
+        value: https://food-delivery-auth-service-mcmn.onrender.com
       - key: CLOUDINARY_CLOUD_NAME
         sync: false
       - key: CLOUDINARY_API_KEY

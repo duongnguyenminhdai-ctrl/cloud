@@ -3,6 +3,10 @@ const router = express.Router();
 const deliveryController = require('../controllers/deliveryController');
 const { verifyToken, requireAdmin, requireDriverOrAdmin } = require('../middlewares/authMiddleware');
 
+// 0. Cấu hình chế độ Tài xế tự động mô phỏng giao hàng (Admin Only)
+router.get(['/auto-simulation', '/deliveries/auto-simulation'], verifyToken, requireAdmin, deliveryController.getAutoSimulationStatus);
+router.put(['/auto-simulation', '/deliveries/auto-simulation'], verifyToken, requireAdmin, deliveryController.toggleAutoSimulation);
+
 // 1. Tiến trình giao hàng theo order_id (Yêu cầu đăng nhập + kiểm tra sở hữu đơn)
 router.get(['/track/:order_id', '/deliveries/track/:order_id'], verifyToken, deliveryController.trackDelivery);
 router.get(['/order/:orderId', '/deliveries/order/:orderId'], verifyToken, deliveryController.getDeliveryByOrderId);

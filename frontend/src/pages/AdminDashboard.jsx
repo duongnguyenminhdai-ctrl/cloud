@@ -176,15 +176,28 @@ export default function AdminDashboard() {
   const [deliveryStatusFilter, setDeliveryStatusFilter] = useState('ACTIVE');
   const [deliveryPage, setDeliveryPage] = useState(1);
   const [deliveryActionLoadingId, setDeliveryActionLoadingId] = useState(null);
+  const [autoDeliverySim, setAutoDeliverySim] = useState(false);
+  const [togglingAutoDelivery, setTogglingAutoDelivery] = useState(false);
   const DELIVERY_PAGE_SIZE = 8;
 
   const fetchDeliveries = async ({ silent = false } = {}) => {
     if (!silent) setDeliveriesLoading(true);
     try {
-      const [delRes, ordRes] = await Promise.all([
-        deliveryApi.getAll({ limit: 100 }).catch(() => ({ data: { data: [] } })),
-        orderApi.getAll({ limit: 100 }).catch(() => ({ data: { data: [] } }))
+      let delError = null;
+      const [delRes, ordRes, autoRes] = await Promise.all([
+        deliveryApi.getAll({ limit: 100 }).catch((e) => {
+          delError = e;
+          return { data: { data: [] } };
+        }),
+        orderApi.getAll({ limit: 100 }).catch(() => ({ data: { data: [] } })),
+        deliveryApi.getAutoSimulation().catch(() => null)
       ]);
+      if (delError && !silent && [401, 403].includes(delError.response?.status)) {
+        showNotif('error', delError.response?.data?.message || 'Lỗi xác thực với dịch vụ Giao hàng.');
+      }
+      if (autoRes?.data?.success && typeof autoRes.data.enabled === 'boolean') {
+        setAutoDeliverySim(autoRes.data.enabled);
+      }
       const delList = Array.isArray(delRes.data?.data) ? delRes.data.data : [];
       const ordList = Array.isArray(ordRes.data?.data) ? ordRes.data.data : [];
       const ordMap = {};
@@ -197,6 +210,29 @@ export default function AdminDashboard() {
       showNotif('error', 'Không thể tải danh sách điều phối: ' + (err.response?.data?.message || err.message));
     } finally {
       if (!silent) setDeliveriesLoading(false);
+    }
+  };
+
+  const handleToggleAutoDelivery = async () => {
+    setTogglingAutoDelivery(true);
+    try {
+      const nextState = !autoDeliverySim;
+      const res = await deliveryApi.setAutoSimulation(nextState);
+      if (res.data?.success) {
+        setAutoDeliverySim(Boolean(res.data.enabled));
+        showNotif(
+          'success',
+          res.data.message ||
+            (res.data.enabled
+              ? 'Đã BẬT Tài xế tự động mô phỏng nhận đơn & giao hàng!'
+              : 'Đã TẮT Tài xế tự động.')
+        );
+        await fetchDeliveries({ silent: true });
+      }
+    } catch (err) {
+      showNotif('error', err.response?.data?.message || err.message || 'Không thể bật/tắt Tài xế tự động');
+    } finally {
+      setTogglingAutoDelivery(false);
     }
   };
 
@@ -1106,15 +1142,15 @@ export default function AdminDashboard() {
         {/* Toast Notification */}
         {notification.msg && (
           <div
-            className={`mb-6 p-4 rounded-xl border flex items-center gap-2.5 text-sm ${notification.type === 'success'
-                ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300'
-                : 'bg-red-950/80 border-red-500/40 text-red-300'
+            className={`mb-6 p-4 rounded-xl border flex items-center gap-2.5 text-sm font-semibold shadow-sm ${notification.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/85 border-emerald-300 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-300'
+                : 'bg-red-50 dark:bg-red-950/85 border-red-300 dark:border-red-500/40 text-red-900 dark:text-red-300'
               }`}
           >
             {notification.type === 'success' ? (
-              <CheckCircle2 className="w-5 h-5 flex-shrink-0 text-emerald-400" />
+              <CheckCircle2 className="w-5 h-5 flex-shrink-0 text-emerald-600 dark:text-emerald-400" />
             ) : (
-              <AlertCircle className="w-5 h-5 flex-shrink-0 text-red-400" />
+              <AlertCircle className="w-5 h-5 flex-shrink-0 text-red-600 dark:text-red-400" />
             )}
             <span>{notification.msg}</span>
           </div>
@@ -2450,7 +2486,27 @@ export default function AdminDashboard() {
                     Các đơn chỉ xuất hiện tại đây sau khi Chủ quán nấu xong và bấm gọi tài xế. Admin có thể bấm giao từng bước hoặc bật mô phỏng tự giao ~11s.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={togglingAutoDelivery}
+                    onClick={handleToggleAutoDelivery}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 ${
+                      autoDeliverySim
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500 shadow-sm'
+                        : 'bg-slate-800 hover:bg-slate-700 text-amber-700 dark:text-amber-300 border-amber-500/40'
+                    }`}
+                    title="Khi bật: mọi đơn quán báo nấu xong và các đơn đang chờ sẽ tự động mô phỏng Tài xế nhận đơn -> đang giao -> hoàn tất"
+                  >
+                    {togglingAutoDelivery ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : autoDeliverySim ? (
+                      <ToggleRight className="w-4 h-4" />
+                    ) : (
+                      <ToggleLeft className="w-4 h-4" />
+                    )}
+                    <span>Tài xế tự động: {autoDeliverySim ? 'ĐANG BẬT' : 'ĐANG TẮT'}</span>
+                  </button>
                   <select
                     value={deliveryStatusFilter}
                     onChange={(e) => {

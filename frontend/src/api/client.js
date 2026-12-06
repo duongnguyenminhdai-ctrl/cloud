@@ -539,6 +539,13 @@ export const deliveryApi = {
   simulateDelivery: async (id, options = {}) => {
     return await apiClient.post(buildUrl(DELIVERY_SERVICE_URL, `/deliveries/${id}/simulate`), options);
   },
+  // Đọc / Bật-Tắt chế độ Tài xế tự động mô phỏng toàn cục (GET/PUT /api/v1/deliveries/auto-simulation)
+  getAutoSimulation: async () => {
+    return await apiClient.get(buildUrl(DELIVERY_SERVICE_URL, '/deliveries/auto-simulation'));
+  },
+  setAutoSimulation: async (enabled) => {
+    return await apiClient.put(buildUrl(DELIVERY_SERVICE_URL, '/deliveries/auto-simulation'), { enabled: Boolean(enabled) });
+  },
   // Lấy toàn bộ danh sách vận đơn (hỗ trợ phân trang & lọc status)
   getAll: async (params = {}) => {
     return await apiClient.get(buildUrl(DELIVERY_SERVICE_URL, '/deliveries'), { params });
