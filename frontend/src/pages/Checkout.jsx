@@ -122,6 +122,26 @@ export default function Checkout() {
     }
   }, [user?.coins]);
 
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    authApi
+      .getCoinsBalance?.()
+      .then((res) => {
+        if (active && res.data?.success && res.data.coins !== undefined) {
+          const freshCoins = Math.max(0, Number(res.data.coins) || 0);
+          setUserCoins(freshCoins);
+          if (typeof updateUserProfile === 'function') {
+            updateUserProfile({ coins: freshCoins });
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
+
   // Trạng thái tính cước phí giao hàng động (Dynamic Surge Pricing & Demo Simulator)
   const [shippingFeeData, setShippingFeeData] = useState(null);
   const [demoHour, setDemoHour] = useState(null); // null: Giờ thực | 23: Đêm | 12: Trưa | 19: Tối
@@ -206,7 +226,8 @@ export default function Checkout() {
     setApplyingVoucher(true);
     setVoucherError(null);
     try {
-      const res = await voucherApi.apply({
+      // Dùng preview để kiểm tra mã giảm giá mà KHÔNG làm mất lượt trước khi khách bấm Đặt hàng
+      const res = await voucherApi.preview({
         voucher_code: code,
         cart_total: totalPrice,
         store_id: currentRestaurant?._id
@@ -218,37 +239,9 @@ export default function Checkout() {
         setVoucherError(res.data?.message || 'Mã giảm giá không hợp lệ.');
       }
     } catch (err) {
-      // Nếu server trả lỗi logic (chưa đủ min order, hết hạn, sai quán...), hiển thị lỗi rõ ràng cho khách
-      if (err.response?.data?.message) {
-        setVoucherError(err.response.data.message);
-      } else {
-        // Chỉ fallback khi mất kết nối mạng hoàn toàn
-        const matched = vouchersList.find((v) => (v.code || '').toUpperCase() === code);
-        if (matched && matched.min_order_value && totalPrice < matched.min_order_value) {
-          setVoucherError(`Đơn hàng tối thiểu phải từ ${Number(matched.min_order_value).toLocaleString('vi-VN')} đ để áp dụng mã này.`);
-        } else {
-          let discountAmount = 15000;
-          if (matched) {
-            discountAmount =
-              matched.discount_type === 'PERCENTAGE'
-                ? Math.round((totalPrice * matched.discount_value) / 100)
-                : matched.discount_value;
-            if (matched.max_discount_amount && discountAmount > matched.max_discount_amount) {
-              discountAmount = matched.max_discount_amount;
-            }
-          } else if (code.includes('20')) {
-            discountAmount = Math.round(totalPrice * 0.2);
-          }
-          discountAmount = Math.min(totalPrice, discountAmount);
-          setAppliedVoucher({
-            voucher_code: code,
-            issuer_type: matched?.issuer_type || 'PLATFORM',
-            discount_amount: discountAmount,
-            final_total: Math.max(0, totalPrice - discountAmount)
-          });
-          setVoucherCode('');
-        }
-      }
+      setVoucherError(
+        err.response?.data?.message || 'Không thể kiểm tra mã giảm giá lúc này. Vui lòng thử lại.'
+      );
     } finally {
       setApplyingVoucher(false);
     }
@@ -265,6 +258,15 @@ export default function Checkout() {
     setAppliedVoucher(null);
     setVoucherError(null);
   };
+
+  // Tự động gỡ mã nếu khách giảm món xuống dưới mức đơn tối thiểu của Voucher
+  useEffect(() => {
+    if (appliedVoucher && appliedVoucher.min_order_value && totalPrice < Number(appliedVoucher.min_order_value)) {
+      const minVal = Number(appliedVoucher.min_order_value).toLocaleString('vi-VN');
+      setAppliedVoucher(null);
+      setVoucherError(`Mã giảm giá đã tự động gỡ do tổng tiền món hiện dưới mức tối thiểu (${minVal} đ).`);
+    }
+  }, [totalPrice, appliedVoucher]);
 
   const currentShippingFee = shippingFeeData ? shippingFeeData.totalShippingFee : 16000;
   const foodTotal = appliedVoucher ? appliedVoucher.final_total : totalPrice;
@@ -414,8 +416,12 @@ export default function Checkout() {
           restaurantId: currentRestaurant?._id
         });
 
-        // Nếu chọn thanh toán qua VNPay Sandbox: lấy URL thanh toán và chuyển hướng ngay
+        // Nếu chọn thanh toán qua VNPay Sandbox: nếu tổng thanh toán > 0 thì gọi VNPay URL; nếu đơn 0đ thì đã thanh toán sẵn
         if (paymentMethod === 'VNPAY') {
+          if (payableTotal <= 0 || res.data?.data?.totalPrice === 0) {
+            navigate(`/orders/${orderId}?payment=success`);
+            return;
+          }
           try {
             const vnpRes = await paymentApi.createVNPayUrl({
               orderId,

@@ -58,8 +58,10 @@ async function connectRedis() {
   }
 }
 
-// Khởi chạy kết nối Redis trong background
-connectRedis().catch(() => {});
+// Khởi chạy kết nối Redis trong background (bỏ qua khi chạy unit/E2E test để tránh treo socket)
+if (process.env.NODE_ENV !== 'test') {
+  connectRedis().catch(() => {});
+}
 
 function isRedisReady() {
   if (!client) return false;

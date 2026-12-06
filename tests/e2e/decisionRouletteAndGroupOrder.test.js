@@ -19,6 +19,7 @@
 
 const request = require('supertest');
 const crypto = require('crypto');
+const { calculateMerchantSettlement } = require('../../services/order-service/src/utils/settlementEngine');
 
 // ------------------------------------------------------------------------------
 // 1. GLOBAL MOCKS (Redis, RabbitMQ, and Mongo Models)
@@ -58,9 +59,10 @@ let mockSpinLogs = [];
 let mockGroupOrders = [];
 let mockOrders = [];
 let creditedCoinsHistory = [];
+let mockSavedRouletteConfig = null;
 
 // Sample restaurant & menu items for Decision Roulette
-const sampleDishes = [
+const mockSampleDishes = [
   { menuItemId: 'dish_ca_phe_01', name: 'Cà phê sữa đá Sài Gòn', price: 25000, description: 'Đậm đà tỉnh táo', restaurantId: 'res_coffee_01', restaurantName: 'The Coffee House' },
   { menuItemId: 'dish_banh_mi_02', name: 'Bánh mì thịt nướng giòn rụm', price: 32000, description: 'Tiết kiệm bữa sáng', restaurantId: 'res_banhmi_02', restaurantName: 'Bánh Mì Huỳnh Hoa' },
   { menuItemId: 'dish_com_tam_03', name: 'Cơm tấm sườn bì chả đặc biệt', price: 58000, description: 'Ăn no chắc bụng', restaurantId: 'res_comtam_03', restaurantName: 'Cơm Tấm Ba Ghiền' },
@@ -72,10 +74,30 @@ const sampleDishes = [
 ];
 
 // Mock Models in restaurant-service
+jest.mock('../../services/restaurant-service/src/models/RouletteConfig', () => ({
+  findOne: jest.fn().mockImplementation(() => ({
+    sort: jest.fn().mockImplementation(async () => mockSavedRouletteConfig)
+  })),
+  create: jest.fn().mockImplementation(async (doc) => {
+    mockSavedRouletteConfig = {
+      ...doc,
+      save: jest.fn().mockImplementation(async function () {
+        return this;
+      })
+    };
+    return mockSavedRouletteConfig;
+  })
+}));
+
 jest.mock('../../services/restaurant-service/src/models/Restaurant', () => ({
-  aggregate: jest.fn().mockImplementation(async () => sampleDishes.map((d) => ({ ...d }))),
+  aggregate: jest.fn().mockImplementation(async () => mockSampleDishes.map((d) => ({ ...d }))),
   find: jest.fn().mockResolvedValue([]),
-  findById: jest.fn().mockImplementation(async (id) => ({ _id: id, name: 'Quán Ăn FoodFast', isOpen: true }))
+  findById: jest.fn().mockImplementation(async (id) => ({
+    _id: id,
+    name: 'Quán Ăn FoodFast',
+    isOpen: true,
+    menuItems: mockSampleDishes.map((d) => ({ _id: d.menuItemId, menuItemId: d.menuItemId, name: d.name, price: d.price }))
+  }))
 }));
 
 jest.mock('../../services/restaurant-service/src/models/RouletteSession', () => {
@@ -352,6 +374,31 @@ beforeEach(() => {
       };
     }
 
+    // Fetch restaurant & menu for server-side price verification: GET /api/v1/restaurants/:id
+    if (urlStr.includes('/api/v1/restaurants/')) {
+      const restId = decodeURIComponent(urlStr.split('/api/v1/restaurants/')[1]?.split('?')[0] || '');
+      const restDishes = mockSampleDishes.filter((d) => d.restaurantId === restId);
+      if (restDishes.length > 0) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              _id: restId,
+              name: restDishes[0].restaurantName,
+              menuItems: restDishes.map((d) => ({
+                _id: d.menuItemId,
+                menuItemId: d.menuItemId,
+                name: d.name,
+                price: d.price
+              }))
+            }
+          })
+        };
+      }
+    }
+
     return {
       ok: false,
       status: 404,
@@ -383,72 +430,87 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
   const driverUser = 'driver_fast_001';
   const driverToken = generateToken(driverUser, 'Bác Tài Xế', 'DRIVER');
 
+  const adminUser = 'admin_root_001';
+  const adminToken = generateToken(adminUser, 'Quản Trị Viên', 'ADMIN');
+
   // ----------------------------------------------------------------------------
   // TIER 1: FUNCTIONAL HAPPY PATHS (Features 1 to 8)
   // ----------------------------------------------------------------------------
   describe('Tier 1: Functional Happy Paths (Features 1 - 8)', () => {
-    it('T1.1: F1 - Spin Roulette returns exactly 8 dishes, winner 0-7, and 5-min session', async () => {
+    it('T1.1: F1 - Spin Roulette returns 8 suggested dishes, winnerIndex 0-7, rarity tier, and unlimited: true', async () => {
       const res = await request(restaurantApp)
         .post('/api/v1/restaurants/roulette/spin')
         .set('Authorization', `Bearer ${soloToken}`)
-        .send({ budget: 'all', mood: 'all' });
+        .send({ budget: 'all' });
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
-      const { items, winnerIndex, winnerItem, sessionId, bonusType, expiresAt } = res.body.data;
+      const { items, winnerIndex, winnerItem, unlimited, sessionId, bonusType } = res.body.data;
       expect(items).toHaveLength(8);
       expect(winnerIndex).toBeGreaterThanOrEqual(0);
       expect(winnerIndex).toBeLessThan(8);
-      expect(winnerItem.menuItemId).toBe(items[winnerIndex].menuItemId);
-      expect(bonusType).toBe('DOUBLE_COINS');
-      expect(new Date(expiresAt).getTime()).toBeGreaterThan(Date.now() + 4 * 60 * 1000);
-      expect(sessionId).toMatch(/^rsess_\d+_[a-f0-9]+$/);
+      expect(winnerItem.name).toBe(items[winnerIndex].name);
+      expect(winnerItem.rarity).toMatch(/COMMON|RARE|LEGENDARY/);
+      expect(unlimited).toBe(true);
+      expect(sessionId).toBeUndefined();
+      expect(bonusType).toBeUndefined();
     });
 
-    it('T1.2: F2 - Rate limiting tracks daily quota and remaining spins', async () => {
+    it('T1.2: F2 - Roulette status endpoint confirms unlimited entertainment mode', async () => {
       const statusRes = await request(restaurantApp)
         .get('/api/v1/restaurants/roulette/status')
         .set('Authorization', `Bearer ${soloToken}`);
 
       expect(statusRes.statusCode).toBe(200);
-      expect(statusRes.body.data.maxSpins).toBe(3);
-      expect(statusRes.body.data.spinsUsed).toBe(1);
-      expect(statusRes.body.data.spinsRemaining).toBe(2);
+      expect(statusRes.body.data.unlimited).toBe(true);
+      expect(statusRes.body.data.spinsRemaining).toBeNull();
     });
 
-    it('T1.3: F3 - Lookup RouletteSession confirms validity and item data', async () => {
-      const activeSession = mockRouletteSessions[0];
-      expect(activeSession).toBeDefined();
+    it('T1.3: F3 - Lookup RouletteConfig returns active dish pool and RouletteSession lookup remains backward-compatible', async () => {
+      const cfgRes = await request(restaurantApp).get('/api/v1/restaurants/roulette/config');
+      expect(cfgRes.statusCode).toBe(200);
+      expect(Array.isArray(cfgRes.body.data.items)).toBe(true);
+      expect(cfgRes.body.data.items.length).toBeGreaterThan(0);
 
-      const inspectRes = await request(restaurantApp)
-        .get(`/api/v1/restaurants/roulette/session/${activeSession.sessionId}`);
+      mockRouletteSessions.push({
+        sessionId: 'rsess_compat_01',
+        userId: soloUser,
+        menuItemId: 'dish_com_tam_03',
+        menuItemName: 'Cơm tấm sườn bì chả đặc biệt',
+        restaurantId: 'res_comtam_03',
+        restaurantName: 'Cơm Tấm Ba Ghiền',
+        bonusType: 'DOUBLE_COINS',
+        isUsed: false,
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000)
+      });
 
+      const inspectRes = await request(restaurantApp).get('/api/v1/restaurants/roulette/session/rsess_compat_01');
       expect(inspectRes.statusCode).toBe(200);
-      expect(inspectRes.body.data.sessionId).toBe(activeSession.sessionId);
-      expect(inspectRes.body.data.isUsed).toBe(false);
+      expect(inspectRes.body.data.sessionId).toBe('rsess_compat_01');
       expect(inspectRes.body.data.isValid).toBe(true);
     });
 
-    it('T1.4: F4 - Checkout with valid rouletteSessionId applies coinBonusMultiplier: 2', async () => {
-      const activeSession = mockRouletteSessions[0];
-
+    it('T1.4: F4 - Checkout after Roulette suggestion creates verified Order with settlement snapshot and coinBonusMultiplier: 1', async () => {
       const checkoutRes = await request(orderApp)
         .post('/api/v1/orders')
         .set('Authorization', `Bearer ${soloToken}`)
         .send({
-          restaurantId: activeSession.restaurantId,
-          rouletteSessionId: activeSession.sessionId,
+          restaurantId: 'res_comtam_03',
+          rouletteSessionId: 'rsess_legacy_ignored',
           items: [
-            { menuItemId: activeSession.menuItemId, name: activeSession.menuItemName, price: 58000, quantity: 1 }
+            { menuItemId: 'dish_com_tam_03', name: 'Cơm tấm sườn bì chả đặc biệt', price: 58000, quantity: 1 }
           ],
+          shippingFee: 16000,
           totalPrice: 74000
         });
 
       expect(checkoutRes.statusCode).toBe(201);
       expect(checkoutRes.body.success).toBe(true);
-      expect(checkoutRes.body.data.coinBonusMultiplier).toBe(2);
-      expect(checkoutRes.body.data.rouletteSessionId).toBe(activeSession.sessionId);
-      expect(activeSession.isUsed).toBe(true);
+      expect(checkoutRes.body.data.coinBonusMultiplier).toBe(1);
+      expect(checkoutRes.body.data.rouletteSessionId).toBeNull();
+      expect(checkoutRes.body.data.totalPrice).toBe(74000);
+      const settlement = calculateMerchantSettlement(checkoutRes.body.data);
+      expect(settlement.grossFoodTotal).toBe(58000);
     });
 
     it('T1.5: F5 - Create Group Order room returns 6-character roomCode and Host member', async () => {
@@ -554,24 +616,24 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
   // TIER 2: BOUNDARY VALUE ANALYSIS (BVA) & CORNER/EDGE CASES
   // ----------------------------------------------------------------------------
   describe('Tier 2: Boundary Value Analysis (BVA) & Edge Cases', () => {
-    it('T2.1: Rate Limiting Boundary - 4th spin in same day returns 429 with reset countdown', async () => {
-      // User spins spin #2 and spin #3
-      await request(restaurantApp).post('/api/v1/restaurants/roulette/spin').set('Authorization', `Bearer ${soloToken}`).send({});
-      await request(restaurantApp).post('/api/v1/restaurants/roulette/spin').set('Authorization', `Bearer ${soloToken}`).send({});
+    it('T2.1: Unlimited Spins & Filter BVA - 5 consecutive spins succeed and budget/vegetarian filters match rarity', async () => {
+      for (let i = 0; i < 5; i++) {
+        const spinRes = await request(restaurantApp)
+          .post('/api/v1/restaurants/roulette/spin')
+          .send({ budget: 'above_70k' });
+        expect(spinRes.statusCode).toBe(200);
+        expect(spinRes.body.data.unlimited).toBe(true);
+        expect(spinRes.body.data.winnerItem.rarity).toBe('LEGENDARY');
+      }
 
-      // 4th spin is strictly blocked
-      const blockedRes = await request(restaurantApp)
+      const vegSpin = await request(restaurantApp)
         .post('/api/v1/restaurants/roulette/spin')
-        .set('Authorization', `Bearer ${soloToken}`)
-        .send({});
-
-      expect(blockedRes.statusCode).toBe(429);
-      expect(blockedRes.body.spinsRemaining).toBe(0);
-      expect(blockedRes.body.resetAt).toBeDefined();
-      expect(blockedRes.body.resetInSeconds).toBeGreaterThan(0);
+        .send({ vegetarianOnly: true });
+      expect(vegSpin.statusCode).toBe(200);
+      expect(vegSpin.body.data.winnerItem.name).toMatch(/chay|nấm/i);
     });
 
-    it('T2.2: Session Expiration Boundary - Session expired by 1 second is rejected with HTTP 400', async () => {
+    it('T2.2: Session Expiration Boundary - Expired RouletteSession consume is rejected with HTTP 400', async () => {
       const expiredSessionId = 'rsess_bva_expired';
       mockRouletteSessions.push({
         sessionId: expiredSessionId,
@@ -581,23 +643,22 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
         restaurantId: 'res_coffee_01',
         bonusType: 'DOUBLE_COINS',
         isUsed: false,
-        expiresAt: new Date(Date.now() - 1000) // 1 second ago
+        expiresAt: new Date(Date.now() - 1000)
       });
 
-      const res = await request(orderApp)
-        .post('/api/v1/orders')
-        .set('Authorization', `Bearer ${soloToken}`)
+      const res = await request(restaurantApp)
+        .post(`/api/v1/restaurants/roulette/session/${expiredSessionId}/consume`)
         .send({
-          restaurantId: 'res_coffee_01',
-          rouletteSessionId: expiredSessionId,
-          items: [{ menuItemId: 'dish_ca_phe_01', name: 'Cà phê', price: 25000, quantity: 1 }]
+          userId: soloUser,
+          orderId: 'ord_exp_1',
+          menuItemId: 'dish_ca_phe_01'
         });
 
       expect(res.statusCode).toBe(400);
-      expect(res.body.message).toMatch(/hết hạn/i);
+      expect(res.body.code).toBe('SESSION_EXPIRED');
     });
 
-    it('T2.3: Session Ownership Boundary - User B using User A session is blocked with HTTP 403', async () => {
+    it('T2.3: Session Ownership Boundary - User B consuming User A session is blocked with HTTP 403', async () => {
       const userASessionId = 'rsess_owner_test_a';
       mockRouletteSessions.push({
         sessionId: userASessionId,
@@ -610,20 +671,19 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
         expiresAt: new Date(Date.now() + 5 * 60 * 1000)
       });
 
-      const res = await request(orderApp)
-        .post('/api/v1/orders')
-        .set('Authorization', `Bearer ${tokenA}`) // Colleague A attempting to use Solo User's session
+      const res = await request(restaurantApp)
+        .post(`/api/v1/restaurants/roulette/session/${userASessionId}/consume`)
         .send({
-          restaurantId: 'res_coffee_01',
-          rouletteSessionId: userASessionId,
-          items: [{ menuItemId: 'dish_ca_phe_01', name: 'Cà phê', price: 25000, quantity: 1 }]
+          userId: colleagueA,
+          orderId: 'ord_stolen_1',
+          menuItemId: 'dish_ca_phe_01'
         });
 
       expect(res.statusCode).toBe(403);
-      expect(res.body.message).toMatch(/không thuộc về tài khoản này/i);
+      expect(res.body.code).toBe('USER_MISMATCH');
     });
 
-    it('T2.4: Dish Mismatch Boundary - Cart omitting the winning menuItemId is rejected with HTTP 400', async () => {
+    it('T2.4: Dish Mismatch Boundary - Consuming session with wrong menuItemId is rejected with HTTP 400', async () => {
       const validSessionId = 'rsess_mismatch_test';
       mockRouletteSessions.push({
         sessionId: validSessionId,
@@ -636,18 +696,16 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
         expiresAt: new Date(Date.now() + 5 * 60 * 1000)
       });
 
-      const res = await request(orderApp)
-        .post('/api/v1/orders')
-        .set('Authorization', `Bearer ${tokenA}`)
+      const res = await request(restaurantApp)
+        .post(`/api/v1/restaurants/roulette/session/${validSessionId}/consume`)
         .send({
-          restaurantId: 'res_phothin_07',
-          rouletteSessionId: validSessionId,
-          // Cart contains a completely different dish
-          items: [{ menuItemId: 'dish_other_random', name: 'Bánh quẩy', price: 10000, quantity: 2 }]
+          userId: colleagueA,
+          orderId: 'ord_mismatch_1',
+          menuItemId: 'dish_other_random'
         });
 
       expect(res.statusCode).toBe(400);
-      expect(res.body.message).toMatch(/chứa món ăn trúng thưởng/i);
+      expect(res.body.code).toBe('ITEM_MISMATCH');
     });
 
     it('T2.5: Group Order Room Code Case-Insensitivity - Lowercase and uppercase resolve to same room', async () => {
@@ -681,7 +739,9 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
       // Colleague B joins but selects ZERO dishes
       await request(orderApp).post(`/api/v1/orders/group-order/${roomCode}/join`).set('Authorization', `Bearer ${tokenB}`).send({ displayName: 'B' });
 
-      const summaryRes = await request(orderApp).get(`/api/v1/orders/group-order/${roomCode}`);
+      const summaryRes = await request(orderApp)
+        .get(`/api/v1/orders/group-order/${roomCode}`)
+        .set('Authorization', `Bearer ${hostToken}`);
       const summary = summaryRes.body.data.summary;
 
       expect(summary.splitCount).toBe(1); // Only Colleague A
@@ -760,7 +820,9 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
       // C: 80k x 1 = 80k
       await request(orderApp).post(`/api/v1/orders/group-order/${roomCode}/items`).set('Authorization', `Bearer ${tokenC}`).send({ menuItemId: 'd4', name: 'Gà', price: 80000, quantity: 1 });
 
-      const res = await request(orderApp).get(`/api/v1/orders/group-order/${roomCode}`);
+      const res = await request(orderApp)
+        .get(`/api/v1/orders/group-order/${roomCode}`)
+        .set('Authorization', `Bearer ${hostToken}`);
       const summary = res.body.data.summary;
 
       // Gross: 75 + 100 + 75 + 80 = 330,000đ
@@ -777,26 +839,14 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
       expect(aSum.totalPayable).toBe(100000 + 6000);
     });
 
-    it('T3.2: Roulette Order Checkout with Store Voucher discount preserved alongside x2 Coins', async () => {
-      const sessId = 'rsess_combo_voucher';
-      mockRouletteSessions.push({
-        sessionId: sessId,
-        userId: soloUser,
-        menuItemId: 'dish_bun_bo_06',
-        menuItemName: 'Bún bò Huế',
-        restaurantId: 'res_bunbo_05',
-        bonusType: 'DOUBLE_COINS',
-        isUsed: false,
-        expiresAt: new Date(Date.now() + 5 * 60 * 1000)
-      });
-
+    it('T3.2: Order Checkout with Store Voucher computes accurate Merchant Settlement & server-verified total', async () => {
       const res = await request(orderApp)
         .post('/api/v1/orders')
         .set('Authorization', `Bearer ${soloToken}`)
         .send({
           restaurantId: 'res_bunbo_05',
-          rouletteSessionId: sessId,
-          items: [{ menuItemId: 'dish_bun_bo_06', name: 'Bún bò Huế', price: 65000, quantity: 2 }],
+          items: [{ menuItemId: 'dish_bun_bo_06', name: 'Bún bò Huế bắp bò giò heo', price: 65000, quantity: 2 }],
+          voucherDiscount: 20000,
           storeVoucherDiscount: 20000,
           voucherIssuerType: 'STORE',
           shippingFee: 16000,
@@ -804,9 +854,13 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
         });
 
       expect(res.statusCode).toBe(201);
-      expect(res.body.data.coinBonusMultiplier).toBe(2);
+      expect(res.body.data.coinBonusMultiplier).toBe(1);
       expect(res.body.data.storeVoucherDiscount).toBe(20000);
-      expect(res.body.data.rouletteSessionId).toBe(sessId);
+      expect(res.body.data.totalPrice).toBe(126000);
+      // Gross 130k - Store Voucher 20k = 110k taxable; 25% commission (27,500) + 1.5% tax (1,650) -> netMerchant 80,850đ
+      const settlement = calculateMerchantSettlement(res.body.data);
+      expect(settlement.taxableRevenue).toBe(110000);
+      expect(settlement.netMerchant).toBe(80850);
     });
   });
 
@@ -814,36 +868,38 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
   // TIER 4: REAL-WORLD APPLICATION SCENARIOS (Scenarios 1 to 5)
   // ----------------------------------------------------------------------------
   describe('Tier 4: Real-World Application Scenarios (1 - 5)', () => {
-    // Scenario 1: Solo Lucky Eater
-    it('Scenario 1: Solo Lucky Eater - Spins roulette -> Wins dish -> Checks out -> Order delivered -> Receives 2,000 Coins', async () => {
+    // Scenario 1: Solo Diner Discovery & Delivery
+    it('Scenario 1: Solo Diner - Spins Roulette for suggestion -> Places verified order -> Driver delivers -> Emits order.completed', async () => {
       const luckySoloUser = 'cust_lucky_solo_eater';
       const luckyToken = generateToken(luckySoloUser, 'Lê Lucky');
 
-      // 1. User spins roulette
+      // 1. User spins roulette for dish inspiration
       const spinRes = await request(restaurantApp)
         .post('/api/v1/restaurants/roulette/spin')
         .set('Authorization', `Bearer ${luckyToken}`)
-        .send({ budget: '40k_70k', mood: 'snack' });
+        .send({ budget: '35k_70k' });
 
       expect(spinRes.statusCode).toBe(200);
-      const { winnerItem, sessionId } = spinRes.body.data;
+      expect(spinRes.body.data.winnerItem).toBeDefined();
+      expect(spinRes.body.data.unlimited).toBe(true);
 
-      // 2. User immediately checks out with the winning item and session
+      // 2. User orders dish from matching restaurant
       const orderRes = await request(orderApp)
         .post('/api/v1/orders')
         .set('Authorization', `Bearer ${luckyToken}`)
         .send({
-          restaurantId: winnerItem.restaurantId,
-          rouletteSessionId: sessionId,
+          restaurantId: 'res_bunbo_05',
           items: [
-            { menuItemId: winnerItem.menuItemId, name: winnerItem.name, price: winnerItem.price, quantity: 1 }
+            { menuItemId: 'dish_bun_bo_06', name: 'Bún bò Huế bắp bò giò heo', price: 65000, quantity: 1 }
           ],
-          totalPrice: winnerItem.price + 16000
+          shippingFee: 16000,
+          totalPrice: 81000
         });
 
       expect(orderRes.statusCode).toBe(201);
       const createdOrder = orderRes.body.data;
-      expect(createdOrder.coinBonusMultiplier).toBe(2);
+      expect(createdOrder.coinBonusMultiplier).toBe(1);
+      expect(createdOrder.totalPrice).toBe(81000);
       expect(createdOrder.status).toBe('PENDING');
 
       // 3. Driver delivers order -> Status DELIVERED
@@ -855,16 +911,14 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
       expect(deliverRes.statusCode).toBe(200);
       expect(deliverRes.body.data.status).toBe('DELIVERED');
 
-      // 4. Verify 2,000 Coins awarded to User in Auth Service
-      expect(creditedCoinsHistory.some((c) => c.userId === luckySoloUser && c.amount === 2000)).toBe(true);
-
-      // 5. Verify RabbitMQ event published with x2 Coin metadata
+      // 4. Verify RabbitMQ order.completed event published (triggers 1,000 Coin review prompt notification)
       expect(publishEvent).toHaveBeenCalledWith(
         'food_order_topic',
         'order.completed',
         expect.objectContaining({
-          coinBonusMultiplier: 2,
-          rewardCoins: 2000
+          orderId: String(createdOrder._id),
+          status: 'DELIVERED',
+          coinBonusMultiplier: 1
         })
       );
     });
@@ -935,127 +989,89 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
       expect(checkoutRes.body.order.groupOrderRoomCode).toBe(roomCode);
     });
 
-    // Scenario 3: Quota Exhaustion & Next-Day Reset
-    it('Scenario 3: Quota Exhaustion & Next-Day Reset - Blocked after 3 spins, permitted on simulated next day', async () => {
+    // Scenario 3: Admin Curated Roulette Pool & Role Enforcement
+    it('Scenario 3: Admin Curated Pool - Non-admin blocked 403, Admin updates pool, next spin reflects curated dishes', async () => {
       const freshUser = 'cust_quota_user_301';
-      const freshToken = generateToken(freshUser, 'Nguyễn Quota');
+      const freshToken = generateToken(freshUser, 'Nguyễn Khách');
 
-      // Spin 1
-      const s1 = await request(restaurantApp).post('/api/v1/restaurants/roulette/spin').set('Authorization', `Bearer ${freshToken}`).send({});
-      expect(s1.body.data.spinsRemaining).toBe(2);
+      // Non-admin cannot modify RouletteConfig
+      const denied = await request(restaurantApp)
+        .put('/api/v1/restaurants/roulette/config')
+        .set('Authorization', `Bearer ${freshToken}`)
+        .send({ items: [{ name: 'Món Hack', rarity: 'LEGENDARY' }] });
+      expect(denied.statusCode).toBe(403);
 
-      // Spin 2
-      const s2 = await request(restaurantApp).post('/api/v1/restaurants/roulette/spin').set('Authorization', `Bearer ${freshToken}`).send({});
-      expect(s2.body.data.spinsRemaining).toBe(1);
+      // Admin updates curated dish pool
+      const updateRes = await request(restaurantApp)
+        .put('/api/v1/restaurants/roulette/config')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          items: [
+            { name: 'Bún Thang Hà Nội', description: 'Tinh hoa phố cổ', priceRange: '55.000đ', rarity: 'RARE' },
+            { name: 'Mì Quảng Đà Nẵng', description: 'Đậm đà miền Trung', priceRange: '50.000đ', rarity: 'RARE' }
+          ]
+        });
+      expect(updateRes.statusCode).toBe(200);
 
-      // Spin 3
-      const s3 = await request(restaurantApp).post('/api/v1/restaurants/roulette/spin').set('Authorization', `Bearer ${freshToken}`).send({});
-      expect(s3.body.data.spinsRemaining).toBe(0);
+      // Next spin immediately reflects Admin's curated pool
+      const spinRes = await request(restaurantApp)
+        .post('/api/v1/restaurants/roulette/spin')
+        .send({ budget: 'all' });
+      expect(spinRes.statusCode).toBe(200);
+      expect(spinRes.body.data.items).toHaveLength(8);
+      expect(['Bún Thang Hà Nội', 'Mì Quảng Đà Nẵng']).toContain(spinRes.body.data.winnerItem.name);
 
-      // Spin 4 is blocked
-      const s4 = await request(restaurantApp).post('/api/v1/restaurants/roulette/spin').set('Authorization', `Bearer ${freshToken}`).send({});
-      expect(s4.statusCode).toBe(429);
-      expect(s4.body.spinsRemaining).toBe(0);
-      expect(s4.body.resetAt).toBeDefined();
-
-      // Simulate next day in UTC+7 by updating dateStr
-      const todayLog = mockSpinLogs.find((l) => l.userId === freshUser);
-      expect(todayLog).toBeDefined();
-      todayLog.dateStr = '2026-01-01'; // Mark as yesterday
-
-      // On new day, user can spin again
-      const nextDaySpin = await request(restaurantApp).post('/api/v1/restaurants/roulette/spin').set('Authorization', `Bearer ${freshToken}`).send({});
-      expect(nextDaySpin.statusCode).toBe(200);
-      expect(nextDaySpin.body.data.spinsRemaining).toBe(2);
+      mockSavedRouletteConfig = null;
     });
 
-    // Scenario 4: Fraud Prevention
-    it('Scenario 4: Fraud Prevention - Rejects expired session, stolen session, cart dish mismatch, and replay consumption', async () => {
-      const victimUser = 'cust_victim_401';
+    // Scenario 4: Fraud & Price Tampering Prevention
+    it('Scenario 4: Fraud Prevention - Blocks unauthenticated orders, overrides tampered prices from menu, and blocks session replay', async () => {
       const attackerUser = 'cust_attacker_402';
       const attackerToken = generateToken(attackerUser, 'Kẻ Gian');
 
-      // 4.1 Create genuine session for victim
-      const legitSessionId = 'rsess_legit_victim_401';
-      mockRouletteSessions.push({
-        sessionId: legitSessionId,
-        userId: victimUser,
-        menuItemId: 'dish_ga_ran_07',
-        menuItemName: 'Gà rán sốt cay',
-        restaurantId: 'res_garan_06',
-        bonusType: 'DOUBLE_COINS',
-        isUsed: false,
-        expiresAt: new Date(Date.now() + 5 * 60 * 1000)
-      });
+      // 4.1 Unauthenticated order creation -> 401 Unauthorized
+      const unauthOrder = await request(orderApp)
+        .post('/api/v1/orders')
+        .send({
+          restaurantId: 'res_garan_06',
+          items: [{ menuItemId: 'dish_ga_ran_07', name: 'Gà rán sốt cay Hàn Quốc', price: 85000, quantity: 1 }]
+        });
+      expect(unauthOrder.statusCode).toBe(401);
 
-      // Attacker attempts to use victim's session -> 403 Forbidden
-      const stolenRes = await request(orderApp)
+      // 4.2 Negative price & quantity tampering attempt -> Rejected with 400 Bad Request
+      const tamperedOrder = await request(orderApp)
         .post('/api/v1/orders')
         .set('Authorization', `Bearer ${attackerToken}`)
         .send({
           restaurantId: 'res_garan_06',
-          rouletteSessionId: legitSessionId,
-          items: [{ menuItemId: 'dish_ga_ran_07', name: 'Gà rán', price: 85000, quantity: 1 }]
+          items: [{ menuItemId: 'dish_ga_ran_07', name: 'Gà rán sốt cay Hàn Quốc', price: -1000, quantity: 1 }],
+          shippingFee: 16000,
+          totalPrice: 1
         });
-      expect(stolenRes.statusCode).toBe(403);
+      expect(tamperedOrder.statusCode).toBe(400);
 
-      // 4.2 Attacker uses non-existent session -> 400 Bad Request
-      const fakeRes = await request(orderApp)
-        .post('/api/v1/orders')
-        .set('Authorization', `Bearer ${attackerToken}`)
-        .send({
-          restaurantId: 'res_garan_06',
-          rouletteSessionId: 'rsess_fake_non_existent',
-          items: [{ menuItemId: 'dish_ga_ran_07', name: 'Gà rán', price: 85000, quantity: 1 }]
-        });
-      expect(fakeRes.statusCode).toBe(400);
-
-      // 4.3 Attacker uses expired session -> 400 Bad Request
-      const expId = 'rsess_fraud_expired';
-      mockRouletteSessions.push({
-        sessionId: expId,
-        userId: attackerUser,
-        menuItemId: 'dish_ga_ran_07',
-        menuItemName: 'Gà rán',
-        restaurantId: 'res_garan_06',
-        bonusType: 'DOUBLE_COINS',
-        isUsed: false,
-        expiresAt: new Date(Date.now() - 10000) // expired 10s ago
-      });
-
-      const expRes = await request(orderApp)
-        .post('/api/v1/orders')
-        .set('Authorization', `Bearer ${attackerToken}`)
-        .send({
-          restaurantId: 'res_garan_06',
-          rouletteSessionId: expId,
-          items: [{ menuItemId: 'dish_ga_ran_07', name: 'Gà rán', price: 85000, quantity: 1 }]
-        });
-      expect(expRes.statusCode).toBe(400);
-
-      // 4.4 Replay attack: Reuse session that was already marked isUsed: true -> 400 Bad Request
+      // 4.3 Legacy RouletteSession replay attack -> 400 SESSION_ALREADY_USED
       const usedId = 'rsess_already_consumed_fraud';
       mockRouletteSessions.push({
         sessionId: usedId,
         userId: attackerUser,
         menuItemId: 'dish_ga_ran_07',
-        menuItemName: 'Gà rán',
+        menuItemName: 'Gà rán sốt cay',
         restaurantId: 'res_garan_06',
         bonusType: 'DOUBLE_COINS',
-        isUsed: true, // Already consumed
+        isUsed: true,
         expiresAt: new Date(Date.now() + 5 * 60 * 1000)
       });
 
-      const replayRes = await request(orderApp)
-        .post('/api/v1/orders')
-        .set('Authorization', `Bearer ${attackerToken}`)
+      const replayRes = await request(restaurantApp)
+        .post(`/api/v1/restaurants/roulette/session/${usedId}/consume`)
         .send({
-          restaurantId: 'res_garan_06',
-          rouletteSessionId: usedId,
-          items: [{ menuItemId: 'dish_ga_ran_07', name: 'Gà rán', price: 85000, quantity: 1 }]
+          userId: attackerUser,
+          orderId: 'ord_replay_99',
+          menuItemId: 'dish_ga_ran_07'
         });
       expect(replayRes.statusCode).toBe(400);
-      expect(replayRes.body.message).toMatch(/đã được sử dụng/i);
+      expect(replayRes.body.code).toBe('SESSION_ALREADY_USED');
     });
 
     // Scenario 5: Group Cart Conflict & Permissions

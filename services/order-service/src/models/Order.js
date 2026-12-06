@@ -109,15 +109,15 @@ const orderSchema = new mongoose.Schema(
       type: String,
       default: null
     },
-    coinsRewarded: {
+    coinsRefunded: {
       type: Boolean,
       default: false
     },
-    coinsRewardAmount: {
-      type: Number,
-      default: 0
+    voucherRedeemed: {
+      type: Boolean,
+      default: false
     },
-    coinsRefunded: {
+    voucherReleased: {
       type: Boolean,
       default: false
     },

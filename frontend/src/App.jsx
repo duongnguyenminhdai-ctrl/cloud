@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider } from './context/AuthContext';
@@ -7,31 +7,61 @@ import { LocationProvider } from './context/LocationContext';
 import Navbar from './components/Navbar';
 import BottomNavigation from './components/BottomNavigation';
 import Home from './pages/Home';
-import RestaurantDetail from './pages/RestaurantDetail';
-import Login from './pages/Login';
-import Register from './pages/Register';
-import ForgotPassword from './pages/ForgotPassword';
-import Checkout from './pages/Checkout';
-import OrderTracking from './pages/OrderTracking';
-import OrdersPage from './pages/OrdersPage';
-import ProfilePage from './pages/ProfilePage';
-import MerchantRegister from './pages/MerchantRegister';
-import MerchantStatus from './pages/MerchantStatus';
-import MerchantDashboard from './pages/MerchantDashboard';
-import AdminDashboard from './pages/AdminDashboard';
-import AdminLogin from './pages/AdminLogin';
 import IntroPage from './pages/IntroPage';
-import GroupOrderPage from './pages/GroupOrderPage';
+
+// Lazy-load các trang thứ cấp & quản trị nặng để tối ưu tốc độ tải lần đầu (Code-Splitting)
+const RestaurantDetail = lazy(() => import('./pages/RestaurantDetail'));
+const Login = lazy(() => import('./pages/Login'));
+const Register = lazy(() => import('./pages/Register'));
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
+const Checkout = lazy(() => import('./pages/Checkout'));
+const OrderTracking = lazy(() => import('./pages/OrderTracking'));
+const OrdersPage = lazy(() => import('./pages/OrdersPage'));
+const ProfilePage = lazy(() => import('./pages/ProfilePage'));
+const MerchantRegister = lazy(() => import('./pages/MerchantRegister'));
+const MerchantStatus = lazy(() => import('./pages/MerchantStatus'));
+const MerchantDashboard = lazy(() => import('./pages/MerchantDashboard'));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
+const AdminLogin = lazy(() => import('./pages/AdminLogin'));
+const GroupOrderPage = lazy(() => import('./pages/GroupOrderPage'));
+
+const INTRO_BYPASS_PREFIXES = [
+  '/intro',
+  '/orders',
+  '/group-order',
+  '/checkout',
+  '/cart',
+  '/login',
+  '/register',
+  '/forgot-password',
+  '/profile',
+  '/admin',
+  '/merchant',
+  '/store'
+];
+
+export function shouldBypassIntroGatekeeper(pathname = '') {
+  return INTRO_BYPASS_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+}
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex-1 flex items-center justify-center py-20">
+      <div className="w-9 h-9 rounded-full border-3 border-[#EE4D2D]/25 border-t-[#EE4D2D] animate-spin" />
+    </div>
+  );
+}
 
 // Bộ kiểm soát Intro Gatekeeper:
-// Mọi đường dẫn nhập trên thanh địa chỉ/tìm kiếm trình duyệt đều chuyển tới /intro trước.
-// Phải bấm button trực tiếp trên trang Intro thì mới được mở khóa để vào trang mong muốn.
+// Giữ trải nghiệm trang mở đầu cho Trang Chủ (/), nhưng không chặn các luồng giao dịch, callback OAuth/VNPay & quản trị.
 function IntroGatekeeper({ children }) {
   const location = useLocation();
   const navigate = useNavigate();
 
   useEffect(() => {
-    // Nhận diện khi người dùng nhập URL trực tiếp trên thanh tìm kiếm/địa chỉ của trình duyệt
+    if (shouldBypassIntroGatekeeper(location.pathname)) return;
     try {
       const navEntries = performance.getEntriesByType('navigation');
       if (navEntries.length > 0 && navEntries[0].type === 'navigate') {
@@ -46,19 +76,7 @@ function IntroGatekeeper({ children }) {
   }, []);
 
   useEffect(() => {
-    if (location.pathname === '/intro') return;
-
-    const searchParams = new URLSearchParams(location.search);
-    const isOAuthCallback =
-      location.pathname === '/login' &&
-      (searchParams.has('oauthCode') || searchParams.has('error') || searchParams.has('authSuccess'));
-    const isDirectAllowPath =
-      location.pathname === '/admin/login' ||
-      location.pathname.startsWith('/orders/') ||
-      location.pathname.startsWith('/group-order/') ||
-      isOAuthCallback;
-
-    if (isDirectAllowPath) {
+    if (shouldBypassIntroGatekeeper(location.pathname)) {
       sessionStorage.setItem('foodfast_intro_passed', 'true');
       return;
     }
@@ -117,6 +135,7 @@ function AppContent() {
 
         {!isIntro && <Navbar />}
         <main className={`flex-1 flex flex-col w-full max-w-full min-w-0 overflow-x-hidden ${!isAuthPage && !isIntro ? 'relative z-10 pb-16 md:pb-0' : ''}`}>
+          <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
             {/* Trang Intro mở đầu */}
             <Route path="/intro" element={<IntroPage />} />
@@ -150,6 +169,7 @@ function AppContent() {
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </Suspense>
         </main>
 
         {/* Footer Sổ Tay Ký Họa FoodFast đồng bộ toàn hệ thống */}

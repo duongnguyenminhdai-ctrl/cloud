@@ -12,6 +12,8 @@ const {
 
 // Lưu giữ danh sách timer đang chạy theo orderId để có thể hủy ngay nếu đơn bị Hủy hoặc Tài xế nhận thủ công
 const activeSimTimers = new Map();
+// Chống race-condition khi 2 event song song (order.ready / order.paid / payment.success) cùng tới 1 lúc
+const inFlightOrderIds = new Set();
 
 function registerSimTimer(orderId, timerId) {
   if (!orderId || !timerId) return;
@@ -60,82 +62,92 @@ async function startDeliverySimulation(orderId, options = {}) {
   const cleanOrderId = (orderId || '').toString().trim();
   if (!cleanOrderId) return null;
 
-  const step2Delay = options.step2Delay !== undefined ? options.step2Delay : 3000;  // Sau 3 giây
-  const step3Delay = options.step3Delay !== undefined ? options.step3Delay : 7000;  // Sau 7 giây tiếp theo
-  const step4Delay = options.step4Delay !== undefined ? options.step4Delay : 10000; // Sau 10 giây tiếp theo
-
-  console.log(`[delivery-service] 🚀 Khởi tạo bản ghi giao hàng cho đơn [${cleanOrderId}]...`);
-
-  // Idempotency guard: Tránh tạo trùng bản ghi Delivery khi nhận cả payment.success và order.paid
-  if (typeof Delivery.findOne === 'function') {
-    const existingDelivery = await Delivery.findOne({ $or: [{ orderId: cleanOrderId }, { order_id: cleanOrderId }] });
-    if (existingDelivery && existingDelivery._id) {
-      console.log(`[delivery-service] ⏭️ Đã tồn tại chuyến giao cho đơn [${cleanOrderId}], bỏ qua event trùng lặp.`);
-      return existingDelivery;
-    }
+  if (inFlightOrderIds.has(cleanOrderId)) {
+    console.log(`[delivery-service] ⏳ Bỏ qua event song song đang xử lý cho đơn [${cleanOrderId}].`);
+    return null;
   }
-
-  // =========================================================================
-  // BƯỚC 1: Nhận sự kiện (0s) -> FINDING_DRIVER ("Tìm tài xế")
-  // =========================================================================
-  const delivery = new Delivery({
-    orderId: cleanOrderId,
-    order_id: cleanOrderId,
-    driverName: null,
-    driverInfo: null,
-    status: 'FINDING_DRIVER',
-    pickup_address: options.pickup_address || {
-      address: 'Cửa hàng đối tác FoodFast',
-      lat: 10.7769,
-      lng: 106.7009
-    },
-    dropoff_address: options.dropoff_address || {
-      address: 'Địa chỉ nhận hàng',
-      lat: 10.7769,
-      lng: 106.7009
-    },
-    current_location: options.pickup_address || {
-      lat: 10.7769,
-      lng: 106.7009
-    },
-    updatedAt: new Date(),
-    updated_at: new Date()
-  });
-
-  const savedDelivery = await delivery.save();
-  await updateOrderDirectly(cleanOrderId, 'FINDING_DRIVER');
+  inFlightOrderIds.add(cleanOrderId);
 
   try {
-    await publishEvent(DEFAULT_EXCHANGE, 'delivery.created', {
-      deliveryId: savedDelivery._id ? savedDelivery._id.toString() : `DEL-${Date.now()}`,
+    const step2Delay = options.step2Delay !== undefined ? options.step2Delay : 3000;  // Sau 3 giây
+    const step3Delay = options.step3Delay !== undefined ? options.step3Delay : 7000;  // Sau 7 giây tiếp theo
+    const step4Delay = options.step4Delay !== undefined ? options.step4Delay : 10000; // Sau 10 giây tiếp theo
+
+    console.log(`[delivery-service] 🚀 Khởi tạo bản ghi giao hàng cho đơn [${cleanOrderId}]...`);
+
+    // Idempotency guard: Tránh tạo trùng bản ghi Delivery khi nhận event trùng lặp
+    if (typeof Delivery.findOne === 'function') {
+      const existingDelivery = await Delivery.findOne({ $or: [{ orderId: cleanOrderId }, { order_id: cleanOrderId }] });
+      if (existingDelivery && existingDelivery._id) {
+        console.log(`[delivery-service] ⏭️ Đã tồn tại chuyến giao cho đơn [${cleanOrderId}], bỏ qua event trùng lặp.`);
+        return existingDelivery;
+      }
+    }
+
+    // =========================================================================
+    // BƯỚC 1: Nhận sự kiện (0s) -> FINDING_DRIVER ("Tìm tài xế")
+    // =========================================================================
+    const delivery = new Delivery({
       orderId: cleanOrderId,
+      order_id: cleanOrderId,
+      driverName: null,
+      driverInfo: null,
       status: 'FINDING_DRIVER',
-      updatedAt: savedDelivery.updated_at || savedDelivery.updatedAt || new Date()
+      pickup_address: options.pickup_address || {
+        address: 'Cửa hàng đối tác FoodFast',
+        lat: 10.7769,
+        lng: 106.7009
+      },
+      dropoff_address: options.dropoff_address || {
+        address: 'Địa chỉ nhận hàng',
+        lat: 10.7769,
+        lng: 106.7009
+      },
+      current_location: options.pickup_address || {
+        lat: 10.7769,
+        lng: 106.7009
+      },
+      updatedAt: new Date(),
+      updated_at: new Date()
     });
-  } catch (mqErr) {
-    console.warn(`[delivery-service] ⚠️ Chưa thể phát delivery.created:`, mqErr.message);
-  }
 
-  console.log(`[delivery-service] 📦 [Bước 1 - 0s] Đơn [${cleanOrderId}] trạng thái: FINDING_DRIVER`);
+    const savedDelivery = await delivery.save();
+    await updateOrderDirectly(cleanOrderId, 'FINDING_DRIVER');
 
-  // Kiểm tra cờ cấu hình chuyển đổi chế độ Simulation Toggle
-  const isSimulationEnabled =
-    options.enableSimulation !== undefined
-      ? options.enableSimulation
-      : (process.env.ENABLE_DELIVERY_SIMULATION === undefined ||
-         String(process.env.ENABLE_DELIVERY_SIMULATION).toLowerCase() === 'true');
+    try {
+      await publishEvent(DEFAULT_EXCHANGE, 'delivery.created', {
+        deliveryId: savedDelivery._id ? savedDelivery._id.toString() : `DEL-${Date.now()}`,
+        orderId: cleanOrderId,
+        status: 'FINDING_DRIVER',
+        updatedAt: savedDelivery.updated_at || savedDelivery.updatedAt || new Date()
+      });
+    } catch (mqErr) {
+      console.warn(`[delivery-service] ⚠️ Chưa thể phát delivery.created:`, mqErr.message);
+    }
 
-  if (!isSimulationEnabled) {
-    console.log(`[delivery-service] ⏸️ Chế độ mô phỏng TẮT (ENABLE_DELIVERY_SIMULATION=false). Đơn [${cleanOrderId}] dừng ở FINDING_DRIVER, chờ tài xế nhận cuốc qua Driver API.`);
+    console.log(`[delivery-service] 📦 [Bước 1 - 0s] Đơn [${cleanOrderId}] trạng thái: FINDING_DRIVER`);
+
+    // Kiểm tra cờ cấu hình chuyển đổi chế độ Simulation Toggle
+    const isSimulationEnabled =
+      options.enableSimulation !== undefined
+        ? options.enableSimulation
+        : (process.env.ENABLE_DELIVERY_SIMULATION === undefined ||
+           String(process.env.ENABLE_DELIVERY_SIMULATION).toLowerCase() === 'true');
+
+    if (!isSimulationEnabled) {
+      console.log(`[delivery-service] ⏸️ Chế độ mô phỏng TẮT (ENABLE_DELIVERY_SIMULATION=false). Đơn [${cleanOrderId}] dừng ở FINDING_DRIVER, chờ tài xế nhận cuốc qua Driver API.`);
+      return savedDelivery;
+    }
+
+    // =========================================================================
+    // BƯỚC 2: Gán tài xế giả lập (sau 3 giây) -> DRIVER_ASSIGNED
+    // =========================================================================
+    scheduleRemainingSimulationSteps(cleanOrderId, options, step2Delay, step3Delay, step4Delay);
+
     return savedDelivery;
+  } finally {
+    inFlightOrderIds.delete(cleanOrderId);
   }
-
-  // =========================================================================
-  // BƯỚC 2: Gán tài xế giả lập (sau 3 giây) -> DRIVER_ASSIGNED
-  // =========================================================================
-  scheduleRemainingSimulationSteps(cleanOrderId, options, step2Delay, step3Delay, step4Delay);
-
-  return savedDelivery;
 }
 
 function scheduleRemainingSimulationSteps(cleanOrderId, options = {}, step2Delay = 3000, step3Delay = 7000, step4Delay = 10000) {

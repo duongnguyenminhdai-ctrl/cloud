@@ -719,6 +719,28 @@ export const storeApi = {
 // 7. Voucher Service Endpoints (FoodFast Style & Redis Concurrency Control)
 // -----------------------------------------------------------------------------
 export const voucherApi = {
+  // 7. Voucher Preview (không trừ lượt dùng trước khi đặt hàng) & Apply
+  preview: async ({ voucher_code, cart_total, store_id }) => {
+    try {
+      return await apiClient.post(buildUrl(RESTAURANT_SERVICE_URL, '/vouchers/preview'), {
+        voucher_code,
+        cart_total,
+        store_id
+      });
+    } catch (err) {
+      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
+        try {
+          const token = localStorage.getItem('token');
+          return await axios.post(
+            'http://localhost:3001/api/v1/vouchers/preview',
+            { voucher_code, cart_total, store_id },
+            { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+          );
+        } catch {}
+      }
+      throw err;
+    }
+  },
   apply: async ({ voucher_code, cart_total, store_id }) => {
     try {
       return await apiClient.post(buildUrl(RESTAURANT_SERVICE_URL, '/vouchers/apply'), {

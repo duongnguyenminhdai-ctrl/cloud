@@ -279,22 +279,30 @@ exports.vnpayReturn = async (req, res) => {
       // Chuyển hướng trình duyệt về màn hình theo dõi đơn hàng
       return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=success&txnRef=${safeTxnNo}`);
     } else {
+      // Idempotency guard: Nếu đơn đã SUCCESS trước đó, tuyệt đối không ghi đè lùi về FAILED
+      if (existingPayment && existingPayment.status === 'SUCCESS') {
+        const existingTxn = encodeURIComponent(String(existingPayment.transactionId || transactionNo || ''));
+        return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=success&txnRef=${existingTxn}`);
+      }
+      // Chống Replay khi F5 callback thất bại: không phát lại event payment.failed nhiều lần
+      if (existingPayment && existingPayment.status === 'FAILED') {
+        return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=failed&code=${safeCode}`);
+      }
+
       console.warn(`[paymentController] ⚠️ VNPay thanh toán THẤT BẠI cho đơn [${orderId}]! Mã lỗi: ${responseCode}`);
 
-      if (!existingPayment || existingPayment.status !== 'SUCCESS') {
-        await Payment.findOneAndUpdate(
-          { orderId: orderId.toString() },
-          {
-            orderId: orderId.toString(),
-            amount: Number(amount),
-            status: 'FAILED',
-            paymentMethod: 'VNPAY',
-            transactionId: transactionNo || `VNP-${Date.now()}`,
-            vnpayData: rawParams
-          },
-          { upsert: true, new: true }
-        );
-      }
+      await Payment.findOneAndUpdate(
+        { orderId: orderId.toString() },
+        {
+          orderId: orderId.toString(),
+          amount: Number(amount),
+          status: 'FAILED',
+          paymentMethod: 'VNPAY',
+          transactionId: transactionNo || `VNP-${Date.now()}`,
+          vnpayData: rawParams
+        },
+        { upsert: true, new: true }
+      );
 
       // Bắn event payment.failed vào RabbitMQ
       try {

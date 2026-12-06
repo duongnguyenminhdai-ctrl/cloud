@@ -3,6 +3,44 @@ const mongoose = require('mongoose');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 const { subscribe, emitOrderEvent } = require('../utils/realtimeHub');
 
+const ALLOWED_PAYMENT_METHODS = new Set(['VNPAY', 'COD']);
+const MIN_SHIPPING_FEE = 16000;
+
+/**
+ * Hoàn lại 1 lượt sử dụng voucher nguyên tử khi đơn hủy hoặc thanh toán thất bại
+ */
+async function releaseOrderVoucherIfNeeded(order) {
+  if (!order || !order.voucherCode || !order.voucherRedeemed || order.voucherReleased) {
+    return false;
+  }
+  const cleanCode = String(order.voucherCode).trim().toUpperCase();
+  if (!cleanCode || !mongoose.connection || mongoose.connection.readyState !== 1) {
+    return false;
+  }
+  try {
+    let claimed = true;
+    if (order._id && typeof Order.findOneAndUpdate === 'function') {
+      const claimDoc = await Order.findOneAndUpdate(
+        { _id: order._id, voucherReleased: { $ne: true } },
+        { $set: { voucherReleased: true } },
+        { new: true }
+      );
+      claimed = Boolean(claimDoc);
+    }
+    if (!claimed) return false;
+    order.voucherReleased = true;
+    const restDb = mongoose.connection.useDb('restaurant_db');
+    await restDb.collection('vouchers').updateOne(
+      { code: cleanCode, used_count: { $gt: 0 } },
+      { $inc: { used_count: -1 } }
+    );
+    return true;
+  } catch (err) {
+    console.warn('[orderController] ⚠️ Không thể hoàn lượt voucher:', err.message);
+    return false;
+  }
+}
+
 /**
  * Kiểm tra userId có phải Chủ quán (ownerId) của cửa hàng không
  */
@@ -281,6 +319,7 @@ exports.streamOrders = async (req, res) => {
 exports.createOrder = async (req, res) => {
   let deductedCoins = 0;
   let coinUserQuery = null;
+  let redeemedVoucher = null;
   try {
     const {
       restaurantId,
@@ -350,12 +389,30 @@ exports.createOrder = async (req, res) => {
       }
     }
 
+    const normalizedPayMethod = String(paymentMethod || 'VNPAY').trim().toUpperCase() || 'VNPAY';
+    if (!ALLOWED_PAYMENT_METHODS.has(normalizedPayMethod)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Phương thức thanh toán không hợp lệ. Chỉ chấp nhận VNPAY hoặc COD.'
+      });
+    }
+    if (
+      shippingFee !== undefined &&
+      shippingFee !== null &&
+      (isNaN(Number(shippingFee)) || Number(shippingFee) < 0)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Phí giao hàng không được âm.'
+      });
+    }
+
     // Vòng quay gợi ý món chỉ mang tính giải trí — không áp dụng kiểm tra session hay thưởng x2 Xu vào đơn hàng
     const coinBonusMultiplier = 1;
     const rouletteMenuItemId = null;
 
     let verifiedItems = items;
-    let resolvedShippingFee = Math.max(0, Number(shippingFee) || 16000);
+    let resolvedShippingFee = Math.max(MIN_SHIPPING_FEE, Number(shippingFee) || MIN_SHIPPING_FEE);
     let resolvedCoinDiscount = Math.max(0, Math.round(Number(coinDiscount) || 0));
     let totalVoucherDisc = Math.max(0, Number(voucherDiscount) || 0);
     let resolvedIssuerType =
@@ -434,44 +491,86 @@ exports.createOrder = async (req, res) => {
       resolvedPlatformDiscount = 0;
 
       if (voucherCode) {
+        const cleanVoucherCode = String(voucherCode).trim().toUpperCase();
         const vouchersCol = restDb.collection('vouchers');
         const voucherDoc = await vouchersCol.findOne({
-          code: String(voucherCode).trim().toUpperCase(),
+          code: cleanVoucherCode,
           is_active: { $ne: false }
         });
-        if (voucherDoc) {
-          const now = new Date();
-          const withinWindow =
-            (!voucherDoc.start_date || new Date(voucherDoc.start_date) <= now) &&
-            (!voucherDoc.end_date || new Date(voucherDoc.end_date) >= now);
-          const ownerOk =
-            !voucherDoc.user_id || String(voucherDoc.user_id) === String(resolvedCustomerId);
-          const storeOk =
-            voucherDoc.issuer_type !== 'STORE' ||
-            !voucherDoc.store_id ||
-            String(voucherDoc.store_id) === String(restaurantId);
-          const minOk = grossItemsTotal >= (Number(voucherDoc.min_order_value) || 0);
-          const limitOk =
-            voucherDoc.usage_limit === undefined ||
-            voucherDoc.usage_limit === null ||
-            (Number(voucherDoc.used_count) || 0) < Number(voucherDoc.usage_limit);
+        if (!voucherDoc) {
+          return res.status(400).json({
+            success: false,
+            message: 'Mã giảm giá không tồn tại hoặc đã bị vô hiệu hóa.'
+          });
+        }
 
-          if (withinWindow && ownerOk && storeOk && minOk && limitOk) {
-            if (voucherDoc.discount_type === 'PERCENTAGE') {
-              const rawDisc = Math.round((grossItemsTotal * (Number(voucherDoc.discount_value) || 0)) / 100);
-              totalVoucherDisc = voucherDoc.max_discount_amount
-                ? Math.min(rawDisc, Number(voucherDoc.max_discount_amount))
-                : rawDisc;
-            } else {
-              totalVoucherDisc = Math.min(grossItemsTotal, Math.max(0, Number(voucherDoc.discount_value) || 0));
-            }
-            resolvedIssuerType = voucherDoc.issuer_type === 'STORE' ? 'STORE' : 'PLATFORM';
-            if (resolvedIssuerType === 'STORE') {
-              resolvedStoreDiscount = Math.min(grossItemsTotal, totalVoucherDisc);
-            } else {
-              resolvedPlatformDiscount = Math.min(grossItemsTotal, totalVoucherDisc);
-            }
-          }
+        const now = new Date();
+        const withinWindow =
+          (!voucherDoc.start_date || new Date(voucherDoc.start_date) <= now) &&
+          (!voucherDoc.end_date || new Date(voucherDoc.end_date) >= now);
+        const ownerOk =
+          !voucherDoc.user_id || String(voucherDoc.user_id) === String(resolvedCustomerId);
+        const storeOk =
+          voucherDoc.issuer_type !== 'STORE' ||
+          !voucherDoc.store_id ||
+          String(voucherDoc.store_id) === String(restaurantId);
+        const minOk = grossItemsTotal >= (Number(voucherDoc.min_order_value) || 0);
+        const limitOk =
+          voucherDoc.usage_limit === undefined ||
+          voucherDoc.usage_limit === null ||
+          (Number(voucherDoc.used_count) || 0) < Number(voucherDoc.usage_limit);
+
+        if (!withinWindow) {
+          return res.status(400).json({ success: false, message: 'Mã giảm giá chưa đến hạn hoặc đã hết hạn.' });
+        }
+        if (!ownerOk) {
+          return res.status(403).json({ success: false, message: 'Bạn không thể sử dụng voucher cá nhân của người khác.' });
+        }
+        if (!storeOk) {
+          return res.status(400).json({ success: false, message: 'Mã giảm giá này chỉ áp dụng cho quán khác.' });
+        }
+        if (!minOk) {
+          return res.status(400).json({
+            success: false,
+            message: `Đơn hàng chưa đạt giá trị tối thiểu ${(Number(voucherDoc.min_order_value) || 0).toLocaleString('vi-VN')}đ cho mã này.`
+          });
+        }
+        if (!limitOk) {
+          return res.status(400).json({ success: false, message: 'Mã giảm giá đã hết lượt sử dụng.' });
+        }
+
+        const claimedVoucher = await vouchersCol.findOneAndUpdate(
+          {
+            _id: voucherDoc._id,
+            is_active: { $ne: false },
+            $or: [
+              { usage_limit: null },
+              { usage_limit: { $exists: false } },
+              { $expr: { $lt: [{ $ifNull: ['$used_count', 0] }, '$usage_limit'] } }
+            ]
+          },
+          { $inc: { used_count: 1 } },
+          { returnDocument: 'after' }
+        );
+        const okVoucher = claimedVoucher && (claimedVoucher.value || claimedVoucher._id);
+        if (!okVoucher) {
+          return res.status(400).json({ success: false, message: 'Mã giảm giá vừa hết lượt sử dụng.' });
+        }
+        redeemedVoucher = { col: vouchersCol, _id: voucherDoc._id };
+
+        if (voucherDoc.discount_type === 'PERCENTAGE') {
+          const rawDisc = Math.round((grossItemsTotal * (Number(voucherDoc.discount_value) || 0)) / 100);
+          totalVoucherDisc = voucherDoc.max_discount_amount
+            ? Math.min(rawDisc, Number(voucherDoc.max_discount_amount))
+            : rawDisc;
+        } else {
+          totalVoucherDisc = Math.min(grossItemsTotal, Math.max(0, Number(voucherDoc.discount_value) || 0));
+        }
+        resolvedIssuerType = voucherDoc.issuer_type === 'STORE' ? 'STORE' : 'PLATFORM';
+        if (resolvedIssuerType === 'STORE') {
+          resolvedStoreDiscount = Math.min(grossItemsTotal, totalVoucherDisc);
+        } else {
+          resolvedPlatformDiscount = Math.min(grossItemsTotal, totalVoucherDisc);
         }
       }
 
@@ -504,9 +603,13 @@ exports.createOrder = async (req, res) => {
           : 0;
     }
 
-    // Tạo đơn hàng trạng thái PENDING (tách riêng paymentStatus: COD hoặc UNPAID cho VNPay)
-    const normalizedPayMethod = String(paymentMethod || 'VNPAY').trim().toUpperCase() || 'VNPAY';
-    const initialPaymentStatus = normalizedPayMethod === 'COD' ? 'COD' : 'UNPAID';
+    // Tạo đơn hàng trạng thái PENDING (tách riêng paymentStatus: COD, PAID cho đơn 0đ, hoặc UNPAID cho VNPay)
+    const initialPaymentStatus =
+      normalizedPayMethod === 'COD'
+        ? 'COD'
+        : calculatedTotal === 0
+        ? 'PAID'
+        : 'UNPAID';
 
     const newOrder = new Order({
       restaurantId,
@@ -523,7 +626,9 @@ exports.createOrder = async (req, res) => {
       driverNote: driverNote || '',
       coinDiscount: resolvedCoinDiscount,
       voucherDiscount: totalVoucherDisc,
-      voucherCode: voucherCode || null,
+      voucherCode: voucherCode ? String(voucherCode).trim().toUpperCase() : null,
+      voucherRedeemed: Boolean(redeemedVoucher),
+      voucherReleased: false,
       voucherIssuerType: resolvedIssuerType,
       storeVoucherDiscount: resolvedStoreDiscount,
       platformVoucherDiscount: resolvedPlatformDiscount,
@@ -541,6 +646,7 @@ exports.createOrder = async (req, res) => {
 
     const savedOrder = await newOrder.save();
     deductedCoins = 0; // Đã lưu đơn thành công -> không rollback Xu
+    redeemedVoucher = null; // Đã lưu đơn thành công -> không rollback lượt voucher
     emitOrderEvent('order.created', savedOrder);
     console.log(`[orderController] 📝 Đã lưu đơn hàng vào MongoDB: ${savedOrder._id} (Phương thức: ${savedOrder.paymentMethod})`);
 
@@ -588,6 +694,14 @@ exports.createOrder = async (req, res) => {
         await mongoose.connection.useDb('auth_db').collection('users').updateOne(
           coinUserQuery,
           { $inc: { coins: deductedCoins } }
+        );
+      } catch {}
+    }
+    if (redeemedVoucher && redeemedVoucher.col && redeemedVoucher._id) {
+      try {
+        await redeemedVoucher.col.updateOne(
+          { _id: redeemedVoucher._id, used_count: { $gt: 0 } },
+          { $inc: { used_count: -1 } }
         );
       } catch {}
     }
@@ -892,6 +1006,9 @@ exports.updateOrderStatus = async (req, res) => {
           );
         }
       }
+
+      // Hoàn lại lượt sử dụng voucher nếu đơn từng trừ quota trước khi hủy
+      await releaseOrderVoucherIfNeeded(order);
     }
 
     // Tự động thưởng x2 Xu khi hoàn tất giao hàng thành công (DELIVERED / COMPLETED)
@@ -1044,3 +1161,4 @@ exports.fetchRouletteSession = fetchRouletteSession;
 exports.consumeRouletteSession = consumeRouletteSession;
 exports.creditUserCoins = creditUserCoins;
 exports.rewardRouletteCoinsIfEligible = rewardRouletteCoinsIfEligible;
+exports.releaseOrderVoucherIfNeeded = releaseOrderVoucherIfNeeded;

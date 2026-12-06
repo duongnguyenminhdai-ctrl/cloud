@@ -132,129 +132,217 @@ if (mongoose.connection && mongoose.connection.readyState === 1) {
 }
 
 /**
+ * Helper dùng chung kiểm tra điều kiện hợp lệ & tính mức giảm giá Voucher (không trừ lượt)
+ */
+async function validateVoucherForCheckout({ voucher_code, cart_total, store_id, currentUserId, authHeader }) {
+  if (!voucher_code) {
+    return { ok: false, status: 400, message: 'Vui lòng cung cấp mã voucher (voucher_code)' };
+  }
+
+  const total = Math.max(0, Number(cart_total) || 0);
+  const cleanCode = String(voucher_code).trim().toUpperCase();
+
+  const voucher = await Voucher.findOne({ code: cleanCode });
+  if (!voucher) {
+    return {
+      ok: false,
+      status: 404,
+      message: `Mã giảm giá "${cleanCode}" không tồn tại trên hệ thống.`
+    };
+  }
+
+  if (!voucher.is_active) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Mã giảm giá này hiện đang tạm khóa hoặc đã ngưng hoạt động.'
+    };
+  }
+
+  const now = new Date();
+  if (voucher.start_date && now < new Date(voucher.start_date)) {
+    return { ok: false, status: 400, message: 'Mã giảm giá này chưa đến ngày kích hoạt.' };
+  }
+  if (voucher.end_date && now > new Date(voucher.end_date)) {
+    return { ok: false, status: 400, message: 'Mã giảm giá này đã hết hạn sử dụng.' };
+  }
+
+  if (voucher.min_order_value && total < voucher.min_order_value) {
+    return {
+      ok: false,
+      status: 400,
+      message: `Đơn hàng tối thiểu phải từ ${voucher.min_order_value.toLocaleString('vi-VN')} đ để áp dụng mã này.`
+    };
+  }
+
+  if (voucher.issuer_type === 'STORE' && voucher.store_id) {
+    if (!store_id || voucher.store_id.toString() !== store_id.toString()) {
+      return { ok: false, status: 400, message: 'Mã giảm giá này chỉ áp dụng cho quán ăn phát hành.' };
+    }
+  }
+
+  if (voucher.user_id) {
+    if (!currentUserId || String(voucher.user_id) !== String(currentUserId)) {
+      return {
+        ok: false,
+        status: currentUserId ? 403 : 401,
+        message: currentUserId
+          ? 'Mã giảm giá này chỉ áp dụng riêng cho tài khoản được cấp.'
+          : 'Vui lòng đăng nhập để sử dụng mã giảm giá cá nhân.'
+      };
+    }
+  }
+
+  if (voucher.code === 'GIAM30K') {
+    if (!currentUserId) {
+      return {
+        ok: false,
+        status: 401,
+        message: 'Vui lòng đăng nhập để kiểm tra điều kiện áp dụng mã GIAM30K.'
+      };
+    }
+    let isEligible = false;
+    try {
+      const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
+      const internalKey = process.env.INTERNAL_SERVICE_SECRET || process.env.JWT_SECRET || '';
+      const axios = require('axios');
+      const verifyRes = await axios.get(
+        `${authUrl}/api/v1/auth/checkin/verify-giam30k-eligibility?userId=${encodeURIComponent(currentUserId)}`,
+        {
+          headers: {
+            ...(authHeader ? { Authorization: authHeader } : {}),
+            ...(internalKey ? { 'x-internal-service-key': internalKey } : {})
+          },
+          timeout: 4000
+        }
+      );
+      isEligible = Boolean(verifyRes.data?.eligible);
+    } catch (authErr) {
+      console.warn('[Voucher] Lỗi xác thực GIAM30K qua auth-service:', authErr.message);
+    }
+
+    if (!isEligible) {
+      return {
+        ok: false,
+        status: 403,
+        message: 'Mã giảm giá GIAM30K là phần thưởng độc quyền từ tính năng Điểm Danh 25 Ngày. Bạn cần điểm danh đủ 25 ngày trong tháng để mở khóa mã này!'
+      };
+    }
+  }
+
+  let discountAmount = 0;
+  if (voucher.discount_type === 'PERCENTAGE') {
+    discountAmount = Math.round((total * voucher.discount_value) / 100);
+    if (voucher.max_discount_amount && discountAmount > voucher.max_discount_amount) {
+      discountAmount = voucher.max_discount_amount;
+    }
+  } else if (voucher.discount_type === 'FIXED_AMOUNT') {
+    discountAmount = voucher.discount_value;
+  }
+
+  discountAmount = Math.min(discountAmount, total);
+  const finalTotal = Math.max(0, total - discountAmount);
+
+  return { ok: true, voucher, cleanCode, total, discountAmount, finalTotal };
+}
+
+/**
+ * 2.0 POST /api/v1/vouchers/preview
+ * Xem trước mức giảm giá tại màn Checkout mà KHÔNG trừ lượt sử dụng
+ */
+exports.previewVoucher = async (req, res) => {
+  try {
+    const { voucher_code, cart_total, store_id } = req.body || {};
+    const currentUserId = req.user?.userId || req.user?.id || null;
+    const validation = await validateVoucherForCheckout({
+      voucher_code,
+      cart_total,
+      store_id,
+      currentUserId,
+      authHeader: req.headers?.authorization
+    });
+
+    if (!validation.ok) {
+      return res.status(validation.status).json({
+        success: false,
+        message: validation.message
+      });
+    }
+
+    const { voucher, cleanCode, total, discountAmount, finalTotal } = validation;
+    if (
+      voucher.usage_limit !== undefined &&
+      voucher.usage_limit !== null &&
+      (Number(voucher.used_count) || 0) >= Number(voucher.usage_limit)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      preview: true,
+      message: `Mã [${voucher.code}] hợp lệ! Dự kiến giảm ${discountAmount.toLocaleString('vi-VN')} đ.`,
+      data: {
+        voucher_code: voucher.code,
+        title: voucher.title,
+        issuer_type: voucher.issuer_type,
+        store_id: voucher.store_id || null,
+        discount_type: voucher.discount_type,
+        discount_value: voucher.discount_value,
+        max_discount_amount: voucher.max_discount_amount || null,
+        min_order_value: voucher.min_order_value || 0,
+        discount_amount: discountAmount,
+        original_total: total,
+        final_total: finalTotal
+      }
+    });
+  } catch (error) {
+    console.error('[Voucher] ❌ Lỗi xem trước voucher:', error.message);
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi máy chủ khi kiểm tra mã giảm giá: ' + error.message
+    });
+  }
+};
+
+/**
  * 2. POST /api/v1/vouchers/apply
  * Áp dụng mã giảm giá kèm Concurrency Control qua Redis DECR/INCR
  */
 exports.applyVoucher = async (req, res) => {
   try {
-    const { voucher_code, cart_total, store_id } = req.body;
+    const { voucher_code, cart_total, store_id, preview, dry_run, userId } = req.body || {};
+    if (preview === true || dry_run === true) {
+      return exports.previewVoucher(req, res);
+    }
 
-    if (!voucher_code) {
-      return res.status(400).json({
+    const currentUserId =
+      (req.isInternalService && userId) || req.user?.userId || req.user?.id || null;
+
+    const validation = await validateVoucherForCheckout({
+      voucher_code,
+      cart_total,
+      store_id,
+      currentUserId,
+      authHeader: req.headers?.authorization
+    });
+
+    if (!validation.ok) {
+      return res.status(validation.status).json({
         success: false,
-        message: 'Vui lòng cung cấp mã voucher (voucher_code)'
+        message: validation.message
       });
     }
 
-    const total = Number(cart_total) || 0;
-    const cleanCode = voucher_code.trim().toUpperCase();
-
-    // 2.1 Tìm Voucher trong MongoDB
-    const voucher = await Voucher.findOne({ code: cleanCode });
-    if (!voucher) {
-      return res.status(404).json({
-        success: false,
-        message: `Mã giảm giá "${cleanCode}" không tồn tại trên hệ thống.`
-      });
-    }
-
-    // 2.2 Kiểm tra trạng thái hoạt động & thời hạn
-    if (!voucher.is_active) {
-      return res.status(400).json({
-        success: false,
-        message: 'Mã giảm giá này hiện đang tạm khóa hoặc đã ngưng hoạt động.'
-      });
-    }
-
-    const now = new Date();
-    if (voucher.start_date && now < new Date(voucher.start_date)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Mã giảm giá này chưa đến ngày kích hoạt.'
-      });
-    }
-
-    if (voucher.end_date && now > new Date(voucher.end_date)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Mã giảm giá này đã hết hạn sử dụng.'
-      });
-    }
-
-    // 2.3 Kiểm tra giá trị đơn hàng tối thiểu
-    if (voucher.min_order_value && total < voucher.min_order_value) {
-      return res.status(400).json({
-        success: false,
-        message: `Đơn hàng tối thiểu phải từ ${voucher.min_order_value.toLocaleString('vi-VN')} đ để áp dụng mã này.`
-      });
-    }
-
-    // 2.4 Kiểm tra quyền sở hữu nếu là voucher riêng của quán (STORE)
-    if (voucher.issuer_type === 'STORE' && voucher.store_id) {
-      if (!store_id || voucher.store_id.toString() !== store_id.toString()) {
-        return res.status(400).json({
-          success: false,
-          message: 'Mã giảm giá này chỉ áp dụng cho quán ăn phát hành.'
-        });
-      }
-    }
-
-    // 2.4.1 Kiểm tra quyền sở hữu voucher riêng của user (SORRY-*, THANKYOU-*) và GIAM30K
-    const currentUserId = req.user?.userId || req.user?.id || null;
-    if (voucher.user_id) {
-      if (!currentUserId || String(voucher.user_id) !== String(currentUserId)) {
-        return res.status(currentUserId ? 403 : 401).json({
-          success: false,
-          message: currentUserId
-            ? 'Mã giảm giá này chỉ áp dụng riêng cho tài khoản được cấp.'
-            : 'Vui lòng đăng nhập để sử dụng mã giảm giá cá nhân.'
-        });
-      }
-    }
-
-    // Kiểm tra độc quyền voucher điểm danh 25 ngày: GIAM30K
-    if (voucher.code === 'GIAM30K') {
-      const authHeader = req.headers.authorization;
-      if (!currentUserId) {
-        return res.status(401).json({
-          success: false,
-          message: 'Vui lòng đăng nhập để kiểm tra điều kiện áp dụng mã GIAM30K.'
-        });
-      }
-      let isEligible = false;
-
-      try {
-        const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
-        const internalKey = process.env.INTERNAL_SERVICE_SECRET || process.env.JWT_SECRET || '';
-        const axios = require('axios');
-        const verifyRes = await axios.get(
-          `${authUrl}/api/v1/auth/checkin/verify-giam30k-eligibility?userId=${encodeURIComponent(currentUserId)}`,
-          {
-            headers: {
-              ...(authHeader ? { Authorization: authHeader } : {}),
-              ...(internalKey ? { 'x-internal-service-key': internalKey } : {})
-            },
-            timeout: 4000
-          }
-        );
-        isEligible = Boolean(verifyRes.data?.eligible);
-      } catch (authErr) {
-        console.warn('[Voucher] Lỗi xác thực GIAM30K qua auth-service:', authErr.message);
-      }
-
-      if (!isEligible) {
-        return res.status(403).json({
-          success: false,
-          message: 'Mã giảm giá GIAM30K là phần thưởng độc quyền từ tính năng Điểm Danh 25 Ngày. Bạn cần điểm danh đủ 25 ngày trong tháng để mở khóa mã này!'
-        });
-      }
-    }
+    const { voucher, cleanCode, total, discountAmount, finalTotal } = validation;
 
     // 2.5 Kiểm tra số lượng còn lại bằng Redis (Concurrency Control / Race Condition Prevention)
     const redisQuotaKey = `voucher:quota:${voucher.code}`;
     let decrementedAtomicallyInMongo = false;
 
-    // Đảm bảo quota đã có trong Redis
     if (client && (client.isReady !== undefined ? client.isReady : client.isOpen)) {
       const exists = await client.exists(redisQuotaKey);
       if (!exists) {
@@ -262,10 +350,8 @@ exports.applyVoucher = async (req, res) => {
         await setQuota(redisQuotaKey, initialQuota);
       }
 
-      // Thao tác nguyên tử DECR
       const remaining = await decrQuota(redisQuotaKey);
       if (remaining !== null && remaining < 0) {
-        // Quota đã cạn -> Hoàn trả lại số đã trừ (Rollback)
         await incrQuota(redisQuotaKey);
         return res.status(400).json({
           success: false,
@@ -294,7 +380,6 @@ exports.applyVoucher = async (req, res) => {
         }
       }
     } else {
-      // Fallback nguyên tử trên MongoDB khi Redis offline
       if (typeof Voucher.findOneAndUpdate === 'function') {
         const updated = await Voucher.findOneAndUpdate(
           { _id: voucher._id, $expr: { $lt: ['$used_count', '$usage_limit'] } },
@@ -316,22 +401,6 @@ exports.applyVoucher = async (req, res) => {
       }
     }
 
-    // 2.6 Tính toán số tiền chiết khấu
-    let discountAmount = 0;
-    if (voucher.discount_type === 'PERCENTAGE') {
-      discountAmount = Math.round((total * voucher.discount_value) / 100);
-      if (voucher.max_discount_amount && discountAmount > voucher.max_discount_amount) {
-        discountAmount = voucher.max_discount_amount;
-      }
-    } else if (voucher.discount_type === 'FIXED_AMOUNT') {
-      discountAmount = voucher.discount_value;
-    }
-
-    // Không được giảm quá tổng tiền giỏ hàng
-    discountAmount = Math.min(discountAmount, total);
-    const finalTotal = Math.max(0, total - discountAmount);
-
-    // Cập nhật số lượt dùng trong MongoDB nếu chưa cộng nguyên tử ở fallback Redis offline
     if (!decrementedAtomicallyInMongo) {
       await Voucher.updateOne({ _id: voucher._id }, { $inc: { used_count: 1 } });
     }
@@ -347,6 +416,8 @@ exports.applyVoucher = async (req, res) => {
         store_id: voucher.store_id || null,
         discount_type: voucher.discount_type,
         discount_value: voucher.discount_value,
+        max_discount_amount: voucher.max_discount_amount || null,
+        min_order_value: voucher.min_order_value || 0,
         discount_amount: discountAmount,
         original_total: total,
         final_total: finalTotal
@@ -357,6 +428,50 @@ exports.applyVoucher = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Lỗi máy chủ khi áp dụng mã giảm giá: ' + error.message
+    });
+  }
+};
+
+exports.internalRedeemVoucher = exports.applyVoucher;
+
+/**
+ * 2.05 POST /api/v1/vouchers/internal/release
+ * Hoàn trả lại 1 lượt sử dụng Voucher khi đơn hàng bị hủy hoặc lỗi thanh toán
+ */
+exports.internalReleaseVoucher = async (req, res) => {
+  try {
+    const rawCode = req.body?.voucher_code || req.body?.voucherCode || req.body?.code;
+    if (!rawCode) {
+      return res.status(400).json({ success: false, message: 'Thiếu mã voucher cần hoàn lượt' });
+    }
+    const cleanCode = String(rawCode).trim().toUpperCase();
+    const voucher = await Voucher.findOne({ code: cleanCode });
+    if (!voucher) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy voucher' });
+    }
+
+    const upd = await Voucher.updateOne(
+      { _id: voucher._id, used_count: { $gt: 0 } },
+      { $inc: { used_count: -1 } }
+    );
+
+    if ((!upd || upd.modifiedCount > 0) && client && (client.isReady !== undefined ? client.isReady : client.isOpen)) {
+      const redisKey = `voucher:quota:${cleanCode}`;
+      const hasQuotaKey = typeof client.exists === 'function' ? await client.exists(redisKey) : 1;
+      if (hasQuotaKey) {
+        await incrQuota(redisKey);
+      }
+    }
+
+    emitVoucherUpdate('released', voucher);
+    return res.status(200).json({
+      success: true,
+      message: `Đã hoàn trả lượt sử dụng cho mã [${cleanCode}]`
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi hoàn trả lượt sử dụng voucher: ' + error.message
     });
   }
 };
@@ -406,11 +521,17 @@ exports.getVouchers = async (req, res) => {
       issuerCondition = { $or: [{ issuer_type: 'PLATFORM' }, { issuer_type: 'STORE', store_id: validStoreObjectId }] };
     }
 
+    const currentUserId = req.user?.userId || req.user?.id || null;
+    const ownerVisibilityFilter = currentUserId
+      ? { $or: [{ user_id: null }, { user_id: { $exists: false } }, { user_id: String(currentUserId) }] }
+      : { $or: [{ user_id: null }, { user_id: { $exists: false } }] };
+
     const query = {
       is_active: true,
       $and: [
         { $or: [{ end_date: null }, { end_date: { $gte: now } }] },
-        issuerCondition
+        issuerCondition,
+        ownerVisibilityFilter
       ]
     };
 

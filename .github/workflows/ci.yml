@@ -1,0 +1,51 @@
+name: FoodFast CI
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+
+env:
+  NODE_ENV: test
+  JWT_SECRET: ci_test_jwt_secret_foodfast_123
+  INTERNAL_SERVICE_SECRET: ci_test_internal_secret_foodfast_123
+  INTERNAL_API_SECRET: ci_test_internal_secret_foodfast_123
+
+jobs:
+  verify:
+    name: Backend Tests, E2E & Frontend Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          npm install --no-audit --no-fund
+          for svc in auth-service restaurant-service order-service payment-service delivery-service; do
+            npm install --prefix "services/$svc" --no-audit --no-fund
+          done
+          npm install --prefix frontend --no-audit --no-fund
+
+      - name: Run 5-Microservice Unit & Security Tests
+        run: npm test
+
+      - name: Run E2E Integration Tests
+        run: npm run test:e2e
+
+      - name: Build Frontend Production Bundle
+        run: npm run build --prefix frontend
+
+      - name: Enforce Zero Sparkles Icon Policy
+        run: |
+          if grep -ri "sparkles" frontend/src; then
+            echo "Error: Forbidden Sparkles icon detected in frontend/src"
+            exit 1
+          fi

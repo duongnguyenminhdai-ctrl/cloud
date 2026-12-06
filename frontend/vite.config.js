@@ -20,6 +20,21 @@ export default defineConfig({
       '/api/v1/payments': 'http://localhost:3003',
       '/api/v1/deliveries': 'http://localhost:3004'
     }
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('firebase')) return 'vendor-firebase';
+          if (id.includes('leaflet')) return 'vendor-leaflet';
+          if (id.includes('lucide-react')) return 'vendor-icons';
+          if (id.includes('react') || id.includes('scheduler') || id.includes('axios')) {
+            return 'vendor-core';
+          }
+        }
+      }
+    }
   }
 });
 

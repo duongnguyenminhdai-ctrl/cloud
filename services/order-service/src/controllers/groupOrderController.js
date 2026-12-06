@@ -588,8 +588,16 @@ exports.checkoutGroupRoom = async (req, res) => {
       });
     }
 
+    const normalizedPayMethod = String(paymentMethod || 'VNPAY').trim().toUpperCase() || 'VNPAY';
+    if (!['VNPAY', 'COD'].includes(normalizedPayMethod)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Phương thức thanh toán không hợp lệ. Chỉ chấp nhận VNPAY hoặc COD.'
+      });
+    }
+
     const summary = calculateGroupSummary(groupOrder);
-    const shipping = Number(groupOrder.shippingFee) >= 0 ? Number(groupOrder.shippingFee) : 16000;
+    const shipping = Math.max(16000, Number(groupOrder.shippingFee) || 16000);
     const grossFoodTotal = summary.grossFoodTotal;
     const resolvedCoinDisc = Math.max(0, Math.round(Number(coinDiscount) || 0));
 
@@ -637,8 +645,13 @@ exports.checkoutGroupRoom = async (req, res) => {
       coinDiscount: resolvedCoinDisc,
       voucherCode: voucherCode || null,
       status: 'PENDING',
-      paymentMethod: (paymentMethod || 'VNPAY').toUpperCase(),
-      paymentStatus: String(paymentMethod || 'VNPAY').toUpperCase() === 'COD' ? 'COD' : 'UNPAID',
+      paymentMethod: normalizedPayMethod,
+      paymentStatus:
+        normalizedPayMethod === 'COD'
+          ? 'COD'
+          : calculatedTotal === 0
+          ? 'PAID'
+          : 'UNPAID',
       deliveryAddress: deliveryAddress || groupOrder.deliveryAddress || '',
       driverNote: driverNote || groupOrder.note || '',
       isGroupOrder: true,
