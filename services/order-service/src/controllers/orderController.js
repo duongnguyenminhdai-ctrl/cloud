@@ -6,15 +6,47 @@ const { subscribe, emitOrderEvent } = require('../utils/realtimeHub');
 const ALLOWED_PAYMENT_METHODS = new Set(['VNPAY', 'COD']);
 const MIN_SHIPPING_FEE = 16000;
 
+function getRestaurantServiceUrl() {
+  return String(
+    process.env.RESTAURANT_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-restaurant-service-cdna.onrender.com'
+        : 'http://localhost:3001')
+  ).replace(/\/+$/, '');
+}
+
+function getAuthServiceUrl() {
+  return String(
+    process.env.AUTH_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        : 'http://localhost:3005')
+  ).replace(/\/+$/, '');
+}
+
+function getInternalHeaders() {
+  const internalKey = String(
+    process.env.INTERNAL_SERVICE_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  return {
+    'Content-Type': 'application/json',
+    ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+  };
+}
+
 /**
- * Hoàn lại 1 lượt sử dụng voucher nguyên tử khi đơn hủy hoặc thanh toán thất bại
+ * Hoàn lại 1 lượt sử dụng voucher nguyên tử qua Internal HTTP API của restaurant-service (Zero useDb)
  */
 async function releaseOrderVoucherIfNeeded(order) {
   if (!order || !order.voucherCode || !order.voucherRedeemed || order.voucherReleased) {
     return false;
   }
   const cleanCode = String(order.voucherCode).trim().toUpperCase();
-  if (!cleanCode || !mongoose.connection || mongoose.connection.readyState !== 1) {
+  if (!cleanCode) return false;
+  if (process.env.NODE_ENV === 'test' && (!mongoose.connection || mongoose.connection.readyState !== 1)) {
     return false;
   }
   try {
@@ -29,11 +61,19 @@ async function releaseOrderVoucherIfNeeded(order) {
     }
     if (!claimed) return false;
     order.voucherReleased = true;
-    const restDb = mongoose.connection.useDb('restaurant_db');
-    await restDb.collection('vouchers').updateOne(
-      { code: cleanCode, used_count: { $gt: 0 } },
-      { $inc: { used_count: -1 } }
-    );
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    try {
+      await fetch(`${getRestaurantServiceUrl()}/api/v1/vouchers/internal/release`, {
+        method: 'POST',
+        headers: getInternalHeaders(),
+        body: JSON.stringify({ voucher_code: cleanCode }),
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
     return true;
   } catch (err) {
     console.warn('[orderController] ⚠️ Không thể hoàn lượt voucher:', err.message);
@@ -42,28 +82,30 @@ async function releaseOrderVoucherIfNeeded(order) {
 }
 
 /**
- * Kiểm tra userId có phải Chủ quán (ownerId) của cửa hàng không
+ * Kiểm tra userId có phải Chủ quán (ownerId) của cửa hàng qua Internal HTTP API restaurant-service (Zero useDb)
  */
 async function isStoreOwnerOrActiveStaff(userId, restaurantId) {
   if (!userId || !restaurantId) return false;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 2000 : 10000);
   try {
-    if (!mongoose.connection || mongoose.connection.readyState !== 1) return false;
-    const restDb = mongoose.connection.useDb('restaurant_db');
-    const restaurantsCol = restDb.collection('restaurants');
-    const idFilters = [{ _id: String(restaurantId) }];
-    if (mongoose.isValidObjectId(restaurantId)) {
-      idFilters.push({ _id: new mongoose.Types.ObjectId(String(restaurantId)) });
-    }
-    const uid = String(userId).trim();
-    const matchedStore = await restaurantsCol.findOne({
-      $and: [
-        { $or: idFilters },
-        { ownerId: uid }
-      ]
-    });
-    return Boolean(matchedStore);
+    const resp = await fetch(
+      `${getRestaurantServiceUrl()}/api/v1/stores/internal/owner-check?restaurantId=${encodeURIComponent(
+        String(restaurantId)
+      )}&userId=${encodeURIComponent(String(userId))}`,
+      {
+        method: 'GET',
+        headers: getInternalHeaders(),
+        signal: controller.signal
+      }
+    );
+    if (!resp.ok) return false;
+    const data = await resp.json();
+    return Boolean(data?.isOwner);
   } catch {
     return false;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -112,11 +154,10 @@ function nameSimilarityMatch(nameA, nameB) {
  */
 async function fetchRouletteSession(sessionId) {
   if (!sessionId) return null;
-  const restaurantUrl = process.env.RESTAURANT_SERVICE_URL || 'http://localhost:3001';
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 3000);
-    const resp = await fetch(`${restaurantUrl}/api/v1/restaurants/roulette/session/${sessionId}`, {
+    const resp = await fetch(`${getRestaurantServiceUrl()}/api/v1/restaurants/roulette/session/${sessionId}`, {
       headers: { Accept: 'application/json' },
       signal: controller.signal
     });
@@ -127,23 +168,9 @@ async function fetchRouletteSession(sessionId) {
         return data.data;
       }
     }
-  } catch (err) {
-    // Timeout hoặc network error, tiến hành fallback MongoDB
+  } catch {
+    // Graceful null
   }
-
-  // Fallback sang MongoDB cluster trực tiếp nếu đang kết nối
-  try {
-    const mongoose = require('mongoose');
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const restDb = mongoose.connection.useDb('restaurant_db');
-      const sessionsCol = restDb.collection('roulettesessions');
-      const doc = await sessionsCol.findOne({ sessionId: String(sessionId) });
-      if (doc) return doc;
-    }
-  } catch (dbErr) {
-    // Không truy cập được fallback
-  }
-
   return null;
 }
 
@@ -152,11 +179,10 @@ async function fetchRouletteSession(sessionId) {
  */
 async function consumeRouletteSession(sessionId, { orderId, userId, menuItemId, orderItemName }) {
   if (!sessionId) return false;
-  const restaurantUrl = process.env.RESTAURANT_SERVICE_URL || 'http://localhost:3001';
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 3000);
-    const resp = await fetch(`${restaurantUrl}/api/v1/restaurants/roulette/session/${sessionId}/consume`, {
+    const resp = await fetch(`${getRestaurantServiceUrl()}/api/v1/restaurants/roulette/session/${sessionId}/consume`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -171,88 +197,42 @@ async function consumeRouletteSession(sessionId, { orderId, userId, menuItemId, 
     if (resp.ok) {
       return true;
     }
-  } catch (err) {
-    // Network fallback
-  }
-
-  try {
-    const mongoose = require('mongoose');
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const restDb = mongoose.connection.useDb('restaurant_db');
-      const sessionsCol = restDb.collection('roulettesessions');
-      await sessionsCol.updateOne(
-        { sessionId: String(sessionId), isUsed: false },
-        {
-          $set: {
-            isUsed: true,
-            usedAt: new Date(),
-            orderId: orderId ? String(orderId) : null
-          }
-        }
-      );
-      return true;
-    }
-  } catch (dbErr) {
+  } catch {
     // silent
   }
-
   return false;
 }
 
 /**
- * Cộng Xu FoodFast cho người dùng qua MongoDB auth_db hoặc API Auth Service
+ * Cộng/hoàn Xu FoodFast cho người dùng qua Internal HTTP API của Auth Service (Zero useDb)
  */
 async function creditUserCoins(userId, amount = 2000, reason = 'ROULETTE_DOUBLE_COINS', orderId = null) {
   if (!userId || amount <= 0) return null;
-
-  // 1. Direct MongoDB update across databases on the same Atlas cluster
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 3000 : 12000);
   try {
-    const mongoose = require('mongoose');
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const authDb = mongoose.connection.useDb('auth_db');
-      const usersCol = authDb.collection('users');
-      const query = mongoose.isValidObjectId(userId) ? { _id: new mongoose.Types.ObjectId(userId) } : { _id: String(userId) };
-      const updated = await usersCol.findOneAndUpdate(
-        query,
-        { $inc: { coins: amount } },
-        { returnDocument: 'after' }
-      );
-      if (updated && (updated.value?.coins !== undefined || updated.coins !== undefined)) {
-        return updated.value?.coins ?? updated.coins;
-      }
-    }
-  } catch (dbErr) {
-    console.warn('[orderController] ⚠️ Lỗi cộng xu trực tiếp qua auth_db:', dbErr.message);
-  }
-
-  // 2. HTTP fallback via Auth Service API (gửi Internal Service Key)
-  try {
-    const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
-    const internalKey =
-      process.env.INTERNAL_SERVICE_SECRET ||
-      process.env.JWT_SECRET ||
-      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '');
-    const resp = await fetch(`${authUrl}/api/v1/auth/coins/reward`, {
+    const resp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/coins/reward`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(internalKey ? { 'x-internal-service-key': internalKey } : {})
-      },
+      headers: getInternalHeaders(),
       body: JSON.stringify({
         userId: String(userId),
         amount,
         reason,
         orderId: orderId ? String(orderId) : null
-      })
+      }),
+      signal: controller.signal
     });
-    if (resp.ok) {
+    if (resp && resp.ok) {
       const data = await resp.json();
-      return data?.coins;
+      if (data && data.success) {
+        return data.coins;
+      }
     }
-  } catch (httpErr) {
-    console.warn('[orderController] ⚠️ Lỗi gọi API Auth Service cộng xu:', httpErr.message);
+  } catch (apiErr) {
+    console.warn('[orderController] ⚠️ Chưa thể cộng Xu qua Auth Service API:', apiErr.message);
+  } finally {
+    clearTimeout(timeoutId);
   }
-
   return null;
 }
 
@@ -318,8 +298,8 @@ exports.streamOrders = async (req, res) => {
 // 1. Tạo đơn hàng mới (POST /orders)
 exports.createOrder = async (req, res) => {
   let deductedCoins = 0;
-  let coinUserQuery = null;
-  let redeemedVoucher = null;
+  let deductedUserId = null;
+  let redeemedVoucherCode = null;
   try {
     const {
       restaurantId,
@@ -437,15 +417,30 @@ exports.createOrder = async (req, res) => {
     let calculatedTotal = totalPrice !== undefined ? Math.max(0, Number(totalPrice)) : grossItemsTotal;
     let resolvedOriginalTotal = originalTotal !== undefined ? Math.max(0, Number(originalTotal)) : grossItemsTotal;
 
-    // Khi kết nối MongoDB trực tiếp: xác thực giá món, voucher và trừ Xu nguyên tử tại server
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const restDb = mongoose.connection.useDb('restaurant_db');
-      const restaurantsCol = restDb.collection('restaurants');
-      const idFilters = [{ _id: String(restaurantId) }];
-      if (mongoose.isValidObjectId(restaurantId)) {
-        idFilters.push({ _id: new mongoose.Types.ObjectId(String(restaurantId)) });
+    // Khi kết nối live hoặc E2E liên dịch vụ: xác thực giá món, voucher và trừ Xu qua Internal HTTP APIs (Zero useDb)
+    if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
+      const storeCtrl = new AbortController();
+      const storeTimer = setTimeout(() => storeCtrl.abort(), 12000);
+      let storeDoc = null;
+      try {
+        const storeResp = await fetch(
+          `${getRestaurantServiceUrl()}/api/v1/stores/internal/${encodeURIComponent(String(restaurantId))}`,
+          { method: 'GET', headers: getInternalHeaders(), signal: storeCtrl.signal }
+        );
+        if (storeResp.status === 404) {
+          return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng hợp lệ' });
+        }
+        if (!storeResp.ok) {
+          return res.status(503).json({ success: false, message: 'Không thể xác thực thông tin cửa hàng lúc này.' });
+        }
+        const storeJson = await storeResp.json();
+        storeDoc = storeJson?.data || null;
+      } catch {
+        return res.status(503).json({ success: false, message: 'Dịch vụ nhà hàng tạm thời chưa phản hồi.' });
+      } finally {
+        clearTimeout(storeTimer);
       }
-      const storeDoc = await restaurantsCol.findOne({ $or: idFilters });
+
       if (!storeDoc) {
         return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng hợp lệ' });
       }
@@ -484,7 +479,7 @@ exports.createOrder = async (req, res) => {
       );
       resolvedOriginalTotal = grossItemsTotal;
 
-      // Xác thực Voucher từ DB nếu có voucherCode
+      // Xác thực & trừ lượt Voucher nguyên tử qua restaurant-service Internal API
       totalVoucherDisc = 0;
       resolvedIssuerType = null;
       resolvedStoreDiscount = 0;
@@ -492,107 +487,98 @@ exports.createOrder = async (req, res) => {
 
       if (voucherCode) {
         const cleanVoucherCode = String(voucherCode).trim().toUpperCase();
-        const vouchersCol = restDb.collection('vouchers');
-        const voucherDoc = await vouchersCol.findOne({
-          code: cleanVoucherCode,
-          is_active: { $ne: false }
-        });
-        if (!voucherDoc) {
-          return res.status(400).json({
+        const vchCtrl = new AbortController();
+        const vchTimer = setTimeout(() => vchCtrl.abort(), 12000);
+        let voucherResJson = null;
+        let voucherHttpStatus = 400;
+        let voucherOk = false;
+        try {
+          const vchResp = await fetch(`${getRestaurantServiceUrl()}/api/v1/vouchers/internal/redeem`, {
+            method: 'POST',
+            headers: getInternalHeaders(),
+            body: JSON.stringify({
+              voucher_code: cleanVoucherCode,
+              cart_total: grossItemsTotal,
+              store_id: String(restaurantId),
+              userId: String(resolvedCustomerId)
+            }),
+            signal: vchCtrl.signal
+          });
+          voucherHttpStatus = vchResp.status;
+          voucherOk = vchResp.ok;
+          voucherResJson = await vchResp.json().catch(() => null);
+        } catch {
+          return res.status(503).json({ success: false, message: 'Không thể xác thực mã giảm giá với máy chủ khuyến mãi.' });
+        } finally {
+          clearTimeout(vchTimer);
+        }
+
+        if (!voucherOk || !voucherResJson?.success || !voucherResJson?.data) {
+          return res.status(voucherHttpStatus >= 400 && voucherHttpStatus < 500 ? voucherHttpStatus : 400).json({
             success: false,
-            message: 'Mã giảm giá không tồn tại hoặc đã bị vô hiệu hóa.'
+            message: voucherResJson?.message || 'Mã giảm giá không hợp lệ hoặc đã hết lượt.'
           });
         }
 
-        const now = new Date();
-        const withinWindow =
-          (!voucherDoc.start_date || new Date(voucherDoc.start_date) <= now) &&
-          (!voucherDoc.end_date || new Date(voucherDoc.end_date) >= now);
-        const ownerOk =
-          !voucherDoc.user_id || String(voucherDoc.user_id) === String(resolvedCustomerId);
-        const storeOk =
-          voucherDoc.issuer_type !== 'STORE' ||
-          !voucherDoc.store_id ||
-          String(voucherDoc.store_id) === String(restaurantId);
-        const minOk = grossItemsTotal >= (Number(voucherDoc.min_order_value) || 0);
-        const limitOk =
-          voucherDoc.usage_limit === undefined ||
-          voucherDoc.usage_limit === null ||
-          (Number(voucherDoc.used_count) || 0) < Number(voucherDoc.usage_limit);
-
-        if (!withinWindow) {
-          return res.status(400).json({ success: false, message: 'Mã giảm giá chưa đến hạn hoặc đã hết hạn.' });
-        }
-        if (!ownerOk) {
-          return res.status(403).json({ success: false, message: 'Bạn không thể sử dụng voucher cá nhân của người khác.' });
-        }
-        if (!storeOk) {
-          return res.status(400).json({ success: false, message: 'Mã giảm giá này chỉ áp dụng cho quán khác.' });
-        }
-        if (!minOk) {
-          return res.status(400).json({
-            success: false,
-            message: `Đơn hàng chưa đạt giá trị tối thiểu ${(Number(voucherDoc.min_order_value) || 0).toLocaleString('vi-VN')}đ cho mã này.`
-          });
-        }
-        if (!limitOk) {
-          return res.status(400).json({ success: false, message: 'Mã giảm giá đã hết lượt sử dụng.' });
-        }
-
-        const claimedVoucher = await vouchersCol.findOneAndUpdate(
-          {
-            _id: voucherDoc._id,
-            is_active: { $ne: false },
-            $or: [
-              { usage_limit: null },
-              { usage_limit: { $exists: false } },
-              { $expr: { $lt: [{ $ifNull: ['$used_count', 0] }, '$usage_limit'] } }
-            ]
-          },
-          { $inc: { used_count: 1 } },
-          { returnDocument: 'after' }
-        );
-        const okVoucher = claimedVoucher && (claimedVoucher.value || claimedVoucher._id);
-        if (!okVoucher) {
-          return res.status(400).json({ success: false, message: 'Mã giảm giá vừa hết lượt sử dụng.' });
-        }
-        redeemedVoucher = { col: vouchersCol, _id: voucherDoc._id };
-
-        if (voucherDoc.discount_type === 'PERCENTAGE') {
-          const rawDisc = Math.round((grossItemsTotal * (Number(voucherDoc.discount_value) || 0)) / 100);
-          totalVoucherDisc = voucherDoc.max_discount_amount
-            ? Math.min(rawDisc, Number(voucherDoc.max_discount_amount))
-            : rawDisc;
-        } else {
-          totalVoucherDisc = Math.min(grossItemsTotal, Math.max(0, Number(voucherDoc.discount_value) || 0));
-        }
-        resolvedIssuerType = voucherDoc.issuer_type === 'STORE' ? 'STORE' : 'PLATFORM';
+        redeemedVoucherCode = cleanVoucherCode;
+        const vData = voucherResJson.data;
+        totalVoucherDisc = Math.min(grossItemsTotal, Math.max(0, Number(vData.discount_amount) || 0));
+        resolvedIssuerType = vData.issuer_type === 'STORE' ? 'STORE' : 'PLATFORM';
         if (resolvedIssuerType === 'STORE') {
-          resolvedStoreDiscount = Math.min(grossItemsTotal, totalVoucherDisc);
+          resolvedStoreDiscount = totalVoucherDisc;
         } else {
-          resolvedPlatformDiscount = Math.min(grossItemsTotal, totalVoucherDisc);
+          resolvedPlatformDiscount = totalVoucherDisc;
         }
       }
 
       if (resolvedCoinDiscount > 0) {
-        const authDb = mongoose.connection.useDb('auth_db');
-        const usersCol = authDb.collection('users');
-        coinUserQuery = mongoose.isValidObjectId(resolvedCustomerId)
-          ? { _id: new mongoose.Types.ObjectId(String(resolvedCustomerId)) }
-          : { _id: String(resolvedCustomerId) };
-        const deductedUser = await usersCol.findOneAndUpdate(
-          { ...coinUserQuery, coins: { $gte: resolvedCoinDiscount } },
-          { $inc: { coins: -resolvedCoinDiscount } },
-          { returnDocument: 'after' }
-        );
-        const okDoc = deductedUser && (deductedUser.value || deductedUser._id);
-        if (!okDoc) {
+        const coinCtrl = new AbortController();
+        const coinTimer = setTimeout(() => coinCtrl.abort(), 12000);
+        let coinOk = false;
+        let coinJson = null;
+        try {
+          const coinResp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/internal/coins/deduct`, {
+            method: 'POST',
+            headers: getInternalHeaders(),
+            body: JSON.stringify({
+              userId: String(resolvedCustomerId),
+              amount: resolvedCoinDiscount
+            }),
+            signal: coinCtrl.signal
+          });
+          coinOk = coinResp.ok;
+          coinJson = await coinResp.json().catch(() => null);
+        } catch {
+          // Rollback voucher nếu vừa claim thành công mà auth-service lỗi mạng
+          if (redeemedVoucherCode) {
+            fetch(`${getRestaurantServiceUrl()}/api/v1/vouchers/internal/release`, {
+              method: 'POST',
+              headers: getInternalHeaders(),
+              body: JSON.stringify({ voucher_code: redeemedVoucherCode })
+            }).catch(() => {});
+            redeemedVoucherCode = null;
+          }
+          return res.status(503).json({ success: false, message: 'Không thể kiểm tra số dư Xu với Auth Service.' });
+        } finally {
+          clearTimeout(coinTimer);
+        }
+
+        if (!coinOk || !coinJson?.success) {
+          if (redeemedVoucherCode) {
+            fetch(`${getRestaurantServiceUrl()}/api/v1/vouchers/internal/release`, {
+              method: 'POST',
+              headers: getInternalHeaders(),
+              body: JSON.stringify({ voucher_code: redeemedVoucherCode })
+            }).catch(() => {});
+            redeemedVoucherCode = null;
+          }
           return res.status(400).json({
             success: false,
-            message: 'Số dư Xu FoodFast không đủ để áp dụng giảm giá cho đơn hàng này.'
+            message: coinJson?.message || 'Số dư Xu FoodFast không đủ để áp dụng giảm giá cho đơn hàng này.'
           });
         }
         deductedCoins = resolvedCoinDiscount;
+        deductedUserId = String(resolvedCustomerId);
       }
 
       calculatedTotal = Math.max(0, grossItemsTotal + resolvedShippingFee - resolvedCoinDiscount - totalVoucherDisc);
@@ -627,7 +613,7 @@ exports.createOrder = async (req, res) => {
       coinDiscount: resolvedCoinDiscount,
       voucherDiscount: totalVoucherDisc,
       voucherCode: voucherCode ? String(voucherCode).trim().toUpperCase() : null,
-      voucherRedeemed: Boolean(redeemedVoucher),
+      voucherRedeemed: Boolean(redeemedVoucherCode),
       voucherReleased: false,
       voucherIssuerType: resolvedIssuerType,
       storeVoucherDiscount: resolvedStoreDiscount,
@@ -646,7 +632,8 @@ exports.createOrder = async (req, res) => {
 
     const savedOrder = await newOrder.save();
     deductedCoins = 0; // Đã lưu đơn thành công -> không rollback Xu
-    redeemedVoucher = null; // Đã lưu đơn thành công -> không rollback lượt voucher
+    deductedUserId = null;
+    redeemedVoucherCode = null; // Đã lưu đơn thành công -> không rollback lượt voucher
     emitOrderEvent('order.created', savedOrder);
     console.log(`[orderController] 📝 Đã lưu đơn hàng vào MongoDB: ${savedOrder._id} (Phương thức: ${savedOrder.paymentMethod})`);
 
@@ -689,20 +676,18 @@ exports.createOrder = async (req, res) => {
       data: savedOrder
     });
   } catch (error) {
-    if (deductedCoins > 0 && coinUserQuery && mongoose.connection && mongoose.connection.readyState === 1) {
+    if (deductedCoins > 0 && deductedUserId) {
       try {
-        await mongoose.connection.useDb('auth_db').collection('users').updateOne(
-          coinUserQuery,
-          { $inc: { coins: deductedCoins } }
-        );
+        await creditUserCoins(deductedUserId, deductedCoins, 'ORDER_CREATE_ROLLBACK');
       } catch {}
     }
-    if (redeemedVoucher && redeemedVoucher.col && redeemedVoucher._id) {
+    if (redeemedVoucherCode) {
       try {
-        await redeemedVoucher.col.updateOne(
-          { _id: redeemedVoucher._id, used_count: { $gt: 0 } },
-          { $inc: { used_count: -1 } }
-        );
+        await fetch(`${getRestaurantServiceUrl()}/api/v1/vouchers/internal/release`, {
+          method: 'POST',
+          headers: getInternalHeaders(),
+          body: JSON.stringify({ voucher_code: redeemedVoucherCode })
+        });
       } catch {}
     }
     console.error('[orderController] ❌ Lỗi tạo đơn hàng:', error.message);
@@ -1162,3 +1147,94 @@ exports.consumeRouletteSession = consumeRouletteSession;
 exports.creditUserCoins = creditUserCoins;
 exports.rewardRouletteCoinsIfEligible = rewardRouletteCoinsIfEligible;
 exports.releaseOrderVoucherIfNeeded = releaseOrderVoucherIfNeeded;
+
+// =============================================================================
+// INTERNAL SERVICE-TO-SERVICE ENDPOINTS CHO ORDER SERVICE (ZERO useDb)
+// =============================================================================
+
+// 7.1 Lấy chi tiết 1 đơn hàng cho Payment / Review / Delivery Service (GET /api/v1/orders/internal/:id)
+exports.internalGetOrderById = async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ success: false, message: 'Thiếu ID đơn hàng' });
+    let order = null;
+    try {
+      const orderQuery = Order.findById(id);
+      order = orderQuery && typeof orderQuery.lean === 'function'
+        ? await orderQuery.lean()
+        : await orderQuery;
+    } catch (castErr) {
+      if (castErr.name === 'CastError') return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng' });
+      throw castErr;
+    }
+    if (!order) return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng' });
+    return res.status(200).json({ success: true, data: order });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 7.2 Lấy danh sách đơn đã hoàn tất & đang xử lý của quán cho đối soát ví (GET /api/v1/orders/internal/by-store/:restaurantId)
+exports.internalGetOrdersByStore = async (req, res) => {
+  try {
+    const restaurantId = String(req.params.restaurantId || '').trim();
+    if (!restaurantId) return res.status(400).json({ success: false, message: 'Thiếu restaurantId' });
+    const storeIdFilters = mongoose.isValidObjectId(restaurantId)
+      ? [restaurantId, new mongoose.Types.ObjectId(restaurantId)]
+      : [restaurantId];
+
+    const [completedOrders, pendingOrders] = await Promise.all([
+      Order.find({ restaurantId: { $in: storeIdFilters }, status: { $in: ['DELIVERED', 'COMPLETED'] } }),
+      Order.find({
+        restaurantId: { $in: storeIdFilters },
+        status: { $nin: ['DELIVERED', 'COMPLETED', 'CANCELLED', 'FAILED'] },
+        $nor: [{ paymentMethod: 'VNPAY', paymentStatus: 'UNPAID' }]
+      })
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      completedOrders: completedOrders || [],
+      pendingOrders: pendingOrders || []
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 7.3 Lấy các đơn READY / FINDING_DRIVER chưa hoàn tất cho Delivery auto-simulation (GET /api/v1/orders/internal/ready-queue)
+exports.internalGetReadyQueue = async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(1, Number(req.query?.limit) || 50), 100);
+    const query = Order.find({ status: { $in: ['READY', 'FINDING_DRIVER'] } });
+    const orders = typeof query.limit === 'function' ? await query.limit(limit) : await query;
+    return res.status(200).json({ success: true, data: orders || [] });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 7.4 Đồng bộ trạng thái giao hàng từ delivery-service về order_db (PATCH /api/v1/orders/internal/:id/sync-delivery-status)
+exports.internalSyncDeliveryStatus = async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const { status, driverInfo } = req.body || {};
+    if (!id || !status) {
+      return res.status(400).json({ success: false, message: 'Thiếu orderId hoặc status.' });
+    }
+    const updateSet = { status, updatedAt: new Date() };
+    if (driverInfo) updateSet.driver_info = driverInfo;
+
+    const updated = await Order.findOneAndUpdate(
+      { _id: id, status: { $nin: ['DELIVERED', 'COMPLETED', 'CANCELLED'] } },
+      { $set: updateSet },
+      { new: true }
+    );
+    if (updated) {
+      emitOrderEvent('order.updated', updated);
+    }
+    return res.status(200).json({ success: true, data: updated });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};

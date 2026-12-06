@@ -49,33 +49,58 @@ function normalizeVietnamPhone(rawPhone) {
   return { valid: true, local: cleaned, reason: '' };
 }
 
+function getAuthServiceUrl() {
+  return String(
+    process.env.AUTH_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        : 'http://localhost:3005')
+  ).replace(/\/+$/, '');
+}
+
+function getOrderServiceUrl() {
+  return String(
+    process.env.ORDER_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-order-service-4yzg.onrender.com'
+        : 'http://localhost:3002')
+  ).replace(/\/+$/, '');
+}
+
+function getInternalServiceHeaders() {
+  const internalKey = String(
+    process.env.INTERNAL_SERVICE_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  return {
+    'Content-Type': 'application/json',
+    ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+  };
+}
+
 /**
- * Đồng bộ ngược thông tin cửa hàng (has_store, phone...) sang bảng users trong auth_db
+ * Đồng bộ ngược thông tin cửa hàng (has_store, phone...) sang auth-service qua Internal HTTP API (Zero useDb)
  */
 async function syncAuthUserStoreState(userId, patch = {}, { onlySetPhoneIfEmpty = false } = {}) {
-  if (!userId || !mongoose.connection || mongoose.connection.readyState !== 1 || typeof mongoose.connection.useDb !== 'function') {
-    return;
-  }
+  if (!userId || typeof fetch !== 'function') return;
+  const uid = String(userId).trim();
+  if (!uid) return;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 2000 : 10000);
   try {
-    const authDb = mongoose.connection.useDb('auth_db');
-    const usersCol = authDb.collection('users');
-    const uid = String(userId).trim();
-    const idFilters = [{ _id: uid }];
-    if (mongoose.isValidObjectId(uid)) {
-      idFilters.push({ _id: new mongoose.Types.ObjectId(uid) });
-    }
-    const { phone, ...restPatch } = patch || {};
-    if (Object.keys(restPatch).length > 0) {
-      await usersCol.updateOne({ $or: idFilters }, { $set: restPatch });
-    }
-    if (phone) {
-      const phoneQuery = onlySetPhoneIfEmpty
-        ? { $and: [{ $or: idFilters }, { $or: [{ phone: { $exists: false } }, { phone: null }, { phone: '' }] }] }
-        : { $or: idFilters };
-      await usersCol.updateOne(phoneQuery, { $set: { phone } });
-    }
+    await fetch(`${getAuthServiceUrl()}/api/v1/auth/internal/users/${encodeURIComponent(uid)}/store-sync`, {
+      method: 'POST',
+      headers: getInternalServiceHeaders(),
+      body: JSON.stringify({ patch, onlySetPhoneIfEmpty }),
+      signal: controller.signal
+    });
   } catch (syncErr) {
-    console.warn('[RestaurantSync] Lỗi đồng bộ user trong auth_db:', syncErr.message);
+    console.warn('[RestaurantSync] Lỗi đồng bộ user qua auth-service:', syncErr.message);
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -483,14 +508,24 @@ exports.registerStore = async (req, res) => {
     }
 
     let requirePhoneVerification = process.env.REQUIRE_PHONE_VERIFICATION !== 'false';
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
+    if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
+      const cfgController = new AbortController();
+      const cfgTimeout = setTimeout(() => cfgController.abort(), 4500);
       try {
-        const authDb = mongoose.connection.useDb('auth_db');
-        const cfg = await authDb.collection('systemconfigs').findOne({ key: 'REQUIRE_PHONE_VERIFICATION' });
-        if (cfg && cfg.value !== undefined && cfg.value !== null) {
-          requirePhoneVerification = Boolean(cfg.value);
+        const cfgResp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/internal/config/phone-verification`, {
+          method: 'GET',
+          headers: getInternalServiceHeaders(),
+          signal: cfgController.signal
+        });
+        if (cfgResp.ok) {
+          const cfgData = await cfgResp.json();
+          if (typeof cfgData?.requirePhoneVerification === 'boolean') {
+            requirePhoneVerification = cfgData.requirePhoneVerification;
+          }
         }
-      } catch {}
+      } catch {} finally {
+        clearTimeout(cfgTimeout);
+      }
     }
 
     if (!isStorePhoneVerified && requirePhoneVerification) {
@@ -899,12 +934,12 @@ exports.adminGetRestaurants = async (req, res) => {
     const sort = {};
     sort[safeSortBy] = sortOrder === 'asc' ? 1 : -1;
 
-    // Đồng bộ dọn dẹp quán mồ côi khi kết nối MongoDB live (chỉ xóa quán có ownerId thật nhưng user đã bị xóa)
+    // Đồng bộ dọn dẹp quán mồ côi & gắn thông tin chủ quán qua Internal API auth-service (Zero useDb)
     const ownerInfoMap = new Map();
-    if (mongoose.connection && mongoose.connection.readyState === 1 && typeof mongoose.connection.useDb === 'function') {
+    if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
+      const authController = new AbortController();
+      const authTimeout = setTimeout(() => authController.abort(), 8000);
       try {
-        const authDb = mongoose.connection.useDb('auth_db');
-        const usersCol = authDb.collection('users');
         const storesWithOwner = await Restaurant.find({
           ownerId: { $exists: true, $nin: [null, ''] }
         })
@@ -913,38 +948,38 @@ exports.adminGetRestaurants = async (req, res) => {
 
         const rawOwnerIds = [...new Set(storesWithOwner.map((s) => String(s.ownerId).trim()).filter(Boolean))];
         if (rawOwnerIds.length > 0) {
-          const ownerIdFilters = rawOwnerIds.flatMap((oid) =>
-            mongoose.isValidObjectId(oid) ? [oid, new mongoose.Types.ObjectId(oid)] : [oid]
-          );
-          const existingUsers = await usersCol
-            .find({ _id: { $in: ownerIdFilters } }, { projection: { _id: 1, name: 1, email: 1, phone: 1, isActive: 1, phoneVerified: 1 } })
-            .toArray();
-          existingUsers.forEach((u) => {
-            ownerInfoMap.set(String(u._id), {
-              _id: String(u._id),
-              name: u.name,
-              email: u.email,
-              phone: u.phone || '',
-              isActive: u.isActive !== false,
-              phoneVerified: Boolean(u.phoneVerified)
-            });
+          const usersResp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/internal/users/batch`, {
+            method: 'POST',
+            headers: getInternalServiceHeaders(),
+            body: JSON.stringify({ ids: rawOwnerIds }),
+            signal: authTimeout.signal
           });
+          if (usersResp.ok) {
+            const usersJson = await usersResp.json();
+            if (usersJson?.success && usersJson?.users && typeof usersJson.users === 'object') {
+              Object.entries(usersJson.users).forEach(([uid, u]) => {
+                ownerInfoMap.set(String(uid), u);
+              });
 
-          const orphanStores = storesWithOwner.filter((s) => !ownerInfoMap.has(String(s.ownerId).trim()));
-          if (orphanStores.length > 0) {
-            const orphanIds = orphanStores.map((s) => s._id);
-            await Restaurant.deleteMany({ _id: { $in: orphanIds } });
-            await Promise.all(
-              orphanStores.map(async (os) => {
-                await invalidateRestaurantCache(String(os._id));
-                if (os.ownerId) await deleteCache(`store_status:${os.ownerId}`);
-              })
-            );
-            emitStoreUpdate({ event: 'store.deleted', includePublic: true, extra: { deletedIds: orphanIds.map(String) } });
+              const orphanStores = storesWithOwner.filter((s) => !ownerInfoMap.has(String(s.ownerId).trim()));
+              if (orphanStores.length > 0) {
+                const orphanIds = orphanStores.map((s) => s._id);
+                await Restaurant.deleteMany({ _id: { $in: orphanIds } });
+                await Promise.all(
+                  orphanStores.map(async (os) => {
+                    await invalidateRestaurantCache(String(os._id));
+                    if (os.ownerId) await deleteCache(`store_status:${os.ownerId}`);
+                  })
+                );
+                emitStoreUpdate({ event: 'store.deleted', includePublic: true, extra: { deletedIds: orphanIds.map(String) } });
+              }
+            }
           }
         }
       } catch (syncErr) {
-        console.warn('[adminGetRestaurants] Bỏ qua đồng bộ owner auth_db:', syncErr.message);
+        console.warn('[adminGetRestaurants] Bỏ qua đồng bộ owner auth-service:', syncErr.message);
+      } finally {
+        clearTimeout(authTimeout);
       }
     }
 
@@ -1354,6 +1389,7 @@ exports.internalDeleteStoresByOwner = async (req, res) => {
 
     const matchingStores = await Restaurant.find({ $or: orFilters }).select('_id name ownerId');
     const foundIds = matchingStores.map((s) => String(s._id));
+    const foundNames = matchingStores.map((s) => s.name).filter(Boolean);
     if (foundIds.length > 0) {
       await Restaurant.deleteMany({ _id: { $in: foundIds } });
     }
@@ -1371,7 +1407,8 @@ exports.internalDeleteStoresByOwner = async (req, res) => {
     return res.status(200).json({
       success: true,
       deletedCount: allAffectedIds.length,
-      deletedStoreIds: allAffectedIds
+      deletedStoreIds: allAffectedIds,
+      deletedStoreNames: foundNames
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Lỗi xóa quán theo tài khoản: ' + error.message });
@@ -1972,25 +2009,36 @@ exports.syncMyStoreSettlements = async (req, res) => {
     let pendingOrders = [];
     let reviewStats = null;
 
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      // Đọc trực tiếp đơn hàng & đánh giá thật từ order_db và restaurant_db để chống client giả mạo số dư
-      const orderDb = mongoose.connection.useDb('order_db');
-      const ordersCol = orderDb.collection('orders');
+    if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
       const storeIdStr = String(store._id);
-      const storeIdFilters = mongoose.isValidObjectId(storeIdStr)
-        ? [storeIdStr, new mongoose.Types.ObjectId(storeIdStr)]
-        : [storeIdStr];
-
-      const [dbCompleted, dbPending] = await Promise.all([
-        ordersCol.find({ restaurantId: { $in: storeIdFilters }, status: { $in: ['DELIVERED', 'COMPLETED'] } }).toArray(),
-        ordersCol.find({
-          restaurantId: { $in: storeIdFilters },
-          status: { $nin: ['DELIVERED', 'COMPLETED', 'CANCELLED', 'FAILED'] },
-          $nor: [{ paymentMethod: 'VNPAY', paymentStatus: 'UNPAID' }]
-        }).toArray()
-      ]);
-      completedOrders = dbCompleted;
-      pendingOrders = dbPending;
+      const ordController = new AbortController();
+      const ordTimeout = setTimeout(() => ordController.abort(), 12000);
+      try {
+        const ordResp = await fetch(
+          `${getOrderServiceUrl()}/api/v1/orders/internal/by-store/${encodeURIComponent(storeIdStr)}`,
+          {
+            method: 'GET',
+            headers: getInternalServiceHeaders(),
+            signal: ordController.signal
+          }
+        );
+        if (!ordResp.ok) {
+          return res.status(503).json({ success: false, message: 'Không thể lấy dữ liệu đơn hàng từ Order Service.' });
+        }
+        const ordData = await ordResp.json();
+        completedOrders = Array.isArray(ordData?.completedOrders) ? ordData.completedOrders : [];
+        pendingOrders = Array.isArray(ordData?.pendingOrders) ? ordData.pendingOrders : [];
+      } catch (fetchErr) {
+        if (process.env.NODE_ENV === 'test') {
+          completedOrders = Array.isArray(req.body?.completedOrders) ? req.body.completedOrders : [];
+          pendingOrders = Array.isArray(req.body?.pendingOrders) ? req.body.pendingOrders : [];
+          reviewStats = req.body?.reviewStats || null;
+        } else {
+          return res.status(503).json({ success: false, message: 'Order Service tạm thời chưa phản hồi để đồng bộ ví.' });
+        }
+      } finally {
+        clearTimeout(ordTimeout);
+      }
     } else if (process.env.NODE_ENV === 'test') {
       completedOrders = Array.isArray(req.body?.completedOrders) ? req.body.completedOrders : [];
       pendingOrders = Array.isArray(req.body?.pendingOrders) ? req.body.pendingOrders : [];
@@ -2156,5 +2204,76 @@ exports.adminGrantWallet = async (req, res) => {
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Lỗi tặng tiền cho quán: ' + error.message });
+  }
+};
+
+// =============================================================================
+// INTERNAL SERVICE-TO-SERVICE ENDPOINTS CHO RESTAURANT SERVICE (ZERO useDb)
+// =============================================================================
+
+// 16.1 Internal: Lấy thông tin chi tiết & menu của 1 quán (GET /api/v1/stores/internal/:id)
+exports.internalGetStoreById = async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ success: false, message: 'Thiếu ID cửa hàng' });
+    let store = null;
+    try {
+      store = await Restaurant.findById(id).lean();
+    } catch (castErr) {
+      if (castErr.name === 'CastError') return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng' });
+      throw castErr;
+    }
+    if (!store) return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng' });
+    return res.status(200).json({ success: true, data: store });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 16.2 Internal: Kiểm tra userId có phải Chủ quán của restaurantId (GET /api/v1/stores/internal/owner-check)
+exports.internalCheckStoreOwner = async (req, res) => {
+  try {
+    const restaurantId = String(req.query?.restaurantId || '').trim();
+    const userId = String(req.query?.userId || '').trim();
+    if (!restaurantId || !userId) {
+      return res.status(200).json({ success: true, isOwner: false });
+    }
+    let matched = null;
+    try {
+      matched = await Restaurant.findOne({ _id: restaurantId, ownerId: userId }).select('_id ownerId').lean();
+    } catch (castErr) {
+      if (castErr.name === 'CastError') matched = null;
+      else throw castErr;
+    }
+    return res.status(200).json({ success: true, isOwner: Boolean(matched) });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 16.3 Internal: Tra cứu danh sách quán theo danh sách ownerId / email (POST /api/v1/stores/internal/by-owners)
+exports.internalGetStoresByOwners = async (req, res) => {
+  try {
+    const userIds = Array.isArray(req.body?.userIds)
+      ? req.body.userIds.map((id) => String(id).trim()).filter(Boolean)
+      : [];
+    const emails = Array.isArray(req.body?.emails)
+      ? req.body.emails.map((e) => String(e).toLowerCase().trim()).filter(Boolean)
+      : [];
+    if (userIds.length === 0 && emails.length === 0) {
+      return res.status(200).json({ success: true, stores: [] });
+    }
+
+    const orFilters = [];
+    if (userIds.length > 0) orFilters.push({ ownerId: { $in: userIds } });
+    if (emails.length > 0) orFilters.push({ repEmail: { $in: emails }, ownerId: { $in: [null, ''] } });
+
+    const stores = await Restaurant.find({ $or: orFilters })
+      .select('_id name status phone repPhone repEmail ownerId city')
+      .lean();
+
+    return res.status(200).json({ success: true, stores: stores || [] });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
   }
 };

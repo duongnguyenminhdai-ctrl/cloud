@@ -268,4 +268,31 @@ router.get(
   checkInController.verifyGiam30kEligibility
 );
 
+// -----------------------------------------------------------------------------
+// API NỘI BỘ LIÊN DỊCH VỤ (KHÔNG DÙNG TRUY VẤN CHÉO DATABASE)
+// -----------------------------------------------------------------------------
+router.post(
+  ['/internal/coins/deduct', '/auth/internal/coins/deduct', '/api/v1/auth/internal/coins/deduct'],
+  verifyInternalServiceOrAdmin,
+  authController.internalDeductCoins
+);
+
+router.post(
+  ['/internal/users/batch', '/auth/internal/users/batch', '/api/v1/auth/internal/users/batch'],
+  verifyInternalServiceOrAdmin,
+  authController.internalGetUsersBatch
+);
+
+router.get(
+  ['/internal/config/phone-verification', '/auth/internal/config/phone-verification', '/api/v1/auth/internal/config/phone-verification'],
+  verifyInternalServiceOrAdmin,
+  authController.internalGetPhoneVerificationConfig
+);
+
+router.post(
+  ['/internal/users/:id/store-sync', '/auth/internal/users/:id/store-sync', '/api/v1/auth/internal/users/:id/store-sync'],
+  verifyInternalServiceOrAdmin,
+  authController.internalSyncUserStoreState
+);
+
 module.exports = router;

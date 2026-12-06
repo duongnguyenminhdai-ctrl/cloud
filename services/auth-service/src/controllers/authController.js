@@ -44,30 +44,33 @@ function getRestaurantInternalUrl() {
 }
 
 async function callRestaurantInternal(method, routePath, body = null) {
-  if (process.env.NODE_ENV === 'test') return null;
-  const internalKey =
+  const internalKey = (
     process.env.INTERNAL_SERVICE_SECRET ||
+    process.env.INTERNAL_API_SECRET ||
     process.env.JWT_SECRET ||
-    '';
-  if (!internalKey) return null;
+    (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  if (!internalKey || typeof fetch !== 'function') return null;
 
+  const timeoutMs = process.env.NODE_ENV === 'test' ? 2000 : 12000;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 4500);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetch(`${getRestaurantInternalUrl()}${routePath}`, {
       method,
       headers: {
         'Content-Type': 'application/json',
-        'x-internal-service-key': internalKey
+        'x-internal-service-key': internalKey,
+        'x-internal-secret': internalKey
       },
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal
     });
-    if (resp.ok) {
+    if (resp && resp.ok) {
       return await resp.json();
     }
   } catch {
-    // Non-blocking: direct MongoDB cluster sync đã xử lý đồng bộ dữ liệu chính
+    // Graceful fallback khi restaurant-service chưa sẵn sàng hoặc đang cold start
   } finally {
     clearTimeout(timeoutId);
   }
@@ -75,30 +78,21 @@ async function callRestaurantInternal(method, routePath, body = null) {
 }
 
 async function syncOwnerStoresInDb(userId, patch = {}) {
-  if (!userId || !mongoose.connection || mongoose.connection.readyState !== 1 || typeof mongoose.connection.useDb !== 'function') {
-    return { synced: false };
-  }
-  try {
-    const restDb = mongoose.connection.useDb('restaurant_db');
-    const restCol = restDb.collection('restaurants');
-    const cleanId = String(userId).trim();
-    const updateSet = {};
-    if (patch.name) updateSet.representativeName = String(patch.name).trim();
-    if (patch.email) updateSet.repEmail = String(patch.email).toLowerCase().trim();
-    if (patch.phone) updateSet.repPhone = String(patch.phone).trim();
-    if (Object.keys(updateSet).length > 0) {
-      await restCol.updateMany({ ownerId: cleanId }, { $set: updateSet });
-    }
-    if (patch.phone) {
-      await restCol.updateMany(
-        { ownerId: cleanId, $or: [{ phone: { $exists: false } }, { phone: null }, { phone: '' }] },
-        { $set: { phone: String(patch.phone).trim() } }
-      );
-    }
-    return { synced: true };
-  } catch {
-    return { synced: false };
-  }
+  if (!userId) return { synced: false };
+  const cleanId = String(userId).trim();
+  if (!cleanId) return { synced: false };
+  const payload = {};
+  if (patch.name) payload.name = String(patch.name).trim();
+  if (patch.email) payload.email = String(patch.email).toLowerCase().trim();
+  if (patch.phone) payload.phone = String(patch.phone).trim();
+  if (Object.keys(payload).length === 0) return { synced: false };
+
+  const res = await callRestaurantInternal(
+    'POST',
+    `/api/v1/stores/internal/sync-owner/${encodeURIComponent(cleanId)}`,
+    payload
+  );
+  return { synced: Boolean(res?.synced) };
 }
 
 // Chuẩn hóa thông tin user trả về cho Client
@@ -986,60 +980,51 @@ exports.adminGetUsers = async (req, res) => {
       User.countDocuments(query)
     ]);
 
-    // Đối chiếu trực tiếp với restaurant_db để đồng bộ chính xác linkedStore & has_store
+    // Đối chiếu qua Internal HTTP API sang restaurant-service để đồng bộ chính xác linkedStore & has_store
     let enrichedUsers = users.map((u) => (typeof u.toObject === 'function' ? u.toObject() : { ...u }));
-    if (mongoose.connection && mongoose.connection.readyState === 1 && typeof mongoose.connection.useDb === 'function' && enrichedUsers.length > 0) {
+    if (enrichedUsers.length > 0) {
       try {
-        const restDb = mongoose.connection.useDb('restaurant_db');
-        const restCol = restDb.collection('restaurants');
         const userIds = enrichedUsers.map((u) => String(u._id));
         const userEmails = enrichedUsers.map((u) => String(u.email || '').toLowerCase().trim()).filter(Boolean);
-        const relatedStores = await restCol
-          .find(
-            {
-              $or: [
-                { ownerId: { $in: userIds } },
-                ...(userEmails.length > 0
-                  ? [{ repEmail: { $in: userEmails }, ownerId: { $in: [null, ''] } }]
-                  : [])
-              ]
-            },
-            { projection: { _id: 1, name: 1, status: 1, phone: 1, repPhone: 1, repEmail: 1, ownerId: 1, city: 1 } }
-          )
-          .toArray();
-
-        const storeByOwnerId = new Map();
-        const storeByEmail = new Map();
-        relatedStores.forEach((st) => {
-          const summary = {
-            _id: String(st._id),
-            name: st.name,
-            status: st.status,
-            phone: st.phone || '',
-            repPhone: st.repPhone || '',
-            city: st.city || ''
-          };
-          if (st.ownerId) storeByOwnerId.set(String(st.ownerId), summary);
-          if (st.repEmail && !st.ownerId) storeByEmail.set(String(st.repEmail).toLowerCase().trim(), summary);
+        const storeRes = await callRestaurantInternal('POST', '/api/v1/stores/internal/by-owners', {
+          userIds,
+          emails: userEmails
         });
 
-        const healOps = [];
-        enrichedUsers = enrichedUsers.map((u) => {
-          const uid = String(u._id);
-          const uEmail = String(u.email || '').toLowerCase().trim();
-          const linkedStore = storeByOwnerId.get(uid) || storeByEmail.get(uEmail) || null;
-          const actualHasStore = Boolean(linkedStore);
-          if (Boolean(u.has_store) !== actualHasStore) {
-            healOps.push(User.updateOne({ _id: u._id }, { $set: { has_store: actualHasStore } }).catch(() => {}));
+        if (storeRes?.success && Array.isArray(storeRes.stores)) {
+          const storeByOwnerId = new Map();
+          const storeByEmail = new Map();
+          storeRes.stores.forEach((st) => {
+            const summary = {
+              _id: String(st._id),
+              name: st.name,
+              status: st.status,
+              phone: st.phone || '',
+              repPhone: st.repPhone || '',
+              city: st.city || ''
+            };
+            if (st.ownerId) storeByOwnerId.set(String(st.ownerId), summary);
+            if (st.repEmail && !st.ownerId) storeByEmail.set(String(st.repEmail).toLowerCase().trim(), summary);
+          });
+
+          const healOps = [];
+          enrichedUsers = enrichedUsers.map((u) => {
+            const uid = String(u._id);
+            const uEmail = String(u.email || '').toLowerCase().trim();
+            const linkedStore = storeByOwnerId.get(uid) || storeByEmail.get(uEmail) || null;
+            const actualHasStore = Boolean(linkedStore);
+            if (Boolean(u.has_store) !== actualHasStore) {
+              healOps.push(User.updateOne({ _id: u._id }, { $set: { has_store: actualHasStore } }).catch(() => {}));
+            }
+            return {
+              ...u,
+              has_store: actualHasStore,
+              linkedStore
+            };
+          });
+          if (healOps.length > 0) {
+            Promise.all(healOps).catch(() => {});
           }
-          return {
-            ...u,
-            has_store: actualHasStore,
-            linkedStore
-          };
-        });
-        if (healOps.length > 0) {
-          Promise.all(healOps).catch(() => {});
         }
       } catch (syncErr) {
         console.warn('[adminGetUsers] Bỏ qua đồng bộ linkedStore:', syncErr.message);
@@ -1128,41 +1113,14 @@ exports.adminDeleteUser = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản cần xóa.' });
     }
 
-    let deletedStoreIds = [];
-    let deletedStoreNames = [];
-    if (mongoose.connection && mongoose.connection.readyState === 1 && typeof mongoose.connection.useDb === 'function') {
-      try {
-        const restDb = mongoose.connection.useDb('restaurant_db');
-        const restCol = restDb.collection('restaurants');
-        const cleanId = String(user._id || id).trim();
-        const ownerIdMatches = [cleanId];
-        if (mongoose.isValidObjectId(cleanId)) {
-          ownerIdMatches.push(new mongoose.Types.ObjectId(cleanId));
-        }
-        const storeQuery = {
-          $or: [
-            { ownerId: { $in: ownerIdMatches } },
-            ...(user.email
-              ? [{ repEmail: String(user.email).toLowerCase().trim(), ownerId: { $in: [null, '', cleanId] } }]
-              : [])
-          ]
-        };
-        const ownedStores = await restCol.find(storeQuery, { projection: { _id: 1, name: 1 } }).toArray();
-        if (ownedStores.length > 0) {
-          deletedStoreIds = ownedStores.map((s) => String(s._id));
-          deletedStoreNames = ownedStores.map((s) => s.name).filter(Boolean);
-          await restCol.deleteMany({ _id: { $in: ownedStores.map((s) => s._id) } });
-        }
-      } catch (cascadeErr) {
-        console.warn('[adminDeleteUser] Lỗi xóa nhà hàng liên kết trong restaurant_db:', cascadeErr.message);
-      }
-    }
-
-    // Thông báo restaurant-service xóa nốt nếu cần, xóa Redis cache và phát SSE store.deleted
-    await callRestaurantInternal('DELETE', `/api/v1/stores/internal/by-owner/${String(user._id || id)}`, {
-      email: user.email,
-      deletedStoreIds
-    });
+    // Gọi Internal HTTP API sang restaurant-service để xóa nhà hàng liên kết, xóa Redis cache và phát SSE store.deleted
+    const cascadeRes = await callRestaurantInternal(
+      'DELETE',
+      `/api/v1/stores/internal/by-owner/${encodeURIComponent(String(user._id || id))}`,
+      { email: user.email }
+    );
+    const deletedStoreIds = Array.isArray(cascadeRes?.deletedStoreIds) ? cascadeRes.deletedStoreIds : [];
+    const deletedStoreNames = Array.isArray(cascadeRes?.deletedStoreNames) ? cascadeRes.deletedStoreNames : [];
 
     return res.status(200).json({
       success: true,
@@ -1985,5 +1943,118 @@ exports.deleteAddress = async (req, res) => {
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Lỗi xóa địa chỉ: ' + error.message });
+  }
+};
+
+// =============================================================================
+// INTERNAL SERVICE-TO-SERVICE ENDPOINTS (DATABASE-PER-SERVICE ISOLATION)
+// =============================================================================
+
+// Trừ Xu nguyên tử khi tạo đơn hàng / đơn nhóm (POST /api/v1/auth/internal/coins/deduct)
+exports.internalDeductCoins = async (req, res) => {
+  try {
+    const { userId, amount } = req.body || {};
+    const parsedAmount = Math.round(Number(amount) || 0);
+    if (!userId || parsedAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Thiếu userId hoặc số Xu cần trừ không hợp lệ.'
+      });
+    }
+
+    const updated = await User.findOneAndUpdate(
+      { _id: userId, coins: { $gte: parsedAmount } },
+      { $inc: { coins: -parsedAmount } },
+      { new: true }
+    );
+
+    if (!updated) {
+      return res.status(400).json({
+        success: false,
+        message: 'Số dư Xu FoodFast không đủ để áp dụng giảm giá cho đơn hàng này.'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      deducted: parsedAmount,
+      coins: Number(updated.coins) || 0
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi trừ Xu nội bộ: ' + error.message });
+  }
+};
+
+// Tra cứu thông tin cơ bản danh sách User theo mảng ID (POST /api/v1/auth/internal/users/batch)
+exports.internalGetUsersBatch = async (req, res) => {
+  try {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const validIds = [...new Set(rawIds.map((id) => String(id).trim()).filter((id) => mongoose.isValidObjectId(id)))];
+    if (validIds.length === 0) {
+      return res.status(200).json({ success: true, users: {} });
+    }
+
+    const users = await User.find({ _id: { $in: validIds } })
+      .select('_id name email phone isActive phoneVerified')
+      .lean();
+
+    const usersMap = {};
+    (users || []).forEach((u) => {
+      usersMap[String(u._id)] = {
+        _id: String(u._id),
+        name: u.name,
+        email: u.email,
+        phone: u.phone || '',
+        isActive: u.isActive !== false,
+        phoneVerified: Boolean(u.phoneVerified)
+      };
+    });
+
+    return res.status(200).json({ success: true, users: usersMap });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi tra cứu user nội bộ: ' + error.message });
+  }
+};
+
+// Lấy cấu hình bật/tắt xác minh SĐT (GET /api/v1/auth/internal/config/phone-verification)
+exports.internalGetPhoneVerificationConfig = async (req, res) => {
+  try {
+    const requirePhoneVerification = await getPhoneVerificationSetting();
+    return res.status(200).json({ success: true, requirePhoneVerification });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Đồng bộ trạng thái cửa hàng (has_store, store_id, phone) từ restaurant-service về user (POST /api/v1/auth/internal/users/:id/store-sync)
+exports.internalSyncUserStoreState = async (req, res) => {
+  try {
+    const userId = String(req.params.id || '').trim();
+    const { patch = {}, onlySetPhoneIfEmpty = false } = req.body || {};
+    if (!userId) {
+      return res.status(400).json({ success: false, message: 'Thiếu userId cần đồng bộ.' });
+    }
+
+    const { phone, ...restPatch } = patch || {};
+    const allowedSet = {};
+    if (typeof restPatch.has_store === 'boolean') allowedSet.has_store = restPatch.has_store;
+    if (restPatch.store_id !== undefined) allowedSet.store_id = restPatch.store_id;
+    if (restPatch.role && ['USER', 'CUSTOMER', 'MERCHANT'].includes(String(restPatch.role).toUpperCase())) {
+      allowedSet.role = String(restPatch.role).toUpperCase();
+    }
+
+    if (Object.keys(allowedSet).length > 0) {
+      await User.updateOne({ _id: userId }, { $set: allowedSet });
+    }
+    if (phone) {
+      const phoneQuery = onlySetPhoneIfEmpty
+        ? { _id: userId, $or: [{ phone: { $exists: false } }, { phone: null }, { phone: '' }] }
+        : { _id: userId };
+      await User.updateOne(phoneQuery, { $set: { phone: String(phone).trim() } });
+    }
+
+    return res.status(200).json({ success: true, synced: true });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi đồng bộ user từ store: ' + error.message });
   }
 };

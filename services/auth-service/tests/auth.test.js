@@ -273,27 +273,27 @@ describe('Auth Service - Unit Tests (Jest + Supertest)', () => {
   // f. Test Admin Delete User Cascade & User <-> Store Sync
   // ---------------------------------------------------------------------------
   describe('Admin User <-> Restaurant Sync & Cascade Delete', () => {
-    it('DELETE /api/v1/auth/admin/users/:id tự động xóa nhà hàng liên kết trong restaurant_db', async () => {
-      const mongoose = require('mongoose');
+    const originalFetch = global.fetch;
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    it('DELETE /api/v1/auth/admin/users/:id gọi Internal HTTP API sang restaurant-service để xóa nhà hàng liên kết (Zero useDb)', async () => {
       const jwt = require('jsonwebtoken');
       const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
 
-      const mockFindStores = jest.fn().mockReturnValue({
-        toArray: jest.fn().mockResolvedValue([
-          { _id: '65f999999999999999999991', name: 'Quán Chè Liên Kết' }
-        ])
-      });
-      const mockDeleteManyStores = jest.fn().mockResolvedValue({ deletedCount: 1 });
-      const prevReadyState = mongoose.connection.readyState;
-      const prevUseDb = mongoose.connection.useDb;
-
-      mongoose.connection.readyState = 1;
-      mongoose.connection.useDb = jest.fn().mockReturnValue({
-        collection: jest.fn().mockReturnValue({
-          find: mockFindStores,
-          deleteMany: mockDeleteManyStores
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          deletedCount: 1,
+          deletedStoreIds: ['65f999999999999999999991'],
+          deletedStoreNames: ['Quán Chè Liên Kết']
         })
       });
+
       User.findById = jest.fn().mockReturnValue({
         select: jest.fn().mockReturnValue({
           lean: jest.fn().mockResolvedValue({
@@ -309,27 +309,22 @@ describe('Auth Service - Unit Tests (Jest + Supertest)', () => {
         email: 'owner@foodfast.vn'
       });
 
-      try {
-        const adminToken = jwt.sign({ userId: 'admin_master_1', role: 'ADMIN' }, JWT_SECRET);
-        const res = await request(app)
-          .delete('/api/v1/auth/admin/users/65f111111111111111111111')
-          .set('Authorization', `Bearer ${adminToken}`);
+      const adminToken = jwt.sign({ userId: 'admin_master_1', role: 'ADMIN' }, JWT_SECRET);
+      const res = await request(app)
+        .delete('/api/v1/auth/admin/users/65f111111111111111111111')
+        .set('Authorization', `Bearer ${adminToken}`);
 
-        expect(res.statusCode).toBe(200);
-        expect(res.body.success).toBe(true);
-        expect(res.body.deletedStoreCount).toBe(1);
-        expect(res.body.deletedStoreIds).toEqual(['65f999999999999999999991']);
-        expect(mockDeleteManyStores).toHaveBeenCalledWith({
-          _id: { $in: ['65f999999999999999999991'] }
-        });
-      } finally {
-        mongoose.connection.readyState = prevReadyState;
-        mongoose.connection.useDb = prevUseDb;
-      }
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.deletedStoreCount).toBe(1);
+      expect(res.body.deletedStoreIds).toEqual(['65f999999999999999999991']);
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/stores/internal/by-owner/65f111111111111111111111'),
+        expect.objectContaining({ method: 'DELETE' })
+      );
     });
 
-    it('GET /api/v1/auth/admin/users trả về linkedStore đồng bộ từ restaurant_db', async () => {
-      const mongoose = require('mongoose');
+    it('GET /api/v1/auth/admin/users trả về linkedStore đồng bộ qua Internal HTTP API từ restaurant-service', async () => {
       const jwt = require('jsonwebtoken');
       const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
 
@@ -363,45 +358,38 @@ describe('Auth Service - Unit Tests (Jest + Supertest)', () => {
       User.countDocuments = jest.fn().mockResolvedValue(1);
       User.updateOne = jest.fn().mockResolvedValue({ modifiedCount: 1 });
 
-      const prevReadyState = mongoose.connection.readyState;
-      const prevUseDb = mongoose.connection.useDb;
-      mongoose.connection.readyState = 1;
-      mongoose.connection.useDb = jest.fn().mockReturnValue({
-        collection: jest.fn().mockReturnValue({
-          find: jest.fn().mockReturnValue({
-            toArray: jest.fn().mockResolvedValue([
-              {
-                _id: 'store_sync_1',
-                name: 'Quán Cơm A',
-                status: 'ACTIVE',
-                ownerId: 'user_sync_1',
-                phone: '0901234567',
-                city: 'TP. Hồ Chí Minh'
-              }
-            ])
-          })
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          stores: [
+            {
+              _id: 'store_sync_1',
+              name: 'Quán Cơm A',
+              status: 'ACTIVE',
+              ownerId: 'user_sync_1',
+              phone: '0901234567',
+              city: 'TP. Hồ Chí Minh'
+            }
+          ]
         })
       });
 
-      try {
-        const adminToken = jwt.sign({ userId: 'admin_master_1', role: 'ADMIN' }, JWT_SECRET);
-        const res = await request(app)
-          .get('/api/v1/auth/admin/users')
-          .set('Authorization', `Bearer ${adminToken}`);
+      const adminToken = jwt.sign({ userId: 'admin_master_1', role: 'ADMIN' }, JWT_SECRET);
+      const res = await request(app)
+        .get('/api/v1/auth/admin/users')
+        .set('Authorization', `Bearer ${adminToken}`);
 
-        expect(res.statusCode).toBe(200);
-        expect(res.body.data[0].has_store).toBe(true);
-        expect(res.body.data[0].linkedStore).toEqual(
-          expect.objectContaining({
-            _id: 'store_sync_1',
-            name: 'Quán Cơm A',
-            status: 'ACTIVE'
-          })
-        );
-      } finally {
-        mongoose.connection.readyState = prevReadyState;
-        mongoose.connection.useDb = prevUseDb;
-      }
+      expect(res.statusCode).toBe(200);
+      expect(res.body.data[0].has_store).toBe(true);
+      expect(res.body.data[0].linkedStore).toEqual(
+        expect.objectContaining({
+          _id: 'store_sync_1',
+          name: 'Quán Cơm A',
+          status: 'ACTIVE'
+        })
+      );
     });
   });
 });

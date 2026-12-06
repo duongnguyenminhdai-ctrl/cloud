@@ -9,6 +9,7 @@ const JWT_SECRET =
 
 const INTERNAL_SERVICE_SECRET =
   process.env.INTERNAL_SERVICE_SECRET ||
+  process.env.INTERNAL_API_SECRET ||
   process.env.JWT_SECRET ||
   (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '');
 
@@ -119,8 +120,11 @@ const requireAdmin = (req, res, next) => {
  * Cho phép cuộc gọi nội bộ giữa các microservice (x-internal-service-key) hoặc ADMIN JWT
  */
 const verifyInternalServiceOrAdmin = (req, res, next) => {
-  const serviceKey = req.headers['x-internal-service-key'];
-  if (safeCompareSecret(serviceKey, INTERNAL_SERVICE_SECRET)) {
+  const serviceKey = req.headers['x-internal-service-key'] || req.headers['x-internal-secret'];
+  if (
+    safeCompareSecret(serviceKey, INTERNAL_SERVICE_SECRET) ||
+    safeCompareSecret(serviceKey, JWT_SECRET)
+  ) {
     req.isInternalService = true;
     return next();
   }

@@ -1,25 +1,40 @@
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
-const mongoose = require('mongoose');
 
 const JWT_SECRET =
   process.env.JWT_SECRET ||
   (process.env.NODE_ENV === 'test' ? 'super_secret_jwt_key_123' : '');
 const INTERNAL_SERVICE_SECRET =
   process.env.INTERNAL_SERVICE_SECRET ||
+  process.env.INTERNAL_API_SECRET ||
   JWT_SECRET ||
   (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '');
 
+const liveRevokeCache = new Map();
+const LIVE_REVOKE_CACHE_TTL_MS = 10000;
+
+function getAuthServiceUrl() {
+  return String(
+    process.env.AUTH_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        : 'http://localhost:3005')
+  ).replace(/\/+$/, '');
+}
+
 function safeCompareSecret(provided, expected) {
   if (!provided || !expected || typeof provided !== 'string') return false;
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
+  const a = Buffer.from(provided.trim(), 'utf8');
+  const b = Buffer.from(expected.trim(), 'utf8');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 const verifyInternalService = (req, res, next) => {
-  const serviceKey = req.headers['x-internal-service-key'];
-  if (safeCompareSecret(serviceKey, INTERNAL_SERVICE_SECRET)) {
+  const serviceKey = req.headers['x-internal-service-key'] || req.headers['x-internal-secret'];
+  if (
+    safeCompareSecret(serviceKey, INTERNAL_SERVICE_SECRET) ||
+    safeCompareSecret(serviceKey, JWT_SECRET)
+  ) {
     req.isInternalService = true;
     return next();
   }
@@ -39,34 +54,51 @@ function extractToken(req) {
   return null;
 }
 
-async function checkLiveUserRevocation(decoded) {
-  if (!mongoose.connection || mongoose.connection.readyState !== 1 || !decoded?.userId) {
+/**
+ * Kiểm tra trạng thái hoạt động & tokenVersion thông qua Internal/Auth API (không truy vấn chéo auth_db)
+ */
+async function checkLiveUserRevocation(token, decoded) {
+  if (process.env.NODE_ENV === 'test' || !token || !decoded?.userId) {
     return { ok: true };
   }
+  const cacheKey = crypto.createHash('sha256').update(token).digest('hex');
+  const cached = liveRevokeCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.result;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5000);
   try {
-    const authDb = mongoose.connection.useDb('auth_db');
-    const usersCol = authDb.collection('users');
-    const queryId = mongoose.isValidObjectId(decoded.userId)
-      ? new mongoose.Types.ObjectId(decoded.userId)
-      : decoded.userId;
-    const dbUser = await usersCol.findOne(
-      { _id: queryId },
-      { projection: { isActive: 1, tokenVersion: 1 } }
-    );
-    if (!dbUser) {
-      return { ok: false, status: 401, message: 'Tài khoản không tồn tại hoặc đã bị xóa.' };
+    const resp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/verify`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      signal: controller.signal
+    });
+    if (resp.status === 401 || resp.status === 403 || resp.status === 404) {
+      let msg = 'Phiên đăng nhập không còn hiệu lực. Vui lòng đăng nhập lại.';
+      try {
+        const errBody = await resp.json();
+        if (errBody?.message) msg = errBody.message;
+      } catch {}
+      const failRes = { ok: false, status: resp.status === 403 ? 403 : 401, message: msg };
+      if (liveRevokeCache.size > 500) liveRevokeCache.clear();
+      liveRevokeCache.set(cacheKey, { result: failRes, expiresAt: Date.now() + LIVE_REVOKE_CACHE_TTL_MS });
+      return failRes;
     }
-    if (dbUser.isActive === false) {
-      return { ok: false, status: 403, message: 'Tài khoản đã bị vô hiệu hóa.' };
-    }
-    if (
-      decoded.tokenVersion !== undefined &&
-      Number(decoded.tokenVersion) !== Number(dbUser.tokenVersion || 0)
-    ) {
-      return { ok: false, status: 401, message: 'Phiên đăng nhập đã bị thu hồi. Vui lòng đăng nhập lại.' };
+    if (resp.ok) {
+      const okRes = { ok: true };
+      if (liveRevokeCache.size > 500) liveRevokeCache.clear();
+      liveRevokeCache.set(cacheKey, { result: okRes, expiresAt: Date.now() + LIVE_REVOKE_CACHE_TTL_MS });
+      return okRes;
     }
   } catch {
-    // Fallback an toàn nếu useDb không khả dụng
+    // Fail-open khi auth-service đang cold start; chữ ký JWT & hạn exp đã được verify ở trên
+  } finally {
+    clearTimeout(timeoutId);
   }
   return { ok: true };
 }
@@ -93,7 +125,7 @@ const verifyToken = async (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
-    const liveCheck = await checkLiveUserRevocation(decoded);
+    const liveCheck = await checkLiveUserRevocation(token, decoded);
     if (!liveCheck.ok) {
       return res.status(liveCheck.status).json({
         success: false,
@@ -105,39 +137,36 @@ const verifyToken = async (req, res, next) => {
   } catch (error) {
     return res.status(401).json({
       success: false,
-      message: 'Token không hợp lệ hoặc đã hết hạn: ' + error.message
+      message: 'Token không hợp lệ hoặc đã hết hạn.'
     });
   }
 };
 
 /**
- * Middleware xác thực tùy chọn: nếu có Bearer JWT hợp lệ thì gắn req.user, không có thì tiếp tục
+ * Middleware xác thực JWT tùy chọn (dùng cho public endpoints có phân tách dữ liệu cá nhân)
  */
-const optionalAuth = async (req, res, next) => {
+const optionalAuth = (req, res, next) => {
+  if (!JWT_SECRET) return next();
   const token = extractToken(req);
-  if (!token || !JWT_SECRET) {
-    return next();
-  }
-  try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const liveCheck = await checkLiveUserRevocation(decoded);
-    if (liveCheck.ok) {
-      req.user = decoded;
+  if (token) {
+    try {
+      req.user = jwt.verify(token, JWT_SECRET);
+    } catch {
+      // Bỏ qua token không hợp lệ ở route công khai
     }
-  } catch {
-    // Bỏ qua token không hợp lệ trên route public
   }
   next();
 };
 
 /**
- * Middleware chỉ cho phép Quản trị viên (ADMIN) truy cập
+ * Middleware phân quyền Quản trị viên (ADMIN)
  */
 const requireAdmin = (req, res, next) => {
-  if (!req.user || req.user.role !== 'ADMIN') {
+  const role = String(req.user?.role || req.user?.userRole || '').toUpperCase();
+  if (!req.user || role !== 'ADMIN') {
     return res.status(403).json({
       success: false,
-      message: 'Quyền truy cập bị từ chối. Chỉ dành riêng cho Quản trị viên (ADMIN).'
+      message: 'Quyền truy cập bị từ chối. Chỉ Quản trị viên (ADMIN) mới được phép.'
     });
   }
   next();
@@ -151,4 +180,3 @@ module.exports = {
   JWT_SECRET,
   INTERNAL_SERVICE_SECRET
 };
-

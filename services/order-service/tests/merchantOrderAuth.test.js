@@ -1,5 +1,4 @@
 const request = require('supertest');
-const mongoose = require('mongoose');
 const crypto = require('crypto');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
@@ -28,7 +27,7 @@ const { publishEvent, DEFAULT_EXCHANGE } = require('../src/rabbitmq');
 const Order = require('../src/models/Order');
 const app = require('../app');
 
-describe('Order Status & Modify Authorization for Store Owners Only', () => {
+describe('Order Status & Modify Authorization for Store Owners Only (HTTP Internal API)', () => {
   const storeId = '65f000111222333444555666';
   const ownerId = 'owner_user_1';
   const outsiderId = 'customer_user_3';
@@ -36,24 +35,37 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
   const ownerToken = signTestJwt({ userId: ownerId, role: 'CUSTOMER' });
   const outsiderToken = signTestJwt({ userId: outsiderId, role: 'USER' });
 
-  const mockRestaurantFindOne = jest.fn();
-  const mockUserFindOneAndUpdate = jest.fn().mockResolvedValue({ value: { coins: 5000 } });
+  const originalFetch = global.fetch;
+  let mockIsStoreOwner = false;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mongoose.connection.readyState = 1;
-    mongoose.connection.useDb = jest.fn().mockReturnValue({
-      collection: jest.fn((name) => {
-        if (name === 'users') {
-          return { findOneAndUpdate: mockUserFindOneAndUpdate };
-        }
-        return { findOne: mockRestaurantFindOne };
-      })
+    mockIsStoreOwner = false;
+    global.fetch = jest.fn(async (url) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/api/v1/stores/internal/owner-check')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isOwner: mockIsStoreOwner && urlStr.includes(`userId=${encodeURIComponent(ownerId)}`)
+          })
+        };
+      }
+      if (urlStr.includes('/api/v1/auth/coins/reward')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, coins: 5000 })
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
     });
   });
 
   afterAll(() => {
-    mongoose.connection.readyState = 0;
+    global.fetch = originalFetch;
   });
 
   it('Chủ quán (dù JWT mang role CUSTOMER/USER) cập nhật đơn sang PREPARING và FINDING_DRIVER thành công', async () => {
@@ -66,11 +78,7 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
       save: jest.fn().mockResolvedValue(true)
     };
     Order.findById.mockResolvedValue(orderDoc);
-    mockRestaurantFindOne.mockImplementation((query) => {
-      const andList = query?.$and || [];
-      const hasOwnerMatch = andList.some((c) => c && c.ownerId === ownerId);
-      return Promise.resolve(hasOwnerMatch ? { _id: storeId, ownerId } : null);
-    });
+    mockIsStoreOwner = true;
 
     const resPrep = await request(app)
       .put('/api/v1/orders/ord_test_1/status')
@@ -97,7 +105,7 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
       save: jest.fn().mockResolvedValue(true)
     };
     Order.findById.mockResolvedValue(orderDoc);
-    mockRestaurantFindOne.mockResolvedValue(null);
+    mockIsStoreOwner = false;
 
     const resStatus = await request(app)
       .put('/api/v1/orders/ord_test_2/status')
@@ -129,7 +137,7 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
       save: jest.fn().mockResolvedValue(true)
     };
     Order.findById.mockResolvedValue(orderDoc);
-    mockRestaurantFindOne.mockResolvedValue({ _id: storeId, ownerId });
+    mockIsStoreOwner = true;
 
     const resModify = await request(app)
       .put('/api/v1/orders/ord_test_3/modify')
@@ -158,7 +166,7 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
       save: jest.fn().mockResolvedValue(true)
     };
     Order.findById.mockResolvedValue(orderDoc);
-    mockRestaurantFindOne.mockResolvedValue({ _id: storeId, ownerId });
+    mockIsStoreOwner = true;
 
     const res = await request(app)
       .put('/api/v1/orders/ord_ready_1/status')
@@ -177,7 +185,7 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
     );
   });
 
-  it('Khách hàng hủy đơn khi PENDING được hoàn Xu và phát order.cancelled; bị chặn 400 nếu quán đã PREPARING', async () => {
+  it('Khách hàng hủy đơn khi PENDING được hoàn Xu qua auth-service API và phát order.cancelled; bị chặn 400 nếu quán đã PREPARING', async () => {
     const pendingOrder = {
       _id: 'ord_cancel_cust_1',
       restaurantId: storeId,
@@ -191,7 +199,7 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
       save: jest.fn().mockResolvedValue(true)
     };
     Order.findById.mockResolvedValue(pendingOrder);
-    mockRestaurantFindOne.mockResolvedValue(null);
+    mockIsStoreOwner = false;
 
     const okRes = await request(app)
       .put('/api/v1/orders/ord_cancel_cust_1/status')
@@ -203,10 +211,9 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
     expect(pendingOrder.cancelledBy).toBe('CUSTOMER');
     expect(pendingOrder.paymentStatus).toBe('REFUND_PENDING');
     expect(pendingOrder.coinsRefunded).toBe(true);
-    expect(mockUserFindOneAndUpdate).toHaveBeenCalledWith(
-      expect.any(Object),
-      { $inc: { coins: 2000 } },
-      expect.any(Object)
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/auth/coins/reward'),
+      expect.objectContaining({ method: 'POST' })
     );
     expect(publishEvent).toHaveBeenCalledWith(
       DEFAULT_EXCHANGE,
@@ -242,7 +249,7 @@ describe('Order Status & Modify Authorization for Store Owners Only', () => {
       save: jest.fn().mockResolvedValue(true)
     };
     Order.findById.mockResolvedValue(newOrder);
-    mockRestaurantFindOne.mockResolvedValue({ _id: storeId, ownerId });
+    mockIsStoreOwner = true;
 
     const resMerchantCancel = await request(app)
       .put('/api/v1/orders/ord_cancel_merch_1/status')

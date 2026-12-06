@@ -135,7 +135,7 @@ router.post(
   restaurantController.syncMyStoreSettlements
 );
 
-// Nội bộ: Đồng bộ & Xóa nhà hàng khi Auth Service xóa/cập nhật tài khoản User
+// Nội bộ: Đồng bộ & Xóa nhà hàng / Tra cứu quán liên dịch vụ (Zero useDb)
 router.delete(
   ['/internal/by-owner/:ownerId', '/stores/internal/by-owner/:ownerId', '/api/v1/stores/internal/by-owner/:ownerId'],
   verifyInternalService,
@@ -145,6 +145,21 @@ router.post(
   ['/internal/sync-owner/:ownerId', '/stores/internal/sync-owner/:ownerId', '/api/v1/stores/internal/sync-owner/:ownerId'],
   verifyInternalService,
   restaurantController.internalSyncOwnerDetails
+);
+router.get(
+  ['/internal/owner-check', '/stores/internal/owner-check', '/api/v1/stores/internal/owner-check'],
+  verifyInternalService,
+  restaurantController.internalCheckStoreOwner
+);
+router.post(
+  ['/internal/by-owners', '/stores/internal/by-owners', '/api/v1/stores/internal/by-owners'],
+  verifyInternalService,
+  restaurantController.internalGetStoresByOwners
+);
+router.get(
+  ['/internal/:id', '/stores/internal/:id', '/api/v1/stores/internal/:id'],
+  verifyInternalService,
+  restaurantController.internalGetStoreById
 );
 
 // -----------------------------------------------------------------------------

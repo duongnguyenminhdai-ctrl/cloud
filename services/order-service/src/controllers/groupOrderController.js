@@ -4,6 +4,30 @@ const mongoose = require('mongoose');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 const { subscribe, emitOrderEvent, emitGroupOrderEvent } = require('../utils/realtimeHub');
 
+const { creditUserCoins } = require('./orderController');
+
+function getAuthServiceUrl() {
+  return String(
+    process.env.AUTH_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        : 'http://localhost:3005')
+  ).replace(/\/+$/, '');
+}
+
+function getInternalHeaders() {
+  const internalKey = String(
+    process.env.INTERNAL_SERVICE_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  return {
+    'Content-Type': 'application/json',
+    ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+  };
+}
+
 /**
  * Sinh mã phòng ngẫu nhiên 6 ký tự chữ hoa và số
  */
@@ -602,20 +626,30 @@ exports.checkoutGroupRoom = async (req, res) => {
     const resolvedCoinDisc = Math.max(0, Math.round(Number(coinDiscount) || 0));
 
     let deductedCoins = 0;
-    let coinUserQuery = null;
-    if (resolvedCoinDisc > 0 && mongoose.connection && mongoose.connection.readyState === 1) {
-      const authDb = mongoose.connection.useDb('auth_db');
-      const usersCol = authDb.collection('users');
-      coinUserQuery = mongoose.isValidObjectId(groupOrder.hostId)
-        ? { _id: new mongoose.Types.ObjectId(String(groupOrder.hostId)) }
-        : { _id: String(groupOrder.hostId) };
-      const deducted = await usersCol.findOneAndUpdate(
-        { ...coinUserQuery, coins: { $gte: resolvedCoinDisc } },
-        { $inc: { coins: -resolvedCoinDisc } },
-        { returnDocument: 'after' }
-      );
-      if (!deducted || (!deducted.value && !deducted._id)) {
-        return res.status(400).json({ success: false, message: 'Số dư Xu FoodFast không đủ!' });
+    if (resolvedCoinDisc > 0 && (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1))) {
+      const coinCtrl = new AbortController();
+      const coinTimer = setTimeout(() => coinCtrl.abort(), 12000);
+      let coinOk = false;
+      let coinJson = null;
+      try {
+        const coinResp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/internal/coins/deduct`, {
+          method: 'POST',
+          headers: getInternalHeaders(),
+          body: JSON.stringify({
+            userId: String(groupOrder.hostId),
+            amount: resolvedCoinDisc
+          }),
+          signal: coinCtrl.signal
+        });
+        coinOk = coinResp.ok;
+        coinJson = await coinResp.json().catch(() => null);
+      } catch {
+        return res.status(503).json({ success: false, message: 'Không thể trừ Xu qua Auth Service lúc này.' });
+      } finally {
+        clearTimeout(coinTimer);
+      }
+      if (!coinOk || !coinJson?.success) {
+        return res.status(400).json({ success: false, message: coinJson?.message || 'Số dư Xu FoodFast không đủ!' });
       }
       deductedCoins = resolvedCoinDisc;
     }
@@ -623,52 +657,60 @@ exports.checkoutGroupRoom = async (req, res) => {
     const calculatedTotal = Math.max(0, grossFoodTotal + shipping - resolvedCoinDisc);
 
     // Xây dựng bản ghi Order trong order_db
-    const newOrder = new Order({
-      customerId: String(groupOrder.hostId),
-      restaurantId: String(groupOrder.restaurantId),
-      restaurantName: groupOrder.restaurantName || null,
-      restaurantImage: groupOrder.restaurantImage || null,
-      items: groupOrder.items.map((it) => ({
-        memberId: it.memberId,
-        memberName: it.memberName,
-        menuItemId: it.menuItemId,
-        name: it.name,
-        price: it.price,
-        quantity: it.quantity,
-        options: it.options || [],
-        note: it.note || '',
-        image: it.image || ''
-      })),
-      totalPrice: calculatedTotal,
-      originalTotal: grossFoodTotal,
-      shippingFee: shipping,
-      coinDiscount: resolvedCoinDisc,
-      voucherCode: voucherCode || null,
-      status: 'PENDING',
-      paymentMethod: normalizedPayMethod,
-      paymentStatus:
-        normalizedPayMethod === 'COD'
-          ? 'COD'
-          : calculatedTotal === 0
-          ? 'PAID'
-          : 'UNPAID',
-      deliveryAddress: deliveryAddress || groupOrder.deliveryAddress || '',
-      driverNote: driverNote || groupOrder.note || '',
-      isGroupOrder: true,
-      groupOrderRoomCode: groupOrder.roomCode,
-      groupOrderInfo: {
-        roomCode: groupOrder.roomCode,
-        hostId: groupOrder.hostId,
-        hostName: groupOrder.hostName,
-        membersCount: groupOrder.members.length,
-        splitCount: summary.splitCount,
+    let savedOrder = null;
+    try {
+      const newOrder = new Order({
+        customerId: String(groupOrder.hostId),
+        restaurantId: String(groupOrder.restaurantId),
+        restaurantName: groupOrder.restaurantName || null,
+        restaurantImage: groupOrder.restaurantImage || null,
+        items: groupOrder.items.map((it) => ({
+          memberId: it.memberId,
+          memberName: it.memberName,
+          menuItemId: it.menuItemId,
+          name: it.name,
+          price: it.price,
+          quantity: it.quantity,
+          options: it.options || [],
+          note: it.note || '',
+          image: it.image || ''
+        })),
+        totalPrice: calculatedTotal,
+        originalTotal: grossFoodTotal,
         shippingFee: shipping,
-        shippingPerMember: summary.shippingPerMember,
-        membersBreakdown: summary.membersBreakdown
-      }
-    });
+        coinDiscount: resolvedCoinDisc,
+        voucherCode: voucherCode || null,
+        status: 'PENDING',
+        paymentMethod: normalizedPayMethod,
+        paymentStatus:
+          normalizedPayMethod === 'COD'
+            ? 'COD'
+            : calculatedTotal === 0
+            ? 'PAID'
+            : 'UNPAID',
+        deliveryAddress: deliveryAddress || groupOrder.deliveryAddress || '',
+        driverNote: driverNote || groupOrder.note || '',
+        isGroupOrder: true,
+        groupOrderRoomCode: groupOrder.roomCode,
+        groupOrderInfo: {
+          roomCode: groupOrder.roomCode,
+          hostId: groupOrder.hostId,
+          hostName: groupOrder.hostName,
+          membersCount: groupOrder.members.length,
+          splitCount: summary.splitCount,
+          shippingFee: shipping,
+          shippingPerMember: summary.shippingPerMember,
+          membersBreakdown: summary.membersBreakdown
+        }
+      });
 
-    const savedOrder = await newOrder.save();
+      savedOrder = await newOrder.save();
+    } catch (saveErr) {
+      if (deductedCoins > 0) {
+        await creditUserCoins(String(groupOrder.hostId), deductedCoins, 'GROUP_ORDER_ROLLBACK').catch(() => {});
+      }
+      throw saveErr;
+    }
 
     groupOrder.status = 'ORDERED';
     groupOrder.orderId = savedOrder._id;

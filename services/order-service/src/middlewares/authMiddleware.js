@@ -102,9 +102,35 @@ const requireAdmin = (req, res, next) => {
   next();
 };
 
+const INTERNAL_SERVICE_SECRET =
+  process.env.INTERNAL_SERVICE_SECRET ||
+  process.env.INTERNAL_API_SECRET ||
+  JWT_SECRET ||
+  (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '');
+
+function safeCompareSecret(provided, expected) {
+  if (!provided || !expected || typeof provided !== 'string') return false;
+  const a = Buffer.from(provided.trim(), 'utf8');
+  const b = Buffer.from(expected.trim(), 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+const verifyInternalService = (req, res, next) => {
+  const serviceKey = req.headers['x-internal-service-key'] || req.headers['x-internal-secret'];
+  if (
+    safeCompareSecret(serviceKey, INTERNAL_SERVICE_SECRET) ||
+    safeCompareSecret(serviceKey, JWT_SECRET)
+  ) {
+    req.isInternalService = true;
+    return next();
+  }
+  return verifyToken(req, res, () => requireAdmin(req, res, next));
+};
+
 module.exports = {
   verifyToken,
   optionalAuth,
   requireAdmin,
+  verifyInternalService,
   verifyJwtToken
 };

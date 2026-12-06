@@ -21,25 +21,59 @@ const VALID_TRANSITIONS = {
   CANCELLED: []
 };
 
+function getOrderServiceUrl() {
+  return String(
+    process.env.ORDER_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-order-service-4yzg.onrender.com'
+        : 'http://localhost:3002')
+  ).replace(/\/+$/, '');
+}
+
+function getInternalHeaders() {
+  const internalKey = String(
+    process.env.INTERNAL_SERVICE_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  return {
+    'Content-Type': 'application/json',
+    ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+  };
+}
+
 /**
- * Cập nhật trạng thái đơn hàng trực tiếp vào order_db nếu cùng kết nối MongoDB
+ * Cập nhật trạng thái đơn hàng qua Internal HTTP API của order-service (song song RabbitMQ events, Zero useDb)
  */
 async function updateOrderDirectly(orderId, status, driverInfo = null) {
+  if (!orderId || !status || typeof fetch !== 'function') return;
+  if (
+    process.env.NODE_ENV === 'test' &&
+    !process.env.ORDER_SERVICE_URL &&
+    typeof fetch.mock === 'undefined'
+  ) {
+    return;
+  }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 1500 : 8000);
   try {
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const orderDb = mongoose.connection.useDb('order_db');
-      const updateData = { status, updatedAt: new Date() };
-      if (driverInfo) {
-        updateData.driver_info = driverInfo;
+    const resp = await fetch(
+      `${getOrderServiceUrl()}/api/v1/orders/internal/${encodeURIComponent(String(orderId))}/sync-delivery-status`,
+      {
+        method: 'PATCH',
+        headers: getInternalHeaders(),
+        body: JSON.stringify({ status, ...(driverInfo ? { driverInfo } : {}) }),
+        signal: controller.signal
       }
-      const query = mongoose.isValidObjectId(orderId)
-        ? { _id: new mongoose.Types.ObjectId(String(orderId)) }
-        : { orderId: orderId.toString() };
-      await orderDb.collection('orders').updateOne(query, { $set: updateData });
-      console.log(`[delivery-service] 🔄 [DB Sync] Đã đồng bộ Order [${orderId}] sang [${status}]`);
+    );
+    if (resp && resp.ok) {
+      console.log(`[delivery-service] 🔄 [HTTP Sync] Đã đồng bộ Order [${orderId}] sang [${status}]`);
     }
   } catch (err) {
-    console.warn(`[delivery-service] ⚠️ Không thể đồng bộ trực tiếp order_db:`, err.message);
+    console.warn(`[delivery-service] ⚠️ Không thể đồng bộ order-service qua HTTP:`, err.message);
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

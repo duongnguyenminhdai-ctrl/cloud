@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const orderController = require('../controllers/orderController');
 const groupOrderController = require('../controllers/groupOrderController');
-const { verifyToken, optionalAuth, requireAdmin } = require('../middlewares/authMiddleware');
+const { verifyToken, optionalAuth, requireAdmin, verifyInternalService } = require('../middlewares/authMiddleware');
 
 // Health check công khai (hỗ trợ làm ấm Render container qua Gateway /api/v1/orders/health)
 router.get(['/health', '/orders/health'], (req, res) => {
@@ -21,6 +21,12 @@ router.post(['/group-order/:roomCode/items', '/group/:roomCode/items', '/orders/
 router.delete(['/group-order/:roomCode/items/:itemId', '/group/:roomCode/items/:itemId', '/orders/group-order/:roomCode/items/:itemId', '/orders/group/:roomCode/items/:itemId'], verifyToken, groupOrderController.removeGroupItem);
 router.post(['/group-order/:roomCode/lock', '/group/:roomCode/lock', '/orders/group-order/:roomCode/lock', '/orders/group/:roomCode/lock'], verifyToken, groupOrderController.lockGroupRoom);
 router.post(['/group-order/:roomCode/checkout', '/group/:roomCode/checkout', '/orders/group-order/:roomCode/checkout', '/orders/group/:roomCode/checkout'], verifyToken, groupOrderController.checkoutGroupRoom);
+
+// Internal Service-to-Service Routes (Database-per-Service - Đặt TRƯỚC /:id)
+router.get(['/internal/ready-queue', '/orders/internal/ready-queue'], verifyInternalService, orderController.internalGetReadyQueue);
+router.get(['/internal/by-store/:restaurantId', '/orders/internal/by-store/:restaurantId'], verifyInternalService, orderController.internalGetOrdersByStore);
+router.patch(['/internal/:id/sync-delivery-status', '/orders/internal/:id/sync-delivery-status'], verifyInternalService, orderController.internalSyncDeliveryStatus);
+router.get(['/internal/:id', '/orders/internal/:id'], verifyInternalService, orderController.internalGetOrderById);
 
 // Order Management Routes
 router.post(['/', '/orders'], verifyToken, orderController.createOrder);

@@ -8,48 +8,63 @@ const { emitStoreUpdate, emitUserEvent } = require('../utils/realtimeHub');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 const { MANAGER_ROLES, requireStoreAccess } = require('../utils/storeAccess');
 
+function getAuthServiceUrl() {
+  return String(
+    process.env.AUTH_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        : 'http://localhost:3005')
+  ).replace(/\/+$/, '');
+}
+
+function getOrderServiceUrl() {
+  return String(
+    process.env.ORDER_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-order-service-4yzg.onrender.com'
+        : 'http://localhost:3002')
+  ).replace(/\/+$/, '');
+}
+
+function getInternalHeaders() {
+  const internalKey = String(
+    process.env.INTERNAL_SERVICE_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  return {
+    'Content-Type': 'application/json',
+    ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+  };
+}
+
 /**
- * Hàm hỗ trợ cộng 1.000 Xu cho người dùng (Thực hiện trực tiếp trên Atlas auth_db hoặc qua API)
+ * Hàm hỗ trợ cộng 1.000 Xu cho người dùng thông qua Internal HTTP API của Auth Service (không truy vấn chéo auth_db)
  */
 async function creditUserCoins(userId, amount = 1000, reason = 'REVIEW_REWARD', orderId = null) {
-  if (process.env.NODE_ENV === 'test') {
+  if (!userId || amount <= 0) return null;
+  if (process.env.NODE_ENV === 'test' && !process.env.FORCE_REVIEW_REWARD_HTTP) {
     return 1000;
   }
-  try {
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const authDb = mongoose.connection.useDb('auth_db');
-      const usersCol = authDb.collection('users');
-      const query = mongoose.isValidObjectId(userId) ? { _id: new mongoose.Types.ObjectId(userId) } : { _id: userId };
-      const updated = await usersCol.findOneAndUpdate(
-        query,
-        { $inc: { coins: amount } },
-        { returnDocument: 'after' }
-      );
-      if (updated && (updated.value?.coins !== undefined || updated.coins !== undefined)) {
-        return updated.value?.coins ?? updated.coins;
-      }
-    }
-  } catch (dbErr) {
-    console.warn('[Review] Cập nhật coins trực tiếp qua DB thất bại, fallback sang API:', dbErr.message);
-  }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
   try {
-    const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
-    const internalKey = process.env.INTERNAL_SERVICE_SECRET || process.env.JWT_SECRET || '';
-    const resp = await fetch(`${authUrl}/api/v1/auth/coins/reward`, {
+    const resp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/coins/reward`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(internalKey ? { 'x-internal-service-key': internalKey } : {})
-      },
-      body: JSON.stringify({ userId, amount, reason, orderId })
+      headers: getInternalHeaders(),
+      body: JSON.stringify({ userId, amount, reason, orderId }),
+      signal: controller.signal
     });
     const data = await resp.json();
-    if (data && data.success) {
+    if (resp.ok && data && data.success) {
       return data.coins;
     }
   } catch (apiErr) {
     console.warn('[Review] Gọi API cộng xu auth-service thất bại:', apiErr.message);
+  } finally {
+    clearTimeout(timeoutId);
   }
   return null;
 }
@@ -88,14 +103,37 @@ exports.createReview = async (req, res) => {
       });
     }
 
-    // Khi kết nối DB thật, xác minh đơn hàng thuộc userId, store_id và đã hoàn tất DELIVERED
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
+    // Khi kết nối live hoặc bật kiểm chứng liên dịch vụ: gọi Internal API Order Service xác minh đơn hàng (Zero useDb)
+    const shouldVerifyOrderHttp =
+      process.env.NODE_ENV !== 'test' ||
+      (mongoose.connection && mongoose.connection.readyState === 1);
+    if (shouldVerifyOrderHttp) {
       if (!mongoose.isValidObjectId(order_id)) {
         return res.status(400).json({ success: false, message: 'Mã đơn hàng không hợp lệ.' });
       }
-      const orderDb = mongoose.connection.useDb('order_db');
-      const ordersCol = orderDb.collection('orders');
-      const realOrder = await ordersCol.findOne({ _id: new mongoose.Types.ObjectId(order_id) });
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      let realOrder = null;
+      try {
+        const orderResp = await fetch(`${getOrderServiceUrl()}/api/v1/orders/internal/${encodeURIComponent(String(order_id))}`, {
+          method: 'GET',
+          headers: getInternalHeaders(),
+          signal: controller.signal
+        });
+        if (orderResp.status === 404) {
+          return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng để đánh giá.' });
+        }
+        if (!orderResp.ok) {
+          return res.status(503).json({ success: false, message: 'Không thể xác minh đơn hàng với dịch vụ đơn hàng.' });
+        }
+        const orderJson = await orderResp.json();
+        realOrder = orderJson?.data || null;
+      } catch {
+        return res.status(503).json({ success: false, message: 'Dịch vụ đơn hàng tạm thời không phản hồi để xác minh đánh giá.' });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
       if (!realOrder) {
         return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng để đánh giá.' });
       }

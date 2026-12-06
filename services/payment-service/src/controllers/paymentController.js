@@ -3,40 +3,91 @@ const Payment = require('../models/Payment');
 const { createVNPayUrl, verifyVNPayReturn } = require('../services/vnpayService');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 
+function getOrderServiceUrl() {
+  return String(
+    process.env.ORDER_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-order-service-4yzg.onrender.com'
+        : 'http://localhost:3002')
+  ).replace(/\/+$/, '');
+}
+
+function getRestaurantServiceUrl() {
+  return String(
+    process.env.RESTAURANT_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-restaurant-service-cdna.onrender.com'
+        : 'http://localhost:3001')
+  ).replace(/\/+$/, '');
+}
+
+function getInternalHeaders() {
+  const internalKey = String(
+    process.env.INTERNAL_SERVICE_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  return {
+    'Content-Type': 'application/json',
+    ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+  };
+}
+
+async function fetchOrderInternal(orderId) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
+  try {
+    const resp = await fetch(
+      `${getOrderServiceUrl()}/api/v1/orders/internal/${encodeURIComponent(String(orderId))}`,
+      { method: 'GET', headers: getInternalHeaders(), signal: controller.signal }
+    );
+    if (resp.status === 404) return { found: false, order: null };
+    if (!resp.ok) return { error: true, status: resp.status };
+    const json = await resp.json();
+    return { found: Boolean(json?.data), order: json?.data || null };
+  } catch {
+    return { error: true, status: 503 };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 async function canAccessOrderPayment(user, orderId) {
   const userId = user && (user.userId || user.id || user._id);
   const role = String(user?.role || user?.userRole || '').toUpperCase();
   if (!userId) return { allowed: false, status: 401, message: 'Vui lòng đăng nhập' };
   if (role === 'ADMIN') return { allowed: true };
 
-  if (mongoose.connection && mongoose.connection.readyState === 1) {
-    const orderDb = mongoose.connection.useDb('order_db');
-    const ordersCol = orderDb.collection('orders');
-    const orderFilters = [{ _id: String(orderId) }];
-    if (mongoose.isValidObjectId(orderId)) {
-      orderFilters.push({ _id: new mongoose.Types.ObjectId(String(orderId)) });
+  if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
+    const orderRes = await fetchOrderInternal(orderId);
+    if (orderRes.error) {
+      return { allowed: false, status: 503, message: 'Không thể kết nối dịch vụ đơn hàng để xác minh quyền truy cập' };
     }
-    const order = await ordersCol.findOne({ $or: orderFilters });
-    if (!order) {
+    if (!orderRes.found || !orderRes.order) {
       return { allowed: false, status: 404, message: `Không tìm thấy đơn hàng: ${orderId}` };
     }
+    const order = orderRes.order;
     if (String(order.customerId) === String(userId)) {
       return { allowed: true, order };
     }
     if (order.restaurantId) {
-      const restDb = mongoose.connection.useDb('restaurant_db');
-      const restFilters = [{ _id: String(order.restaurantId) }];
-      if (mongoose.isValidObjectId(order.restaurantId)) {
-        restFilters.push({ _id: new mongoose.Types.ObjectId(String(order.restaurantId)) });
+      const restCtrl = new AbortController();
+      const restTimer = setTimeout(() => restCtrl.abort(), 8000);
+      try {
+        const restResp = await fetch(
+          `${getRestaurantServiceUrl()}/api/v1/stores/internal/owner-check?restaurantId=${encodeURIComponent(
+            String(order.restaurantId)
+          )}&userId=${encodeURIComponent(String(userId))}`,
+          { method: 'GET', headers: getInternalHeaders(), signal: restCtrl.signal }
+        );
+        if (restResp.ok) {
+          const restJson = await restResp.json();
+          if (restJson?.isOwner) return { allowed: true, order };
+        }
+      } catch {} finally {
+        clearTimeout(restTimer);
       }
-      const uid = String(userId).trim();
-      const matchedStore = await restDb.collection('restaurants').findOne({
-        $and: [
-          { $or: restFilters },
-          { $or: [{ ownerId: uid }, { staff: { $elemMatch: { userId: uid, status: 'ACTIVE' } } }] }
-        ]
-      });
-      if (matchedStore) return { allowed: true, order };
     }
     return { allowed: false, status: 403, message: 'Bạn không có quyền truy cập giao dịch của đơn hàng này' };
   }
@@ -119,16 +170,15 @@ exports.createVNPayPaymentUrl = async (req, res) => {
 
     let resolvedAmount = Number(amount);
 
-    if (mongoose.connection && mongoose.connection.readyState === 1) {
-      const orderDb = mongoose.connection.useDb('order_db');
-      const orderFilters = [{ _id: String(orderId) }];
-      if (mongoose.isValidObjectId(orderId)) {
-        orderFilters.push({ _id: new mongoose.Types.ObjectId(String(orderId)) });
+    if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
+      const orderRes = await fetchOrderInternal(orderId);
+      if (orderRes.error) {
+        return res.status(503).json({ success: false, message: 'Dịch vụ đơn hàng tạm thời chưa sẵn sàng' });
       }
-      const order = await orderDb.collection('orders').findOne({ $or: orderFilters });
-      if (!order) {
+      if (!orderRes.found || !orderRes.order) {
         return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng cần thanh toán' });
       }
+      const order = orderRes.order;
       if (userRole !== 'ADMIN' && String(order.customerId) !== String(userId)) {
         return res.status(403).json({ success: false, message: 'Bạn không có quyền thanh toán hộ đơn hàng của người khác' });
       }

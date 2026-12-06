@@ -364,27 +364,50 @@ async function triggerAutoSimulationForPendingDeliveries() {
     }
   }
 
-  if (mongoose.connection && mongoose.connection.readyState === 1 && typeof mongoose.connection.useDb === 'function') {
+  if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
+    const ordCtrl = new AbortController();
+    const ordTimer = setTimeout(() => ordCtrl.abort(), process.env.NODE_ENV === 'test' ? 1500 : 8000);
     try {
-      const orderDb = mongoose.connection.useDb('order_db');
-      const readyOrders = await orderDb
-        .collection('orders')
-        .find({ status: { $in: ['READY', 'FINDING_DRIVER'] } })
-        .limit(50)
-        .toArray();
-      for (const ord of readyOrders) {
-        const oid = String(ord._id);
-        if (!oid || seenIds.has(oid)) continue;
-        seenIds.add(oid);
-        try {
-          await triggerSimulationForExistingDelivery(oid);
-          triggeredIds.push(oid);
-        } catch (err) {
-          console.warn(`[delivery-service] ⚠️ Không thể auto-sim order_db [${oid}]:`, err.message);
+      const orderUrl = String(
+        process.env.ORDER_SERVICE_URL ||
+          (process.env.NODE_ENV === 'production'
+            ? 'https://food-delivery-order-service-4yzg.onrender.com'
+            : 'http://localhost:3002')
+      ).replace(/\/+$/, '');
+      const internalKey = String(
+        process.env.INTERNAL_SERVICE_SECRET ||
+          process.env.INTERNAL_API_SECRET ||
+          process.env.JWT_SECRET ||
+          (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+      ).trim();
+
+      const resp = await fetch(`${orderUrl}/api/v1/orders/internal/ready-queue?limit=50`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+        },
+        signal: ordTimer ? ordCtrl.signal : undefined
+      });
+      if (resp && resp.ok) {
+        const json = await resp.json();
+        const readyOrders = Array.isArray(json?.data) ? json.data : [];
+        for (const ord of readyOrders) {
+          const oid = String(ord._id);
+          if (!oid || seenIds.has(oid)) continue;
+          seenIds.add(oid);
+          try {
+            await triggerSimulationForExistingDelivery(oid);
+            triggeredIds.push(oid);
+          } catch (err) {
+            console.warn(`[delivery-service] ⚠️ Không thể auto-sim order-service [${oid}]:`, err.message);
+          }
         }
       }
     } catch (err) {
-      console.warn('[delivery-service] ⚠️ Không thể quét order_db cho auto-sim:', err.message);
+      console.warn('[delivery-service] ⚠️ Không thể quét hàng đợi order-service:', err.message);
+    } finally {
+      clearTimeout(ordTimer);
     }
   }
 

@@ -19,6 +19,37 @@ const {
   setAutoDeliverySimulation
 } = require('../utils/autoSimulationConfig');
 
+function getOrderServiceUrl() {
+  return String(
+    process.env.ORDER_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-order-service-4yzg.onrender.com'
+        : 'http://localhost:3002')
+  ).replace(/\/+$/, '');
+}
+
+function getRestaurantServiceUrl() {
+  return String(
+    process.env.RESTAURANT_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-restaurant-service-cdna.onrender.com'
+        : 'http://localhost:3001')
+  ).replace(/\/+$/, '');
+}
+
+function getInternalHeaders() {
+  const internalKey = String(
+    process.env.INTERNAL_SERVICE_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  return {
+    'Content-Type': 'application/json',
+    ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+  };
+}
+
 async function canTrackOrderDelivery(user, orderId, delivery) {
   const userId = user && (user.userId || user.id || user._id);
   const role = String(user?.role || user?.userRole || '').toUpperCase();
@@ -28,31 +59,44 @@ async function canTrackOrderDelivery(user, orderId, delivery) {
     return { allowed: true };
   }
 
-  if (mongoose.connection && mongoose.connection.readyState === 1) {
-    const orderDb = mongoose.connection.useDb('order_db');
-    const orderFilters = [{ _id: String(orderId) }];
-    if (mongoose.isValidObjectId(orderId)) {
-      orderFilters.push({ _id: new mongoose.Types.ObjectId(String(orderId)) });
+  if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
+    const ordCtrl = new AbortController();
+    const ordTimer = setTimeout(() => ordCtrl.abort(), 10000);
+    let order = null;
+    try {
+      const ordResp = await fetch(
+        `${getOrderServiceUrl()}/api/v1/orders/internal/${encodeURIComponent(String(orderId))}`,
+        { method: 'GET', headers: getInternalHeaders(), signal: ordCtrl.signal }
+      );
+      if (ordResp.ok) {
+        const ordJson = await ordResp.json();
+        order = ordJson?.data || null;
+      }
+    } catch {} finally {
+      clearTimeout(ordTimer);
     }
-    const order = await orderDb.collection('orders').findOne({ $or: orderFilters });
+
     if (order) {
       if (String(order.customerId) === String(userId)) {
         return { allowed: true };
       }
       if (order.restaurantId) {
-        const restDb = mongoose.connection.useDb('restaurant_db');
-        const restFilters = [{ _id: String(order.restaurantId) }];
-        if (mongoose.isValidObjectId(order.restaurantId)) {
-          restFilters.push({ _id: new mongoose.Types.ObjectId(String(order.restaurantId)) });
+        const restCtrl = new AbortController();
+        const restTimer = setTimeout(() => restCtrl.abort(), 8000);
+        try {
+          const restResp = await fetch(
+            `${getRestaurantServiceUrl()}/api/v1/stores/internal/owner-check?restaurantId=${encodeURIComponent(
+              String(order.restaurantId)
+            )}&userId=${encodeURIComponent(String(userId))}`,
+            { method: 'GET', headers: getInternalHeaders(), signal: restCtrl.signal }
+          );
+          if (restResp.ok) {
+            const restJson = await restResp.json();
+            if (restJson?.isOwner) return { allowed: true };
+          }
+        } catch {} finally {
+          clearTimeout(restTimer);
         }
-        const uid = String(userId).trim();
-        const matchedStore = await restDb.collection('restaurants').findOne({
-          $and: [
-            { $or: restFilters },
-            { ownerId: uid }
-          ]
-        });
-        if (matchedStore) return { allowed: true };
       }
     }
     return { allowed: false, status: 403, message: 'Bạn không có quyền theo dõi lộ trình đơn hàng này' };
