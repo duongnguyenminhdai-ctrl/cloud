@@ -22,8 +22,9 @@ router.post(['/:id/simulate', '/deliveries/:id/simulate'], verifyToken, requireD
 router.get(['/shipping-fee', '/deliveries/shipping-fee'], deliveryController.getShippingFee);
 router.post(['/shipping-fee', '/deliveries/shipping-fee'], deliveryController.getShippingFee);
 
-// 4. Quản lý danh sách (Admin Only) & Cập nhật cũ (DRIVER/ADMIN)
+// 4. Quản lý danh sách (Admin Only), Xóa vận đơn kẹt (Admin Only) & Cập nhật cũ (DRIVER/ADMIN)
 router.get(['/', '/deliveries'], verifyToken, requireAdmin, deliveryController.getAllDeliveries);
+router.delete(['/:id', '/deliveries/:id'], verifyToken, requireAdmin, deliveryController.deleteDelivery);
 router.put(['/order/:orderId/status', '/deliveries/order/:orderId/status'], verifyToken, requireDriverOrAdmin, deliveryController.updateDeliveryStatus);
 
 module.exports = router;

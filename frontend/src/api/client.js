@@ -535,9 +535,13 @@ export const deliveryApi = {
   updateLocation: async (id, { lat, lng }) => {
     return await apiClient.patch(buildUrl(DELIVERY_SERVICE_URL, `/deliveries/${id}/location`), { lat, lng });
   },
-  // Kích hoạt mô phỏng tài xế tự giao cho 1 đơn đang chờ (Phương án B: POST /api/v1/deliveries/:id/simulate)
+  // Kích hoạt mô phỏng tài xế tự giao cho 1 đơn đang chờ (POST /api/v1/deliveries/:id/simulate)
   simulateDelivery: async (id, options = {}) => {
     return await apiClient.post(buildUrl(DELIVERY_SERVICE_URL, `/deliveries/${id}/simulate`), options);
+  },
+  // Xóa / Dọn vận đơn bị kẹt hoặc đơn cũ (DELETE /api/v1/deliveries/:id - Admin Only)
+  deleteDelivery: async (id) => {
+    return await apiClient.delete(buildUrl(DELIVERY_SERVICE_URL, `/deliveries/${id}`));
   },
   // Đọc / Bật-Tắt chế độ Tài xế tự động mô phỏng toàn cục (GET/PUT /api/v1/deliveries/auto-simulation)
   getAutoSimulation: async () => {

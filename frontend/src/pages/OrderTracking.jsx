@@ -18,9 +18,14 @@ import {
   XCircle,
   X
 } from 'lucide-react';
-import { orderApi, deliveryApi, paymentApi, authApi } from '../api/client';
+import { orderApi, deliveryApi, paymentApi, authApi, restaurantApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
-import { getDishImageByName } from '../utils/menuImageSync';
+import {
+  getDishImageByName,
+  isMissingOrGenericDishImage,
+  resolveOrderItemImage,
+  syncOrderImagesFromMenu
+} from '../utils/menuImageSync';
 import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
 
 const CUSTOMER_CANCEL_REASONS = [
@@ -39,6 +44,7 @@ export default function OrderTracking() {
   const vnpCode = searchParams.get('code');
 
   const [order, setOrder] = useState(null);
+  const [storeMenuItems, setStoreMenuItems] = useState([]);
   const [delivery, setDelivery] = useState(null);
   const [payment, setPayment] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -55,8 +61,24 @@ export default function OrderTracking() {
     try {
       // 1. Lấy thông tin đơn hàng từ Order Service
       const orderRes = await orderApi.getById(orderId);
-      if (orderRes.data?.success) {
-        setOrder(orderRes.data.data);
+      if (orderRes.data?.success && orderRes.data?.data) {
+        let fetchedOrder = orderRes.data.data;
+        const needsMenuImageSync =
+          fetchedOrder.restaurantId &&
+          Array.isArray(fetchedOrder.items) &&
+          fetchedOrder.items.some((it) => isMissingOrGenericDishImage(it));
+
+        if (needsMenuImageSync) {
+          try {
+            const storeRes = await restaurantApi.getById(fetchedOrder.restaurantId);
+            const storeData = storeRes.data?.data;
+            if (storeData && Array.isArray(storeData.menuItems)) {
+              setStoreMenuItems(storeData.menuItems);
+              fetchedOrder = syncOrderImagesFromMenu(fetchedOrder, storeData.menuItems, storeData.image);
+            }
+          } catch {}
+        }
+        setOrder(fetchedOrder);
       }
 
       // 2. Lấy thông tin chuyến giao hàng từ Delivery Service
@@ -563,8 +585,12 @@ export default function OrderTracking() {
               <div key={idx} className="py-3 flex items-start justify-between text-sm">
                 <div className="flex items-start gap-3 min-w-0">
                   <img
-                    src={item.image || item.imageUrl || getDishImageByName(item.name)}
+                    src={resolveOrderItemImage(item, storeMenuItems)}
                     alt={item.name}
+                    onError={(e) => {
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = getDishImageByName(item.name);
+                    }}
                     className="w-12 h-12 rounded-xl object-cover shrink-0 border border-gray-100 shadow-xs mt-0.5"
                   />
                   <div className="space-y-0.5 min-w-0">

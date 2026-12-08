@@ -169,7 +169,7 @@ export default function AdminDashboard() {
     }
   };
 
-  // State quản lý tab Điều phối Giao hàng (Phương án B)
+  // State quản lý tab Điều phối Giao hàng
   const [deliveries, setDeliveries] = useState([]);
   const [adminOrdersMap, setAdminOrdersMap] = useState({});
   const [deliveriesLoading, setDeliveriesLoading] = useState(false);
@@ -256,15 +256,31 @@ export default function AdminDashboard() {
         await deliveryApi.simulateDelivery(deliveryOrOrderId);
         showNotif('success', 'Đã kích hoạt mô phỏng Tài xế tự giao (~11 giây)! Trạng thái sẽ tự nhảy lần lượt.');
       } else if (actionType === 'cancel') {
-        await orderApi.updateStatus(deliveryOrOrderId, {
-          status: 'CANCELLED',
-          cancelReason: 'Quản trị viên hủy đơn điều phối'
-        });
-        showNotif('success', 'Đã hủy đơn hàng và đồng bộ trạng thái.');
+        try {
+          await orderApi.updateStatus(deliveryOrOrderId, {
+            status: 'CANCELLED',
+            cancelReason: 'Quản trị viên hủy đơn điều phối'
+          });
+          showNotif('success', 'Đã hủy đơn hàng và đồng bộ trạng thái.');
+        } catch (cancelErr) {
+          const msg = cancelErr.response?.data?.message || '';
+          if ([400, 404, 409].includes(cancelErr.response?.status) || msg.includes('đã được hủy')) {
+            const delRes = await deliveryApi.deleteDelivery(deliveryOrOrderId);
+            showNotif('success', delRes.data?.message || 'Đã đồng bộ và gỡ đơn bị kẹt khỏi hàng chờ.');
+          } else {
+            throw cancelErr;
+          }
+        }
+      } else if (actionType === 'delete') {
+        const delRes = await deliveryApi.deleteDelivery(deliveryOrOrderId);
+        showNotif('success', delRes.data?.message || 'Đã xóa vận đơn và đồng bộ hàng chờ.');
       }
       publishRealtimeSignal('order', { type: 'order.updated', orderId: deliveryOrOrderId });
       await fetchDeliveries({ silent: true });
     } catch (err) {
+      if (err.response?.status === 409) {
+        await fetchDeliveries({ silent: true });
+      }
       showNotif('error', err.response?.data?.message || err.message || 'Lỗi thao tác điều phối');
     } finally {
       setDeliveryActionLoadingId(null);
@@ -2437,11 +2453,18 @@ export default function AdminDashboard() {
         )}
 
         {/* ================================================================= */}
-        {/* TAB 6: ĐIỀU PHỐI GIAO HÀNG & TÀI XẾ (PHƯƠNG ÁN B) */}
+        {/* TAB 6: ĐIỀU PHỐI GIAO HÀNG & TÀI XẾ */}
         {/* ================================================================= */}
         {activeTab === 'deliveries' && (() => {
-          const mergedList = [...deliveries];
-          const seenOrdIds = new Set(deliveries.map((d) => String(d.orderId || d.order_id || '')));
+          const mergedList = [];
+          const seenOrdIds = new Set();
+          deliveries.forEach((d) => {
+            const key = String(d.orderId || d.order_id || d._id || '');
+            if (key && !seenOrdIds.has(key)) {
+              seenOrdIds.add(key);
+              mergedList.push(d);
+            }
+          });
           Object.values(adminOrdersMap).forEach((ord) => {
             if (['READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'PICKED_UP', 'DELIVERING'].includes(ord.status) && !seenOrdIds.has(String(ord._id))) {
               mergedList.unshift({
@@ -2480,7 +2503,7 @@ export default function AdminDashboard() {
                 <div>
                   <h2 className="text-xl font-bold text-white flex items-center gap-2">
                     <Bike className="w-5 h-5 text-emerald-400" />
-                    Điều phối Giao hàng & Tài xế (Phương án B)
+                    Điều phối Giao hàng & Tài xế
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
                     Các đơn chỉ xuất hiện tại đây sau khi Chủ quán nấu xong và bấm gọi tài xế. Admin có thể bấm giao từng bước hoặc bật mô phỏng tự giao ~11s.
@@ -2651,6 +2674,15 @@ export default function AdminDashboard() {
                               Hủy đơn
                             </button>
                           )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDispatchDeliveryAction(oid, 'delete')}
+                            title="Xóa vận đơn / Dọn đơn bị kẹt"
+                            className="px-3 py-2 rounded-xl bg-slate-700/70 hover:bg-rose-600 text-slate-300 hover:text-white border border-slate-600 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Xóa
+                          </button>
                         </div>
                       </div>
                     );

@@ -84,23 +84,21 @@ async function findDeliveryByAnyId(idOrOrderId) {
   if (!idOrOrderId) return null;
   const cleanId = idOrOrderId.toString().trim();
 
-  // Thử tìm theo orderId trước (phù hợp với mock trong unit tests và truy vấn thường gặp)
-  let delivery = await Delivery.findOne({ orderId: cleanId });
-  if (delivery) {
-    if (typeof delivery.sort === 'function') {
-      return await delivery.sort({ created_at: -1, createdAt: -1 });
-    }
-    return delivery;
+  // Thử tìm theo orderId trước (ưu tiên bản ghi mới nhất nếu có nhiều bản ghi cũ)
+  let queryByOrderId = Delivery.findOne({ orderId: cleanId });
+  if (queryByOrderId && typeof queryByOrderId.sort === 'function') {
+    queryByOrderId = queryByOrderId.sort({ created_at: -1, createdAt: -1 });
   }
+  let delivery = await queryByOrderId;
+  if (delivery) return delivery;
 
   // Thử tìm theo order_id
-  delivery = await Delivery.findOne({ order_id: cleanId });
-  if (delivery) {
-    if (typeof delivery.sort === 'function') {
-      return await delivery.sort({ created_at: -1, createdAt: -1 });
-    }
-    return delivery;
+  let queryByLegacyId = Delivery.findOne({ order_id: cleanId });
+  if (queryByLegacyId && typeof queryByLegacyId.sort === 'function') {
+    queryByLegacyId = queryByLegacyId.sort({ created_at: -1, createdAt: -1 });
   }
+  delivery = await queryByLegacyId;
+  if (delivery) return delivery;
 
   // Thử tìm theo _id nếu là ObjectId hợp lệ
   if (mongoose.isValidObjectId(cleanId) && cleanId.length === 24) {
@@ -150,6 +148,13 @@ async function acceptDeliveryJob(idOrOrderId, driverData = {}) {
 
   const existing = await findDeliveryByAnyId(cleanId);
   if (existing && existing.status && !['PENDING', 'FINDING_DRIVER'].includes(existing.status)) {
+    if (['DELIVERED', 'COMPLETED', 'CANCELLED'].includes(existing.status)) {
+      await updateOrderDirectly(
+        String(existing.orderId || existing.order_id || cleanId),
+        existing.status,
+        existing.driverInfo || null
+      );
+    }
     const error = new Error(`Không thể nhận cuốc từ trạng thái ${existing.status}`);
     error.statusCode = 409;
     throw error;
@@ -416,6 +421,7 @@ async function updateDeliveryLocation(idOrOrderId, lat, lng, driverContext = nul
 
 module.exports = {
   findDeliveryByAnyId,
+  buildDeliveryIdQuery,
   acceptDeliveryJob,
   pickUpDeliveryJob,
   completeDeliveryJob,

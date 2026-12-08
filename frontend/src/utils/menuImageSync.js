@@ -173,3 +173,79 @@ export const enrichOrderWithDishImages = (order) => {
   };
 };
 
+/**
+ * Tìm ảnh món ăn thật từ danh sách menuItems của quán theo menuItemId hoặc tên món
+ */
+export const findMenuDishImage = (item, menuItems = []) => {
+  if (!item || !Array.isArray(menuItems) || menuItems.length === 0) return '';
+  const itemId = item.menuItemId || item._id || item.id;
+  const itemName = String(item.name || '').trim().toLowerCase();
+
+  const matched = menuItems.find((m) => {
+    if (!m) return false;
+    const mid = m._id || m.id;
+    if (itemId && mid && String(mid) === String(itemId)) return true;
+    const mName = String(m.name || '').trim().toLowerCase();
+    return Boolean(itemName && mName && mName === itemName);
+  });
+
+  if (matched) {
+    const candidate = matched.image || matched.imageUrl || '';
+    if (!isInvalidDishImage(candidate)) return candidate;
+  }
+  return '';
+};
+
+export const isMissingOrGenericDishImage = (item) => {
+  const direct = item?.image || item?.imageUrl;
+  if (isInvalidDishImage(direct)) return true;
+  const lowerName = String(item?.name || '').toLowerCase();
+  return direct === DEFAULT_DISH_FALLBACK && !lowerName.includes('burger');
+};
+
+/**
+ * Trả về URL ảnh hiển thị ưu tiên ảnh thật trên item -> ảnh trong menu quán -> fallback theo tên
+ */
+export const resolveOrderItemImage = (item, menuItems = []) => {
+  if (!item) return DEFAULT_DISH_FALLBACK;
+  if (!isMissingOrGenericDishImage(item)) return item.image || item.imageUrl;
+
+  const fromMenu = findMenuDishImage(item, menuItems);
+  if (fromMenu) return fromMenu;
+
+  const direct = item.image || item.imageUrl;
+  if (!isInvalidDishImage(direct)) return direct;
+
+  return getDishImageByName(item.name);
+};
+
+/**
+ * Đồng bộ lại ảnh thật từ thực đơn quán vào các item bị thiếu/lưu ảnh fallback trong đơn hàng
+ */
+export const syncOrderImagesFromMenu = (order, menuItems = [], storeImage = '') => {
+  if (!order) return order;
+  const syncedItems = Array.isArray(order.items)
+    ? order.items.map((it) => {
+        if (!isMissingOrGenericDishImage(it)) {
+          return { ...it, image: it.image || it.imageUrl };
+        }
+        const fromMenu = findMenuDishImage(it, menuItems);
+        if (fromMenu) {
+          return { ...it, image: fromMenu };
+        }
+        return it;
+      })
+    : [];
+
+  return {
+    ...order,
+    restaurantImage:
+      !isInvalidDishImage(order.restaurantImage)
+        ? order.restaurantImage
+        : !isInvalidDishImage(storeImage)
+        ? storeImage
+        : order.restaurantImage,
+    items: syncedItems
+  };
+};
+

@@ -392,6 +392,7 @@ exports.createOrder = async (req, res) => {
     const rouletteMenuItemId = null;
 
     let verifiedItems = items;
+    let resolvedRestaurantImage = restaurantImage || null;
     let resolvedShippingFee = Math.max(MIN_SHIPPING_FEE, Number(shippingFee) || MIN_SHIPPING_FEE);
     let resolvedCoinDiscount = Math.max(0, Math.round(Number(coinDiscount) || 0));
     let totalVoucherDisc = Math.max(0, Number(voucherDiscount) || 0);
@@ -454,6 +455,9 @@ exports.createOrder = async (req, res) => {
         return res.status(400).json({ success: false, message: 'Quán đang bận tạm ngưng nhận đơn lúc này.' });
       }
 
+      if (!resolvedRestaurantImage && typeof storeDoc.image === 'string' && storeDoc.image.trim()) {
+        resolvedRestaurantImage = storeDoc.image.trim();
+      }
       const menuList = Array.isArray(storeDoc.menuItems) ? storeDoc.menuItems : [];
       verifiedItems = items.map((item) => {
         const matchedMenu = menuList.find(
@@ -470,7 +474,11 @@ exports.createOrder = async (req, res) => {
         const safePrice = hasOptions
           ? Math.max(baseMenuPrice, Number(item.price) || 0)
           : baseMenuPrice;
-        return { ...item, price: safePrice };
+        const itemImg = typeof item.image === 'string' && item.image.trim() ? item.image.trim() : '';
+        const itemImgAlt = typeof item.imageUrl === 'string' && item.imageUrl.trim() ? item.imageUrl.trim() : '';
+        const menuImg = typeof matchedMenu.image === 'string' && matchedMenu.image.trim() ? matchedMenu.image.trim() : '';
+        const resolvedImg = itemImg || itemImgAlt || menuImg || undefined;
+        return { ...item, ...(resolvedImg ? { image: resolvedImg } : {}), price: safePrice };
       });
 
       grossItemsTotal = verifiedItems.reduce(
@@ -601,7 +609,7 @@ exports.createOrder = async (req, res) => {
       restaurantId,
       customerId: String(resolvedCustomerId),
       restaurantName: restaurantName || null,
-      restaurantImage: restaurantImage || null,
+      restaurantImage: resolvedRestaurantImage,
       items: verifiedItems,
       totalPrice: calculatedTotal,
       originalTotal: resolvedOriginalTotal,
@@ -1224,6 +1232,14 @@ exports.internalSyncDeliveryStatus = async (req, res) => {
     }
     const updateSet = { status, updatedAt: new Date() };
     if (driverInfo) updateSet.driver_info = driverInfo;
+    if (status === 'CANCELLED') {
+      updateSet.cancelledBy = 'ADMIN';
+      updateSet.cancelledAt = new Date();
+      updateSet.cancelReason = req.body?.cancelReason || 'Quản trị viên hủy / dọn vận đơn điều phối';
+    }
+    if (['DELIVERED', 'COMPLETED'].includes(status)) {
+      updateSet.deliveredAt = new Date();
+    }
 
     const updated = await Order.findOneAndUpdate(
       { _id: id, status: { $nin: ['DELIVERED', 'COMPLETED', 'CANCELLED'] } },

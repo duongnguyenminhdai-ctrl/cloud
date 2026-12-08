@@ -208,6 +208,7 @@ async function triggerSimulationForExistingDelivery(idOrOrderId, options = {}) {
 
   const resolvedOrderId = String(delivery.orderId || delivery.order_id || cleanId);
   if (['COMPLETED', 'DELIVERED', 'CANCELLED'].includes(delivery.status)) {
+    await updateOrderDirectly(resolvedOrderId, delivery.status, delivery.driverInfo || null);
     const err = new Error(`Chuyến giao hàng đang ở trạng thái ${delivery.status}, không thể mô phỏng tiếp.`);
     err.statusCode = 409;
     throw err;

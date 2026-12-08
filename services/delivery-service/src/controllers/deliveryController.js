@@ -2,10 +2,12 @@ const mongoose = require('mongoose');
 const Delivery = require('../models/Delivery');
 const {
   findDeliveryByAnyId,
+  buildDeliveryIdQuery,
   acceptDeliveryJob,
   pickUpDeliveryJob,
   completeDeliveryJob,
   updateDeliveryLocation,
+  updateOrderDirectly,
   VALID_TRANSITIONS
 } = require('../services/deliveryStateMachine');
 const { calculateShippingFee } = require('../utils/pricingEngine');
@@ -485,6 +487,60 @@ exports.getShippingFee = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Lỗi tính cước giao hàng: ' + error.message
+    });
+  }
+};
+
+/**
+ * 9. Xóa / Dọn dẹp vận đơn bị kẹt hoặc đơn test cũ (DELETE /api/v1/deliveries/:id - Admin Only)
+ * Xóa bản ghi trong delivery_db và đồng bộ trạng thái đơn bên order_db để không bị treo hàng chờ
+ */
+exports.deleteDelivery = async (req, res) => {
+  try {
+    const cleanId = String(req.params.id || '').trim();
+    if (!cleanId) {
+      return res.status(400).json({ success: false, message: 'Thiếu ID vận đơn cần xóa.' });
+    }
+
+    const existing = await findDeliveryByAnyId(cleanId);
+    const resolvedOrderId = String(existing?.orderId || existing?.order_id || cleanId);
+
+    cancelDeliverySimulation(cleanId);
+    cancelDeliverySimulation(resolvedOrderId);
+
+    let deletedCount = 0;
+    if (typeof Delivery.deleteMany === 'function') {
+      const delQuery = buildDeliveryIdQuery(resolvedOrderId);
+      const resDel = await Delivery.deleteMany(delQuery);
+      deletedCount += Number(resDel?.deletedCount || 0);
+      if (cleanId !== resolvedOrderId) {
+        const resDelById = await Delivery.deleteMany(buildDeliveryIdQuery(cleanId));
+        deletedCount += Number(resDelById?.deletedCount || 0);
+      }
+    } else if (existing?._id && typeof Delivery.findByIdAndDelete === 'function') {
+      await Delivery.findByIdAndDelete(existing._id);
+      deletedCount = 1;
+    }
+
+    // Đồng bộ order_db: nếu Delivery trước đó đã DELIVERED/COMPLETED thì chốt DELIVERED, ngược lại CANCELLED
+    const targetOrderStatus =
+      existing && ['DELIVERED', 'COMPLETED'].includes(existing.status) ? 'DELIVERED' : 'CANCELLED';
+    await updateOrderDirectly(resolvedOrderId, targetOrderStatus, existing?.driverInfo || null);
+
+    return res.status(200).json({
+      success: true,
+      deletedCount,
+      syncedOrderStatus: targetOrderStatus,
+      message:
+        deletedCount > 0
+          ? `Đã xóa vận đơn và đồng bộ đơn #${resolvedOrderId.slice(-8).toUpperCase()} (${targetOrderStatus}).`
+          : `Đã đồng bộ dọn đơn kẹt #${resolvedOrderId.slice(-8).toUpperCase()} (${targetOrderStatus}).`
+    });
+  } catch (error) {
+    console.error('[deliveryController] ❌ Lỗi xóa vận đơn:', error.message);
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi khi xóa vận đơn: ' + error.message
     });
   }
 };

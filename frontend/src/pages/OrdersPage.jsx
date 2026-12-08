@@ -33,8 +33,13 @@ import {
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
-import { orderApi, voucherApi, reviewApi, authApi } from '../api/client';
-import { getOrderDishImage, enrichOrderWithDishImages } from '../utils/menuImageSync';
+import { orderApi, voucherApi, reviewApi, authApi, restaurantApi } from '../api/client';
+import {
+  getOrderDishImage,
+  enrichOrderWithDishImages,
+  isMissingOrGenericDishImage,
+  syncOrderImagesFromMenu
+} from '../utils/menuImageSync';
 import { compressReviewImage } from '../utils/imageHelpers';
 import Pagination, { paginateList } from '../components/Pagination';
 import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
@@ -259,6 +264,38 @@ export default function OrdersPage({ initialTab }) {
       }
     } catch (err) {
       console.warn('Không thể tải đơn hàng từ server:', err.message);
+    }
+
+    // Đồng bộ ảnh món ăn thật từ thực đơn quán cho các đơn hàng bị thiếu ảnh
+    const missingRestaurantIds = [
+      ...new Set(
+        allOrders
+          .filter(
+            (o) =>
+              o?.restaurantId &&
+              Array.isArray(o.items) &&
+              o.items.some((it) => isMissingOrGenericDishImage(it))
+          )
+          .map((o) => String(o.restaurantId))
+      )
+    ];
+
+    if (missingRestaurantIds.length > 0) {
+      const storeMenuMap = new Map();
+      await Promise.all(
+        missingRestaurantIds.slice(0, 15).map(async (rid) => {
+          try {
+            const storeRes = await restaurantApi.getById(rid);
+            if (storeRes.data?.success && storeRes.data?.data) {
+              storeMenuMap.set(rid, storeRes.data.data);
+            }
+          } catch {}
+        })
+      );
+      allOrders = allOrders.map((o) => {
+        const storeData = o?.restaurantId ? storeMenuMap.get(String(o.restaurantId)) : null;
+        return storeData ? syncOrderImagesFromMenu(o, storeData.menuItems || [], storeData.image || '') : o;
+      });
     }
 
     // Đồng bộ hình ảnh món ăn chuẩn từ thực đơn cho toàn bộ đơn hàng

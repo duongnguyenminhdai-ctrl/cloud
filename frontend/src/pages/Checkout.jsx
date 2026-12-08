@@ -294,8 +294,13 @@ export default function Checkout() {
     setError(null);
 
     try {
-      const toSafeRemoteImageUrl = (img) =>
-        typeof img === 'string' && !img.startsWith('data:') ? img : undefined;
+      const toPersistableOrderImage = (img) => {
+        if (typeof img !== 'string') return undefined;
+        const clean = img.trim();
+        if (!clean) return undefined;
+        if (clean.startsWith('data:') && clean.length > 250000) return undefined;
+        return clean;
+      };
 
       const formattedItems = cartItems.map((item) => {
         const resolvedImg = item.image || item.imageUrl || getDishImageByName(item.name);
@@ -304,7 +309,7 @@ export default function Checkout() {
           name: item.name,
           quantity: item.quantity,
           price: item.price,
-          image: toSafeRemoteImageUrl(resolvedImg),
+          image: toPersistableOrderImage(resolvedImg),
           selectedSize: item.selectedSize,
           selectedToppings: item.selectedToppings,
           options: item.options,

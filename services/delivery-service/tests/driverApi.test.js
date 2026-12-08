@@ -48,6 +48,7 @@ jest.mock('../src/models/Delivery', () => {
   MockDelivery.findById = jest.fn();
   MockDelivery.find = jest.fn();
   MockDelivery.findOneAndUpdate = jest.fn();
+  MockDelivery.deleteMany = jest.fn();
   return MockDelivery;
 });
 
@@ -269,6 +270,83 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
       expect(Delivery.findOneAndUpdate).not.toHaveBeenCalled();
 
       jest.useRealTimers();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 7. Admin Delete & Auto-Heal Stuck Delivery (DELETE /api/v1/deliveries/:id)
+  // ---------------------------------------------------------------------------
+  describe('Admin Delete & Auto-Heal Stuck Delivery', () => {
+    const adminToken = signTestJwt({ userId: 'admin_delivery_1', role: 'ADMIN' });
+    const nativeFetch = global.fetch;
+
+    afterEach(() => {
+      global.fetch = nativeFetch;
+    });
+
+    it('Chặn 403 nếu tài khoản không phải ADMIN khi xóa vận đơn', async () => {
+      const res = await request(app)
+        .delete('/api/v1/deliveries/order_stuck_001')
+        .set('Authorization', `Bearer ${driverToken}`);
+
+      expect(res.statusCode).toBe(403);
+    });
+
+    it('Admin xóa vận đơn bị kẹt DELIVERED và tự đồng bộ order-service về DELIVERED', async () => {
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
+      Delivery.findOne.mockResolvedValue({
+        _id: 'del_stuck_1',
+        orderId: 'order_stuck_001',
+        status: 'DELIVERED',
+        driverInfo: { name: 'Trần Văn Vận Chuyển (Đối tác Cloud)' }
+      });
+      Delivery.deleteMany.mockResolvedValue({ deletedCount: 1 });
+
+      const res = await request(app)
+        .delete('/api/v1/deliveries/order_stuck_001')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.deletedCount).toBe(1);
+      expect(res.body.syncedOrderStatus).toBe('DELIVERED');
+      expect(Delivery.deleteMany).toHaveBeenCalled();
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/orders/internal/order_stuck_001/sync-delivery-status'),
+        expect.objectContaining({
+          method: 'PATCH',
+          body: expect.stringContaining('"DELIVERED"')
+        })
+      );
+      global.fetch = originalFetch;
+    });
+
+    it('Nhận cuốc gặp đơn đã DELIVERED sẽ trả 409 đồng thời tự đồng bộ lại order-service', async () => {
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
+      Delivery.findOne.mockResolvedValue({
+        _id: 'del_stuck_2',
+        orderId: 'order_stuck_002',
+        status: 'DELIVERED',
+        driverInfo: { name: 'Tài xế Test' }
+      });
+
+      const res = await request(app)
+        .patch('/api/v1/deliveries/order_stuck_002/accept')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+
+      expect(res.statusCode).toBe(409);
+      expect(res.body.message).toContain('DELIVERED');
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/orders/internal/order_stuck_002/sync-delivery-status'),
+        expect.objectContaining({
+          method: 'PATCH',
+          body: expect.stringContaining('"DELIVERED"')
+        })
+      );
+      global.fetch = originalFetch;
     });
   });
 });
