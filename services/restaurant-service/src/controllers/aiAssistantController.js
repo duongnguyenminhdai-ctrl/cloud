@@ -201,7 +201,9 @@ exports.chatWithAssistant = async (req, res) => {
       });
     }
 
-    const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+    const apiKey = String(process.env.GEMINI_API_KEY || '')
+      .trim()
+      .replace(/^['"]|['"]$/g, '');
     if (!apiKey) {
       return res.status(503).json({
         success: false,
@@ -221,59 +223,91 @@ exports.chatWithAssistant = async (req, res) => {
       { role: 'user', parts: [{ text: rawMessage }] }
     ];
 
-    const modelName = String(process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      modelName
-    )}:generateContent`;
+    const primaryModel = String(process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+    const candidateModels = Array.from(
+      new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'].filter(Boolean))
+    );
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 22000);
+    const requestPayload = JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: systemInstructionText }]
+      },
+      contents,
+      generationConfig: {
+        temperature: 0.3,
+        topP: 0.9,
+        maxOutputTokens: 900
+      }
+    });
 
-    let geminiResp;
+    let geminiResp = null;
     let geminiData = null;
-    try {
-      geminiResp = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemInstructionText }]
+    let activeModel = primaryModel;
+
+    for (let idx = 0; idx < candidateModels.length; idx += 1) {
+      activeModel = candidateModels[idx];
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        activeModel
+      )}:generateContent`;
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 22000);
+      try {
+        geminiResp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
           },
-          contents,
-          generationConfig: {
-            temperature: 0.3,
-            topP: 0.9,
-            maxOutputTokens: 900
-          }
-        }),
-        signal: controller.signal
-      });
-      geminiData = await geminiResp.json().catch(() => null);
-    } catch (fetchErr) {
-      const isTimeout = fetchErr.name === 'AbortError';
-      return res.status(504).json({
-        success: false,
-        message: isTimeout
-          ? 'Trợ lý FoodFast đang xử lý hơi lâu, bạn vui lòng bấm gửi lại giúp mình nhé.'
-          : 'Không thể kết nối tới dịch vụ AI lúc này. Vui lòng thử lại sau.'
-      });
-    } finally {
-      clearTimeout(timeoutId);
+          body: requestPayload,
+          signal: controller.signal
+        });
+        geminiData = await geminiResp.json().catch(() => null);
+      } catch (fetchErr) {
+        const isTimeout = fetchErr.name === 'AbortError';
+        return res.status(504).json({
+          success: false,
+          message: isTimeout
+            ? 'Trợ lý FoodFast đang xử lý hơi lâu, bạn vui lòng bấm gửi lại giúp mình nhé.'
+            : 'Không thể kết nối tới dịch vụ AI lúc này. Vui lòng thử lại sau.'
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
+      if (geminiResp.ok) break;
+
+      const upstreamStatus = geminiResp.status;
+      console.warn(
+        `[AI Assistant] Gemini API lỗi HTTP (${activeModel}):`,
+        upstreamStatus,
+        geminiData?.error?.message || ''
+      );
+
+      // Nếu model cũ trả 404 (ngừng cấp cho key mới) thì tự fallback sang model kế tiếp
+      if (upstreamStatus === 404 && idx < candidateModels.length - 1) {
+        continue;
+      }
+      break;
     }
 
-    if (!geminiResp.ok) {
-      const upstreamStatus = geminiResp.status;
-      console.warn('[AI Assistant] Gemini API lỗi HTTP:', upstreamStatus, geminiData?.error?.message || '');
+    if (!geminiResp || !geminiResp.ok) {
+      const upstreamStatus = geminiResp?.status || 502;
+      const errReason = geminiData?.error?.details?.[0]?.reason || geminiData?.error?.status || '';
+      const errMsg = String(geminiData?.error?.message || '');
+
       if (upstreamStatus === 429) {
         return res.status(429).json({
           success: false,
           message: 'Trợ lý đang nhận nhiều lượt hỏi cùng lúc, bạn thử lại sau vài giây nhé!'
         });
       }
-      if (upstreamStatus === 401 || upstreamStatus === 403) {
+      if (
+        upstreamStatus === 401 ||
+        upstreamStatus === 403 ||
+        errReason === 'API_KEY_INVALID' ||
+        /API key not valid/i.test(errMsg)
+      ) {
         return res.status(502).json({
           success: false,
           message: 'Khóa GEMINI_API_KEY trên máy chủ chưa hợp lệ hoặc chưa bật quyền Gemini API.'
@@ -297,7 +331,7 @@ exports.chatWithAssistant = async (req, res) => {
       success: true,
       data: {
         reply: safeReply,
-        model: modelName
+        model: activeModel
       }
     });
   } catch (error) {

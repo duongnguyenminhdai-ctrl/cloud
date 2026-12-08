@@ -143,4 +143,45 @@ describe('FoodFast Gemini AI Assistant (POST /api/v1/restaurants/ai/chat)', () =
     expect(sysText).toContain('Charles - Món Âu - Thủ Đức');
     expect(sysText).toContain('FREESHIP50');
   });
+
+  test('Tự động fallback sang gemini-3.5-flash-lite nếu model cấu hình trả 404', async () => {
+    const prevModel = process.env.GEMINI_MODEL;
+    process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        json: async () => ({
+          error: { code: 404, message: 'models/gemini-2.5-flash is no longer available' }
+        })
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: 'Quy trình đặt hàng trên FoodFast gồm 6 bước rất đơn giản.' }]
+              }
+            }
+          ]
+        })
+      });
+
+    try {
+      const res = await request(app)
+        .post('/api/v1/restaurants/ai/chat')
+        .send({ message: 'Quy trình đặt hàng thế nào?' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.model).toBe('gemini-3.5-flash-lite');
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      process.env.GEMINI_MODEL = prevModel;
+    }
+  });
 });
