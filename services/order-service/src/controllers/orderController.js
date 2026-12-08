@@ -468,8 +468,10 @@ exports.createOrder = async (req, res) => {
         if (!matchedMenu) return item;
         const baseMenuPrice = Math.max(0, Number(matchedMenu.price) || 0);
         const hasOptions =
-          (Array.isArray(item.options) && item.options.length > 0) ||
+          (item.options && (Array.isArray(item.options) ? item.options.length > 0 : Object.keys(item.options).length > 0)) ||
           Boolean(item.selectedSize) ||
+          (Array.isArray(item.selectedToppings) && item.selectedToppings.length > 0) ||
+          (Array.isArray(item.selectedOptionsSummary) && item.selectedOptionsSummary.length > 0) ||
           (Array.isArray(item.toppings) && item.toppings.length > 0);
         const safePrice = hasOptions
           ? Math.max(baseMenuPrice, Number(item.price) || 0)

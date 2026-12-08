@@ -26,6 +26,7 @@ import {
   resolveOrderItemImage,
   syncOrderImagesFromMenu
 } from '../utils/menuImageSync';
+import { formatCartItemOptionsList } from '../utils/dishCustomization';
 import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
 
 const CUSTOMER_CANCEL_REASONS = [
@@ -572,14 +573,7 @@ export default function OrderTracking() {
         <h2 className="font-bold text-gray-900 text-base">Chi tiết các món ăn</h2>
         <div className="divide-y divide-gray-100">
           {order.items?.map((item, idx) => {
-            const optionTexts = [
-              item.selectedSize?.name,
-              item.options?.sugar,
-              item.options?.ice,
-              item.options?.spice,
-              item.options?.sauce,
-              item.selectedToppings?.map((t) => t.name).join(', ')
-            ].filter(Boolean);
+            const optionTexts = formatCartItemOptionsList(item);
 
             return (
               <div key={idx} className="py-3 flex items-start justify-between text-sm">

@@ -279,7 +279,7 @@ describe('Auth Service - Unit Tests (Jest + Supertest)', () => {
       global.fetch = originalFetch;
     });
 
-    it('DELETE /api/v1/auth/admin/users/:id gọi Internal HTTP API sang restaurant-service để xóa nhà hàng liên kết (Zero useDb)', async () => {
+    it('DELETE /api/v1/auth/admin/users/:id?permanent=true gọi Internal HTTP API sang restaurant-service để xóa vĩnh viễn nhà hàng liên kết', async () => {
       const jwt = require('jsonwebtoken');
       const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
 
@@ -311,17 +311,117 @@ describe('Auth Service - Unit Tests (Jest + Supertest)', () => {
 
       const adminToken = jwt.sign({ userId: 'admin_master_1', role: 'ADMIN' }, JWT_SECRET);
       const res = await request(app)
-        .delete('/api/v1/auth/admin/users/65f111111111111111111111')
+        .delete('/api/v1/auth/admin/users/65f111111111111111111111?permanent=true')
         .set('Authorization', `Bearer ${adminToken}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
+      expect(res.body.permanent).toBe(true);
       expect(res.body.deletedStoreCount).toBe(1);
       expect(res.body.deletedStoreIds).toEqual(['65f999999999999999999991']);
       expect(global.fetch).toHaveBeenCalledWith(
         expect.stringContaining('/api/v1/stores/internal/by-owner/65f111111111111111111111'),
         expect.objectContaining({ method: 'DELETE' })
       );
+    });
+
+    it('DELETE mềm giữ tài khoản 7 ngày chờ khôi phục, POST restore khôi phục lại tài khoản & cửa hàng', async () => {
+      const jwt = require('jsonwebtoken');
+      const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
+      const adminToken = jwt.sign({ userId: 'admin_master_1', role: 'ADMIN', email: 'admin@foodfast.vn' }, JWT_SECRET);
+
+      const mockUserDoc = {
+        _id: '65f222222222222222222222',
+        name: 'Người Dùng Nhầm',
+        email: 'softdel@foodfast.vn',
+        role: 'USER',
+        isActive: true,
+        tokenVersion: 0,
+        deletedAt: null,
+        purgeAt: null,
+        save: jest.fn().mockResolvedValue(true)
+      };
+
+      User.findById = jest.fn().mockResolvedValue(mockUserDoc);
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          affectedCount: 1,
+          affectedStoreIds: ['store_soft_1'],
+          affectedStoreNames: ['Quán Tạm Ẩn']
+        })
+      });
+
+      const delRes = await request(app)
+        .delete('/api/v1/auth/admin/users/65f222222222222222222222')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(delRes.statusCode).toBe(200);
+      expect(delRes.body.permanent).toBe(false);
+      expect(mockUserDoc.deletedAt).toBeTruthy();
+      expect(mockUserDoc.purgeAt).toBeTruthy();
+      expect(mockUserDoc.isActive).toBe(false);
+      expect(mockUserDoc.tokenVersion).toBe(1);
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/stores/internal/suspend-by-owner/65f222222222222222222222'),
+        expect.objectContaining({ method: 'POST', body: expect.stringContaining('"suspend":true') })
+      );
+
+      const restoreRes = await request(app)
+        .post('/api/v1/auth/admin/users/65f222222222222222222222/restore')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(restoreRes.statusCode).toBe(200);
+      expect(mockUserDoc.deletedAt).toBeNull();
+      expect(mockUserDoc.purgeAt).toBeNull();
+      expect(mockUserDoc.isActive).toBe(true);
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/stores/internal/suspend-by-owner/65f222222222222222222222'),
+        expect.objectContaining({ method: 'POST', body: expect.stringContaining('"suspend":false') })
+      );
+    });
+
+    it('POST /lock khóa tài khoản theo tháng/năm/vô thời hạn kèm lý do & comment, POST /unlock mở khóa thành công', async () => {
+      const jwt = require('jsonwebtoken');
+      const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
+      const adminToken = jwt.sign({ userId: 'admin_master_1', role: 'ADMIN', email: 'admin@foodfast.vn' }, JWT_SECRET);
+
+      const mockUserDoc = {
+        _id: '65f333333333333333333333',
+        email: 'spam@foodfast.vn',
+        isActive: true,
+        tokenVersion: 0,
+        save: jest.fn().mockResolvedValue(true)
+      };
+      User.findById = jest.fn().mockResolvedValue(mockUserDoc);
+
+      const lockRes = await request(app)
+        .post('/api/v1/auth/admin/users/65f333333333333333333333/lock')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          durationUnit: 'months',
+          durationValue: 2,
+          reason: 'Spam đơn hàng / Boom hàng nhiều lần',
+          comment: 'Khách bom 4 đơn COD liên tiếp trong tuần'
+        });
+
+      expect(lockRes.statusCode).toBe(200);
+      expect(lockRes.body.data.isActive).toBe(false);
+      expect(lockRes.body.data.lockDurationLabel).toBe('2 tháng');
+      expect(lockRes.body.data.lockReason).toBe('Spam đơn hàng / Boom hàng nhiều lần');
+      expect(lockRes.body.data.lockComment).toBe('Khách bom 4 đơn COD liên tiếp trong tuần');
+      expect(mockUserDoc.tokenVersion).toBe(1);
+
+      const unlockRes = await request(app)
+        .post('/api/v1/auth/admin/users/65f333333333333333333333/unlock')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(unlockRes.statusCode).toBe(200);
+      expect(mockUserDoc.isActive).toBe(true);
+      expect(mockUserDoc.lockedUntil).toBeNull();
+      expect(mockUserDoc.lockReason).toBe('');
     });
 
     it('GET /api/v1/auth/admin/users trả về linkedStore đồng bộ qua Internal HTTP API từ restaurant-service', async () => {

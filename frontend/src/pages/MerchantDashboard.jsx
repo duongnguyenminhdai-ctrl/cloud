@@ -160,6 +160,10 @@ export default function MerchantDashboard() {
   // Modal Sắp xếp thứ tự danh mục (Image 5)
   const [showCategoryOrderModal, setShowCategoryOrderModal] = useState(false);
   const [editingCategories, setEditingCategories] = useState([]);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [renamingCatId, setRenamingCatId] = useState(null);
+  const [renamingCatName, setRenamingCatName] = useState('');
+  const [savingCategories, setSavingCategories] = useState(false);
 
   // Modal Thêm / Sửa Nhóm Topping (Images 7, 8)
   const [showToppingGroupModal, setShowToppingGroupModal] = useState(false);
@@ -666,12 +670,12 @@ export default function MerchantDashboard() {
       }
     });
 
-    // 3. Đảm bảo 3 danh mục mặc định luôn có mặt
-    defaultCats.forEach((dc) => {
-      if (!catsMap.has(dc.id)) {
+    // 3. Chỉ tự thêm danh mục mặc định khi quán chưa từng thiết lập danh mục nào
+    if (catsMap.size === 0) {
+      defaultCats.forEach((dc) => {
         catsMap.set(dc.id, { ...dc, order: dc.order || catsMap.size + 1 });
-      }
-    });
+      });
+    }
 
     return Array.from(catsMap.values()).sort((a, b) => (a.order || 0) - (b.order || 0));
   }, [store?.categories, store?.menuItems, editingCategories]);
@@ -833,16 +837,56 @@ export default function MerchantDashboard() {
     }
   };
 
-  // Lưu thứ tự danh mục món ăn (Image 5)
+  const handleOpenCategoryModal = () => {
+    setEditingCategories(availableCategories.map((c, idx) => ({ ...c, order: idx + 1 })));
+    setNewCategoryName('');
+    setRenamingCatId(null);
+    setRenamingCatName('');
+    setShowCategoryOrderModal(true);
+  };
+
+  // Lưu danh sách & thứ tự danh mục món ăn (Thêm / Sửa / Xóa / Sắp xếp)
   const handleSaveCategoryOrder = async () => {
+    let listToSave = editingCategories.map((c, idx) => ({
+      id: c.id,
+      name: String(c.name || '').trim(),
+      order: idx + 1
+    }));
+
+    if (renamingCatId && renamingCatName.trim()) {
+      listToSave = listToSave.map((c) =>
+        c.id === renamingCatId ? { ...c, name: renamingCatName.trim() } : c
+      );
+      setRenamingCatId(null);
+      setRenamingCatName('');
+    }
+
+    listToSave = listToSave.filter((c) => c.name);
+    if (listToSave.length === 0) {
+      alert('Cửa hàng cần có ít nhất 1 danh mục món ăn!');
+      return;
+    }
+
+    setSavingCategories(true);
     try {
-      await storeApi.updateCategories({ categories: editingCategories });
-      showToast('Đã lưu thứ tự danh mục thành công!');
+      const res = await storeApi.updateCategories({ categories: listToSave });
+      const savedCats = Array.isArray(res.data?.data) ? res.data.data : listToSave;
+      const savedItems = Array.isArray(res.data?.menuItems) ? res.data.menuItems : store?.menuItems;
+      setEditingCategories(savedCats);
+      if (store) {
+        setStore({ ...store, categories: savedCats, menuItems: savedItems });
+      }
+      if (selectedCategory !== 'ALL' && !savedCats.some((c) => c.id === selectedCategory)) {
+        setSelectedCategory('ALL');
+      }
+      showToast('Đã lưu danh mục thực đơn thành công!');
       setShowCategoryOrderModal(false);
       fetchStoreData({ silent: true });
       publishRealtimeSignal('restaurant', { type: 'store.menu_updated', storeId: store?._id });
     } catch (err) {
-      alert('Lỗi lưu thứ tự: ' + (err.response?.data?.message || err.message));
+      alert('Lỗi lưu danh mục: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setSavingCategories(false);
     }
   };
 
@@ -854,23 +898,80 @@ export default function MerchantDashboard() {
     const temp = updated[index];
     updated[index] = updated[targetIdx];
     updated[targetIdx] = temp;
-    // Cập nhật lại trường order
     updated.forEach((c, idx) => {
       c.order = idx + 1;
     });
     setEditingCategories(updated);
   };
 
-  // Thêm mới danh mục
-  const handleAddCategory = () => {
-    const catName = prompt('Nhập tên danh mục món mới (VD: Cơm trưa, Trà sữa, Khai vị):');
-    if (!catName || !catName.trim()) return;
+  // Thêm mới danh mục trực tiếp từ input trong Modal
+  const handleAddCategory = (e) => {
+    if (e) e.preventDefault();
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) return;
+    if (editingCategories.some((c) => c.name.trim().toLowerCase() === trimmed.toLowerCase())) {
+      alert(`Danh mục "${trimmed}" đã tồn tại!`);
+      return;
+    }
     const newCat = {
       id: `cat_${Date.now()}`,
-      name: catName.trim(),
+      name: trimmed,
       order: editingCategories.length + 1
     };
     setEditingCategories([...editingCategories, newCat]);
+    setNewCategoryName('');
+  };
+
+  const handleStartRenameCategory = (cat) => {
+    setRenamingCatId(cat.id);
+    setRenamingCatName(cat.name);
+  };
+
+  const handleCommitRenameCategory = () => {
+    if (!renamingCatId) return;
+    const trimmed = renamingCatName.trim();
+    if (!trimmed) {
+      alert('Tên danh mục không được để trống!');
+      return;
+    }
+    const duplicated = editingCategories.some(
+      (c) => c.id !== renamingCatId && c.name.trim().toLowerCase() === trimmed.toLowerCase()
+    );
+    if (duplicated) {
+      alert(`Danh mục "${trimmed}" đã tồn tại!`);
+      return;
+    }
+    setEditingCategories((prev) =>
+      prev.map((c) => (c.id === renamingCatId ? { ...c, name: trimmed } : c))
+    );
+    setRenamingCatId(null);
+    setRenamingCatName('');
+  };
+
+  const handleDeleteCategory = (cat) => {
+    if (editingCategories.length <= 1) {
+      alert('Cửa hàng cần giữ lại ít nhất 1 danh mục món ăn!');
+      return;
+    }
+    const linkedCount = (store?.menuItems || []).filter(
+      (m) => (m.categoryId || m.category) === cat.id
+    ).length;
+    if (
+      linkedCount > 0 &&
+      !window.confirm(
+        `Danh mục "${cat.name}" hiện đang có ${linkedCount} món ăn.\nNếu xóa, các món đó sẽ được chuyển sang danh mục đầu tiên còn lại. Bạn có chắc muốn xóa?`
+      )
+    ) {
+      return;
+    }
+    const next = editingCategories
+      .filter((c) => c.id !== cat.id)
+      .map((c, idx) => ({ ...c, order: idx + 1 }));
+    setEditingCategories(next);
+    if (renamingCatId === cat.id) {
+      setRenamingCatId(null);
+      setRenamingCatName('');
+    }
   };
 
   // Thêm nhanh danh mục ngay trong Modal Món ăn
@@ -2410,11 +2511,11 @@ export default function MerchantDashboard() {
               {canManageStore && menuSubTab === 'items' && (
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => setShowCategoryOrderModal(true)}
+                    onClick={handleOpenCategoryModal}
                     className="px-3 py-1.5 bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold border border-[rgba(154,106,62,0.18)] dark:border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-                    <span>Sắp xếp danh mục</span>
+                    <span>Quản lý danh mục</span>
                   </button>
                   <button
                     onClick={handleOpenAddItemModal}
@@ -3583,62 +3684,172 @@ export default function MerchantDashboard() {
       )}
 
       {/* ===================================================================== */}
-      {/* MODAL 2: SẮP XẾP THỨ TỰ DANH MỤC MÓN (Image 5) */}
+      {/* MODAL 2: QUẢN LÝ DANH MỤC MÓN ĂN (THÊM / SỬA / XÓA / SẮP XẾP) */}
       {/* ===================================================================== */}
       {showCategoryOrderModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="font-bold text-white text-base">Vị trí danh mục món ăn</h3>
-              <button onClick={() => setShowCategoryOrderModal(false)} className="text-slate-400 hover:text-white">
+              <h3 className="font-bold text-white text-base">Quản lý danh mục món ăn</h3>
+              <button
+                type="button"
+                onClick={() => setShowCategoryOrderModal(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <p className="text-xs text-slate-400">
-              Điều chỉnh các mũi tên $\uparrow \downarrow$ để sắp xếp nhóm danh mục xuất hiện trước mắt khách hàng.
+              Thêm mới, đổi tên, xóa hoặc nhấn ↑ / ↓ để sắp xếp nhóm danh mục xuất hiện trước mắt khách hàng.
             </p>
 
-            <div className="space-y-2 max-h-60 overflow-y-auto">
-              {editingCategories.map((cat, idx) => (
-                <div key={cat.id} className="p-3 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-between text-xs">
-                  <span className="font-bold text-white">{idx + 1}. {cat.name}</span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => handleMoveCategory(idx, -1)}
-                      className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === editingCategories.length - 1}
-                      onClick={() => handleMoveCategory(idx, 1)}
-                      className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white"
-                    >
-                      <ArrowDown className="w-3.5 h-3.5" />
-                    </button>
+            {/* Form thêm nhanh danh mục trực tiếp */}
+            <form onSubmit={handleAddCategory} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={newCategoryName}
+                onChange={(e) => setNewCategoryName(e.target.value)}
+                placeholder="Nhập tên danh mục mới (VD: Cơm trưa, Trà sữa...)"
+                maxLength={80}
+                className="flex-1 px-3.5 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-orange-500"
+              />
+              <button
+                type="submit"
+                disabled={!newCategoryName.trim()}
+                className="px-4 py-2.5 bg-orange-600/20 hover:bg-orange-600 text-orange-300 hover:text-white border border-orange-500/40 rounded-xl text-xs font-bold flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" /> Thêm
+              </button>
+            </form>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              {editingCategories.map((cat, idx) => {
+                const isRenaming = renamingCatId === cat.id;
+                const itemCount = (store?.menuItems || []).filter(
+                  (m) => (m.categoryId || m.category) === cat.id
+                ).length;
+
+                return (
+                  <div
+                    key={cat.id}
+                    className="p-3 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-between gap-2 text-xs"
+                  >
+                    {isRenaming ? (
+                      <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                        <input
+                          type="text"
+                          value={renamingCatName}
+                          onChange={(e) => setRenamingCatName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleCommitRenameCategory();
+                            } else if (e.key === 'Escape') {
+                              setRenamingCatId(null);
+                              setRenamingCatName('');
+                            }
+                          }}
+                          autoFocus
+                          maxLength={80}
+                          className="flex-1 px-2.5 py-1.5 bg-slate-900 border border-orange-500 rounded-lg text-white text-xs focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleCommitRenameCategory}
+                          className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                          title="Lưu tên mới"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingCatId(null);
+                            setRenamingCatName('');
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-300 cursor-pointer"
+                          title="Hủy sửa"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span className="font-bold text-white truncate">
+                          {idx + 1}. {cat.name}
+                        </span>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-900 text-slate-400 border border-slate-700 shrink-0">
+                          {itemCount} món
+                        </span>
+                      </div>
+                    )}
+
+                    {!isRenaming && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleStartRenameCategory(cat)}
+                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-orange-600 text-slate-200 hover:text-white cursor-pointer transition-colors"
+                          title="Đổi tên danh mục"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveCategory(idx, -1)}
+                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white cursor-pointer"
+                          title="Đưa lên trên"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === editingCategories.length - 1}
+                          onClick={() => handleMoveCategory(idx, 1)}
+                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white cursor-pointer"
+                          title="Đưa xuống dưới"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={editingCategories.length <= 1}
+                          onClick={() => handleDeleteCategory(cat)}
+                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-rose-600 disabled:opacity-30 text-slate-200 hover:text-white cursor-pointer transition-colors"
+                          title={
+                            editingCategories.length <= 1
+                              ? 'Cần giữ ít nhất 1 danh mục'
+                              : itemCount > 0
+                              ? `Xóa danh mục (${itemCount} món sẽ chuyển sang danh mục đầu tiên)`
+                              : 'Xóa danh mục'
+                          }
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
-            <div className="flex items-center gap-2 pt-2">
+            <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
               <button
                 type="button"
-                onClick={handleAddCategory}
-                className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold border border-slate-700 transition-colors"
+                onClick={() => setShowCategoryOrderModal(false)}
+                className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold border border-slate-700 transition-colors cursor-pointer"
               >
-                + Thêm nhóm
+                Đóng
               </button>
               <button
                 type="button"
+                disabled={savingCategories}
                 onClick={handleSaveCategoryOrder}
-                className="flex-1 py-2.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors"
+                className="flex-1 py-2.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors disabled:opacity-50 cursor-pointer"
               >
-                Lưu vị trí danh mục
+                {savingCategories ? 'Đang lưu...' : 'Lưu danh mục'}
               </button>
             </div>
           </div>

@@ -36,6 +36,7 @@ import DeliveryBadge from '../components/DeliveryBadge';
 import AddressPickerModal from '../components/AddressPickerModal';
 import DishCustomizationModal from '../components/DishCustomizationModal';
 import UpdateVariantModal from '../components/UpdateVariantModal';
+import CartDrawerModal from '../components/CartDrawerModal';
 import { hasDishCustomization } from '../utils/dishCustomization';
 import { compressReviewImage } from '../utils/imageHelpers';
 import Pagination from '../components/Pagination';
@@ -457,6 +458,7 @@ export default function RestaurantDetail() {
   };
 
   const [customizingDish, setCustomizingDish] = useState(null);
+  const [isCartDrawerOpen, setIsCartDrawerOpen] = useState(false);
 
   const handleOpenCustomization = (item) => {
     setCustomizingDish(item);
@@ -479,7 +481,7 @@ export default function RestaurantDetail() {
       return;
     }
     // Nếu món có cấu hình tùy chọn (Size, sốt, topping do quán đặt) -> mở Modal tùy chọn
-    if (hasDishCustomization(item)) {
+    if (hasDishCustomization(item, restaurant?.toppingGroups || [])) {
       handleOpenCustomization(item);
     } else {
       // Món chỉ có 1 size chuẩn, không topping -> thêm ngay vào giỏ hàng
@@ -862,7 +864,7 @@ export default function RestaurantDetail() {
                           <>
                             <Check className="w-3.5 h-3.5" /> Đã thêm
                           </>
-                        ) : hasDishCustomization(item) ? (
+                        ) : hasDishCustomization(item, restaurant?.toppingGroups || []) ? (
                           <>
                             <Plus className="w-3.5 h-3.5" /> Tùy chọn & Thêm
                           </>
@@ -1471,32 +1473,48 @@ export default function RestaurantDetail() {
         </div>
       )}
 
-      {/* Floating Bottom Cart Bar for Mobile: Nổi phía trên Bottom Navigation (bottom-18 trên mobile, bottom-4 trên desktop) */}
+      {/* Floating Bottom Cart Bar + Corner Cart Button: Bấm vào Giỏ để xem chi tiết món & topping đã chọn */}
       {totalItems > 0 && (
         <div className="fixed bottom-18 md:bottom-4 left-3 right-3 sm:left-4 sm:right-4 max-w-4xl mx-auto z-40 animate-bounce-subtle">
           <div className="bg-gradient-to-r from-gray-900 to-gray-800 text-white rounded-2xl p-3 sm:p-4 shadow-2xl flex items-center justify-between gap-2 border border-gray-700/50 backdrop-blur-md">
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-              <div className="relative p-2 rounded-xl bg-orange-600 text-white shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsCartDrawerOpen(true)}
+              className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 text-left group cursor-pointer"
+              title="Bấm để xem chi tiết giỏ hàng & list topping đã chọn"
+            >
+              <div className="relative p-2 rounded-xl bg-orange-600 group-hover:bg-orange-500 text-white shrink-0 transition-colors">
                 <ShoppingBag className="w-5 h-5" />
-                <span className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-white text-orange-600 text-xs font-bold rounded-full flex items-center justify-center">
+                <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 bg-white text-orange-600 text-xs font-bold rounded-full flex items-center justify-center">
                   {totalItems}
                 </span>
               </div>
               <div className="min-w-0">
-                <p className="text-[11px] text-gray-400 font-medium truncate">Tổng ({totalItems} món)</p>
+                <p className="text-[11px] text-gray-300 font-medium truncate">
+                  Giỏ hàng ({totalItems} món) • <span className="text-orange-400 underline">Xem topping & chi tiết</span>
+                </p>
                 <p className="text-base sm:text-lg font-extrabold text-white truncate">
                   {totalPrice.toLocaleString('vi-VN')} đ
                 </p>
               </div>
-            </div>
+            </button>
 
-            <Link
-              to="/checkout"
-              className="px-3.5 sm:px-5 py-2 sm:py-2.5 bg-orange-600 hover:bg-orange-500 text-white text-xs sm:text-sm font-bold rounded-xl shadow-lg shadow-orange-600/30 transition-all shrink-0 text-center"
-            >
-              <span className="hidden sm:inline">Xem Giỏ Hàng & Thanh Toán →</span>
-              <span className="sm:hidden">Thanh toán →</span>
-            </Link>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsCartDrawerOpen(true)}
+                className="px-3 py-2 sm:py-2.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl border border-white/15 transition-colors cursor-pointer"
+              >
+                Xem giỏ
+              </button>
+              <Link
+                to="/checkout"
+                className="px-3.5 sm:px-5 py-2 sm:py-2.5 bg-orange-600 hover:bg-orange-500 text-white text-xs sm:text-sm font-bold rounded-xl shadow-lg shadow-orange-600/30 transition-all text-center"
+              >
+                <span className="hidden sm:inline">Tiếp tục →</span>
+                <span className="sm:hidden">Tiếp tục →</span>
+              </Link>
+            </div>
           </div>
         </div>
       )}
@@ -1512,9 +1530,16 @@ export default function RestaurantDetail() {
       {/* Modal tùy biến món ăn chuẩn FoodFast (Size, Toppings, Mức ngọt/đá, Ghi chú quán) */}
       <DishCustomizationModal
         dish={customizingDish}
+        storeToppingGroups={restaurant?.toppingGroups || []}
         isOpen={!!customizingDish}
         onClose={() => setCustomizingDish(null)}
         onConfirm={handleConfirmCustomization}
+      />
+
+      {/* Modal Giỏ hàng xem lại chi tiết danh sách món & topping đã chọn */}
+      <CartDrawerModal
+        isOpen={isCartDrawerOpen}
+        onClose={() => setIsCartDrawerOpen(false)}
       />
 
       {/* Modal chỉnh sửa / giảm biến thể giỏ hàng phong cách FoodFast */}

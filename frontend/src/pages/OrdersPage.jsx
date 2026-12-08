@@ -40,6 +40,7 @@ import {
   isMissingOrGenericDishImage,
   syncOrderImagesFromMenu
 } from '../utils/menuImageSync';
+import { formatCartItemOptionsList } from '../utils/dishCustomization';
 import { compressReviewImage } from '../utils/imageHelpers';
 import Pagination, { paginateList } from '../components/Pagination';
 import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
@@ -1721,14 +1722,7 @@ export default function OrdersPage({ initialTab }) {
                 <div className="divide-y divide-gray-100 dark:divide-stone-800 bg-white dark:bg-[#1f1b18] rounded-2xl border border-gray-100 dark:border-[rgba(240,234,224,0.1)] shadow-sm p-3 space-y-3 transition-colors">
                   {paginatedCartItems.items.map((item) => {
                     const itemKey = item.cartItemId || item.menuItemId || item._id;
-                    const optionTexts = [
-                      item.selectedSize?.name,
-                      item.options?.sugar,
-                      item.options?.ice,
-                      item.options?.spice,
-                      item.options?.sauce,
-                      item.selectedToppings?.map((t) => t.name).join(', ')
-                    ].filter(Boolean);
+                    const optionTexts = formatCartItemOptionsList(item);
 
                     return (
                       <div key={itemKey} className="pt-3 first:pt-0 flex items-start justify-between gap-3">

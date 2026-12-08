@@ -1,5 +1,6 @@
 import React from 'react';
 import { X, Minus, Plus, ShoppingBag, Trash2 } from 'lucide-react';
+import { formatCartItemOptionsList } from '../utils/dishCustomization';
 
 /**
  * Modal cập nhật / giảm số lượng biến thể trong giỏ hàng chuẩn FoodFast
@@ -51,17 +52,7 @@ export default function UpdateVariantModal({
             const subtotal = price * qty;
 
             // Xây dựng mô tả biến thể (Size, options, toppings, note)
-            const details = [];
-            if (v.selectedSize?.name) details.push(`Size ${v.selectedSize.name}`);
-            if (v.options && Object.keys(v.options).length > 0) {
-              Object.entries(v.options).forEach(([groupName, optVal]) => {
-                if (optVal) details.push(`${groupName}: ${optVal}`);
-              });
-            }
-            if (v.selectedToppings && v.selectedToppings.length > 0) {
-              const toppingNames = v.selectedToppings.map((t) => t.name).join(', ');
-              details.push(`Topping: ${toppingNames}`);
-            }
+            const details = formatCartItemOptionsList(v);
             if (v.note) details.push(`Ghi chú: "${v.note}"`);
 
             return (

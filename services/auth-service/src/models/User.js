@@ -122,6 +122,55 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: true
     },
+    lockedAt: {
+      type: Date,
+      default: null
+    },
+    lockedUntil: {
+      type: Date,
+      default: null
+    },
+    lockIsPermanent: {
+      type: Boolean,
+      default: false
+    },
+    lockDurationLabel: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    lockReason: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    lockComment: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    lockedBy: {
+      type: String,
+      default: null
+    },
+    deletedAt: {
+      type: Date,
+      default: null,
+      index: true
+    },
+    purgeAt: {
+      type: Date,
+      default: null,
+      index: true
+    },
+    deletedBy: {
+      type: String,
+      default: null
+    },
+    previousIsActive: {
+      type: Boolean,
+      default: true
+    },
     tokenVersion: {
       type: Number,
       default: 0

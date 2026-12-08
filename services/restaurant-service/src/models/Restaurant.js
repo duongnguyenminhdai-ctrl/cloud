@@ -431,6 +431,14 @@ const restaurantSchema = new mongoose.Schema(
       bannedBy: { type: String, default: 'Admin' },
       unbannedAt: { type: Date, default: null }
     },
+    ownerDeletedSuspended: {
+      type: Boolean,
+      default: false
+    },
+    previousStatusBeforeOwnerDelete: {
+      type: String,
+      default: ''
+    },
 
     // 17. Thông báo và Cảnh báo gửi tới Chủ quán từ Admin
     notifications: [

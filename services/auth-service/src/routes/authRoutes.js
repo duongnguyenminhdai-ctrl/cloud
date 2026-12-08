@@ -112,12 +112,36 @@ router.put(
   authController.adminUpdateUser
 );
 
-// Xóa tài khoản
+// Xóa tài khoản (mặc định xóa mềm 7 ngày; ?permanent=true để xóa vĩnh viễn)
 router.delete(
   ['/admin/users/:id', '/auth/admin/users/:id', '/api/auth/admin/users/:id', '/api/v1/auth/admin/users/:id'],
   verifyToken,
   requireAdmin,
   authController.adminDeleteUser
+);
+
+// Khôi phục tài khoản đã xóa (trong vòng 7 ngày)
+router.post(
+  ['/admin/users/:id/restore', '/auth/admin/users/:id/restore', '/api/auth/admin/users/:id/restore', '/api/v1/auth/admin/users/:id/restore'],
+  verifyToken,
+  requireAdmin,
+  authController.adminRestoreUser
+);
+
+// Khóa tài khoản có thời hạn (ngày / tháng / năm) hoặc vô thời hạn kèm lý do
+router.post(
+  ['/admin/users/:id/lock', '/auth/admin/users/:id/lock', '/api/auth/admin/users/:id/lock', '/api/v1/auth/admin/users/:id/lock'],
+  verifyToken,
+  requireAdmin,
+  authController.adminLockUser
+);
+
+// Mở khóa tài khoản
+router.post(
+  ['/admin/users/:id/unlock', '/auth/admin/users/:id/unlock', '/api/auth/admin/users/:id/unlock', '/api/v1/auth/admin/users/:id/unlock'],
+  verifyToken,
+  requireAdmin,
+  authController.adminUnlockUser
 );
 
 // Đổi mật khẩu tài khoản Admin

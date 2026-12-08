@@ -2,6 +2,11 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('../models/User');
+const {
+  isLockExpired,
+  formatLockBlockMessage,
+  formatDeletedBlockMessage
+} = require('../utils/userAccountStatus');
 
 const JWT_SECRET =
   process.env.JWT_SECRET ||
@@ -52,20 +57,46 @@ const verifyToken = async (req, res, next) => {
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
 
-    // Kiểm tra trạng thái hoạt động và tokenVersion khi kết nối DB thực đang hoạt động
+    // Kiểm tra trạng thái hoạt động, xóa mềm và tokenVersion khi kết nối DB thực đang hoạt động
     if (mongoose.connection && mongoose.connection.readyState === 1 && decoded?.userId) {
-      const dbUser = await User.findById(decoded.userId).select('isActive tokenVersion role').lean();
+      const dbUser = await User.findById(decoded.userId)
+        .select('isActive tokenVersion role deletedAt purgeAt lockedUntil lockIsPermanent lockReason lockComment')
+        .lean();
       if (!dbUser) {
         return res.status(401).json({
           success: false,
           message: 'Tài khoản không tồn tại hoặc đã bị xóa.'
         });
       }
-      if (dbUser.isActive === false) {
+      if (dbUser.deletedAt) {
         return res.status(403).json({
           success: false,
-          message: 'Tài khoản đã bị vô hiệu hóa.'
+          message: formatDeletedBlockMessage(dbUser)
         });
+      }
+      if (dbUser.isActive === false) {
+        if (isLockExpired(dbUser)) {
+          await User.updateOne(
+            { _id: dbUser._id },
+            {
+              $set: {
+                isActive: true,
+                lockedAt: null,
+                lockedUntil: null,
+                lockIsPermanent: false,
+                lockDurationLabel: '',
+                lockReason: '',
+                lockComment: '',
+                lockedBy: null
+              }
+            }
+          ).catch(() => {});
+        } else {
+          return res.status(403).json({
+            success: false,
+            message: formatLockBlockMessage(dbUser)
+          });
+        }
       }
       if (
         decoded.tokenVersion !== undefined &&

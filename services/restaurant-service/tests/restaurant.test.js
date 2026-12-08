@@ -345,5 +345,105 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
       expect(mockStore.phone).toBe('0909123456');
       expect(mockStore.save).toHaveBeenCalled();
     });
+
+    it('POST /api/v1/stores/internal/suspend-by-owner/:ownerId tạm ẩn và khôi phục quán theo xóa mềm user', async () => {
+      const { INTERNAL_SERVICE_SECRET } = require('../src/middlewares/authMiddleware');
+      const mockStore = {
+        _id: 'store_susp_1',
+        name: 'Quán Chờ Khôi Phục',
+        ownerId: 'owner_susp_1',
+        status: 'ACTIVE',
+        ownerDeletedSuspended: false,
+        previousStatusBeforeOwnerDelete: '',
+        save: jest.fn().mockResolvedValue(true)
+      };
+      Restaurant.find = jest.fn().mockResolvedValue([mockStore]);
+
+      const suspRes = await request(app)
+        .post('/api/v1/stores/internal/suspend-by-owner/owner_susp_1')
+        .set('x-internal-service-key', INTERNAL_SERVICE_SECRET)
+        .send({ suspend: true, email: 'owner@foodfast.vn' });
+
+      expect(suspRes.statusCode).toBe(200);
+      expect(suspRes.body.affectedCount).toBe(1);
+      expect(mockStore.status).toBe('LOCKED');
+      expect(mockStore.ownerDeletedSuspended).toBe(true);
+      expect(mockStore.previousStatusBeforeOwnerDelete).toBe('ACTIVE');
+
+      const restoreRes = await request(app)
+        .post('/api/v1/stores/internal/suspend-by-owner/owner_susp_1')
+        .set('x-internal-service-key', INTERNAL_SERVICE_SECRET)
+        .send({ suspend: false, email: 'owner@foodfast.vn' });
+
+      expect(restoreRes.statusCode).toBe(200);
+      expect(restoreRes.body.affectedCount).toBe(1);
+      expect(mockStore.status).toBe('ACTIVE');
+      expect(mockStore.ownerDeletedSuspended).toBe(false);
+    });
+  });
+
+  // 7. Test Quản lý Danh mục món (Thêm / Sửa / Xóa / Sắp xếp)
+  describe('PUT /api/v1/restaurants/my-store/categories', () => {
+    it('Chủ quán thêm/sửa/xóa danh mục và tự động chuyển món mồ côi sang danh mục đầu tiên', async () => {
+      const jwt = require('jsonwebtoken');
+      const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
+      const ownerToken = jwt.sign({ userId: 'owner_cat_1', role: 'USER' }, JWT_SECRET);
+
+      const mockStore = {
+        _id: 'store_cat_1',
+        ownerId: 'owner_cat_1',
+        categories: [
+          { id: 'cat_main', name: 'Món chính', order: 1 },
+          { id: 'cat_snack', name: 'Đồ ăn vặt', order: 2 }
+        ],
+        menuItems: [
+          { _id: 'm1', name: 'Cơm sườn', categoryId: 'cat_main' },
+          { _id: 'm2', name: 'Khoai tây lắc', categoryId: 'cat_snack' }
+        ],
+        save: jest.fn().mockResolvedValue(true)
+      };
+      Restaurant.findOne = jest.fn().mockResolvedValue(mockStore);
+
+      // Xóa cat_snack, giữ & đổi tên cat_main, thêm cat_combo
+      const res = await request(app)
+        .put('/api/v1/restaurants/my-store/categories')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({
+          categories: [
+            { id: 'cat_main', name: 'Món đặc sản', order: 1 },
+            { id: 'cat_combo', name: 'Combo tiết kiệm', order: 2 }
+          ]
+        });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toHaveLength(2);
+      expect(res.body.data[0].name).toBe('Món đặc sản');
+      expect(res.body.data[1].name).toBe('Combo tiết kiệm');
+      // Món m2 từng thuộc cat_snack (đã xóa) tự chuyển sang danh mục đầu tiên (cat_main)
+      expect(mockStore.menuItems[1].categoryId).toBe('cat_main');
+      expect(mockStore.save).toHaveBeenCalled();
+    });
+
+    it('Từ chối 400 nếu xóa sạch toàn bộ danh mục không còn nhóm nào', async () => {
+      const jwt = require('jsonwebtoken');
+      const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
+      const ownerToken = jwt.sign({ userId: 'owner_cat_1', role: 'USER' }, JWT_SECRET);
+
+      Restaurant.findOne = jest.fn().mockResolvedValue({
+        _id: 'store_cat_1',
+        ownerId: 'owner_cat_1',
+        categories: [{ id: 'cat_main', name: 'Món chính', order: 1 }],
+        menuItems: []
+      });
+
+      const res = await request(app)
+        .put('/api/v1/restaurants/my-store/categories')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ categories: [] });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
   });
 });

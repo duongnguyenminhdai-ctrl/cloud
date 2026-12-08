@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   ShieldCheck, Users, Store, Key, LogOut, Search, Filter,
-  Trash2, Edit, CheckCircle2, XCircle, Clock, Plus, ChevronLeft,
+  Trash2, Edit, CheckCircle2, XCircle, Clock, Plus, ChevronLeft, RotateCcw,
   ChevronRight, RefreshCw, AlertCircle, Save, X, Eye, EyeOff, Lock,
   Building, User, CreditCard, TrendingUp, FileText, Check, ExternalLink,
   ZoomIn, MapPin, Phone, Mail, FileCheck, Calendar, Info,
@@ -680,6 +680,8 @@ export default function AdminDashboard() {
   // =========================================================================
   const [users, setUsers] = useState([]);
   const [userTotal, setUserTotal] = useState(0);
+  const [userCounts, setUserCounts] = useState({ active: 0, locked: 0, deleted: 0 });
+  const [userViewTab, setUserViewTab] = useState('active'); // 'active' | 'locked' | 'deleted'
   const [userPage, setUserPage] = useState(1);
   const [userLimit, setUserLimit] = useState(5);
   const [userSearch, setUserSearch] = useState('');
@@ -687,6 +689,15 @@ export default function AdminDashboard() {
   const [userSortBy, setUserSortBy] = useState('createdAt');
   const [userSortOrder, setUserSortOrder] = useState('desc');
   const [usersLoading, setUsersLoading] = useState(false);
+
+  // Modal Khóa tài khoản (ngày / tháng / năm / vô thời hạn + lý do & comment)
+  const [showLockUserModal, setShowLockUserModal] = useState(false);
+  const [lockTargetUser, setLockTargetUser] = useState(null);
+  const [lockDurationUnit, setLockDurationUnit] = useState('days'); // 'days' | 'months' | 'years' | 'permanent'
+  const [lockDurationValue, setLockDurationValue] = useState(7);
+  const [lockReason, setLockReason] = useState('');
+  const [lockComment, setLockComment] = useState('');
+  const [lockingUser, setLockingUser] = useState(false);
 
   // Cấu hình kiểm soát xác minh số điện thoại qua SMS OTP (Firebase Phone Auth)
   const [phoneVerifConfig, setPhoneVerifConfig] = useState({ required: true, loading: false });
@@ -740,6 +751,7 @@ export default function AdminDashboard() {
       const params = {
         page: userPage,
         limit: userLimit,
+        view: userViewTab,
         search: userSearch || undefined,
         role: userRoleFilter !== 'ALL' ? userRoleFilter : undefined,
         sortBy: userSortBy,
@@ -749,6 +761,9 @@ export default function AdminDashboard() {
       if (res.data?.success) {
         setUsers(res.data.data);
         setUserTotal(res.data.pagination.total);
+        if (res.data.counts) {
+          setUserCounts(res.data.counts);
+        }
       }
     } catch (err) {
       if (!silent) {
@@ -767,7 +782,7 @@ export default function AdminDashboard() {
         fetchStores({ silent: true });
       }
     }
-  }, [activeTab, userPage, userLimit, userRoleFilter, userSortBy, userSortOrder]);
+  }, [activeTab, userPage, userLimit, userViewTab, userRoleFilter, userSortBy, userSortOrder]);
 
   const handleSearchUsers = (e) => {
     e.preventDefault();
@@ -775,30 +790,113 @@ export default function AdminDashboard() {
     fetchUsers();
   };
 
-  const handleToggleUserActive = async (u) => {
+  const computeLockPreviewDate = (unit, val) => {
+    if (unit === 'permanent') return null;
+    const num = Math.max(1, parseInt(val, 10) || 1);
+    const d = new Date();
+    if (unit === 'days') d.setDate(d.getDate() + num);
+    else if (unit === 'months') d.setMonth(d.getMonth() + num);
+    else if (unit === 'years') d.setFullYear(d.getFullYear() + num);
+    return d;
+  };
+
+  const formatPurgeCountdown = (purgeAt) => {
+    if (!purgeAt) return 'Còn tối đa 7 ngày';
+    const diffMs = new Date(purgeAt).getTime() - Date.now();
+    if (diffMs <= 0) return 'Đang chờ dọn vĩnh viễn';
+    const totalHours = Math.floor(diffMs / (1000 * 60 * 60));
+    const days = Math.floor(totalHours / 24);
+    const hours = totalHours % 24;
+    if (days > 0) return `Còn ${days} ngày ${hours} giờ`;
+    const mins = Math.max(1, Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60)));
+    return hours > 0 ? `Còn ${hours} giờ ${mins} phút` : `Còn ${mins} phút`;
+  };
+
+  const handleOpenLockUserModal = (u) => {
+    if (u._id === user?.id) {
+      alert('Bạn không thể tự khóa tài khoản Admin đang đăng nhập!');
+      return;
+    }
+    setLockTargetUser(u);
+    setLockDurationUnit('days');
+    setLockDurationValue(7);
+    setLockReason('');
+    setLockComment('');
+    setShowLockUserModal(true);
+  };
+
+  const handleConfirmLockUser = async (e) => {
+    e.preventDefault();
+    if (!lockTargetUser) return;
+    if (!lockReason.trim() && !lockComment.trim()) {
+      alert('Vui lòng chọn hoặc nhập lý do khóa tài khoản!');
+      return;
+    }
+    if (lockDurationUnit !== 'permanent' && (!Number(lockDurationValue) || Number(lockDurationValue) < 1)) {
+      alert('Thời lượng khóa phải lớn hơn hoặc bằng 1!');
+      return;
+    }
+
+    setLockingUser(true);
     try {
-      await adminApi.updateUser(u._id, { isActive: !u.isActive });
-      showNotif('success', `Đã ${!u.isActive ? 'mở khóa' : 'khóa'} tài khoản [${u.email}] thành công!`);
-      fetchUsers({ silent: true });
-      fetchStores({ silent: true });
-      publishRealtimeSignal('admin', { type: 'user.updated', userId: u._id });
-      publishRealtimeSignal('restaurant', { type: 'store.updated' });
+      const res = await adminApi.lockUser(lockTargetUser._id, {
+        durationUnit: lockDurationUnit,
+        durationValue: lockDurationUnit === 'permanent' ? null : Number(lockDurationValue),
+        isPermanent: lockDurationUnit === 'permanent',
+        reason: lockReason.trim() || lockComment.trim(),
+        comment: lockComment.trim()
+      });
+      showNotif('success', res.data?.message || `Đã khóa tài khoản [${lockTargetUser.email}] thành công!`);
+      setShowLockUserModal(false);
+      setLockTargetUser(null);
+      await fetchUsers({ silent: true });
+      publishRealtimeSignal('admin', { type: 'user.updated', userId: lockTargetUser._id });
     } catch (err) {
-      showNotif('error', err.response?.data?.message || err.message || 'Lỗi đổi trạng thái tài khoản');
+      showNotif('error', err.response?.data?.message || err.message || 'Lỗi khóa tài khoản');
+    } finally {
+      setLockingUser(false);
     }
   };
 
-  const handleDeleteUser = async (id, email, linkedStoreName = '') => {
+  const handleUnlockUser = async (u) => {
+    try {
+      const res = await adminApi.unlockUser(u._id);
+      showNotif('success', res.data?.message || `Đã mở khóa tài khoản [${u.email}] thành công!`);
+      await fetchUsers({ silent: true });
+      publishRealtimeSignal('admin', { type: 'user.updated', userId: u._id });
+    } catch (err) {
+      showNotif('error', err.response?.data?.message || err.message || 'Lỗi mở khóa tài khoản');
+    }
+  };
+
+  const handleRestoreUser = async (u) => {
+    try {
+      const res = await adminApi.restoreUser(u._id);
+      showNotif('success', res.data?.message || `Đã khôi phục tài khoản [${u.email}] thành công!`);
+      await Promise.all([
+        fetchUsers({ silent: true }),
+        fetchStores({ silent: true }),
+        fetchPendingCount()
+      ]);
+      publishRealtimeSignal('admin', { type: 'user.updated', userId: u._id });
+      publishRealtimeSignal('restaurant', { type: 'store.updated' });
+    } catch (err) {
+      showNotif('error', err.response?.data?.message || err.message || 'Lỗi khôi phục tài khoản');
+    }
+  };
+
+  const handleDeleteUser = async (id, email, linkedStoreName = '', { permanent = false } = {}) => {
     if (id === user?.id) {
       alert('Bạn không thể tự xóa tài khoản Admin đang đăng nhập!');
       return;
     }
-    const storeWarn = linkedStoreName
-      ? `\n\n⚠️ Tài khoản này đang sở hữu quán [${linkedStoreName}] — cửa hàng tương ứng cũng sẽ bị xóa vĩnh viễn!`
-      : '';
-    if (!window.confirm(`Bạn có chắc chắn muốn xóa tài khoản [${email}]? Dữ liệu không thể phục hồi.${storeWarn}`)) return;
+    const confirmMsg = permanent
+      ? `Xóa VĨNH VIỄN tài khoản [${email}]${linkedStoreName ? ` và quán [${linkedStoreName}]` : ''} khỏi database?\n\n⚠️ Hành động này KHÔNG thể khôi phục!`
+      : `Chuyển tài khoản [${email}]${linkedStoreName ? ` (và tạm ẩn quán [${linkedStoreName}])` : ''} vào danh sách Đã xóa?\n\n⏳ Bạn có thể khôi phục trong vòng 7 ngày. Sau 7 ngày hệ thống sẽ tự động xóa vĩnh viễn khỏi database.`;
+
+    if (!window.confirm(confirmMsg)) return;
     try {
-      const res = await adminApi.deleteUser(id);
+      const res = await adminApi.deleteUser(id, { permanent });
       showNotif('success', res.data?.message || `Đã xóa tài khoản [${email}] thành công!`);
       await Promise.all([
         fetchUsers({ silent: true }),
@@ -1629,7 +1727,11 @@ export default function AdminDashboard() {
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div>
                 <h2 className="text-xl font-bold text-white">Quản lý danh sách tài khoản</h2>
-                <p className="text-xs text-slate-400 mt-0.5">Tổng số {userTotal} tài khoản người dùng và quản trị</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Đang hoạt động: <strong className="text-emerald-400">{userCounts.active}</strong> • Đang bị khóa:{' '}
+                  <strong className="text-amber-400">{userCounts.locked}</strong> • Đã xóa (chờ 7 ngày):{' '}
+                  <strong className="text-rose-400">{userCounts.deleted}</strong>
+                </p>
               </div>
               <button
                 onClick={handleOpenCreateUser}
@@ -1700,6 +1802,64 @@ export default function AdminDashboard() {
               </div>
             </div>
 
+            {/* Sub-tabs: Hoạt động / Bị khóa / Đã xóa (7 ngày) */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setUserViewTab('active');
+                  setUserPage(1);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition cursor-pointer ${
+                  userViewTab === 'active'
+                    ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50 shadow-sm'
+                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Đang hoạt động ({userCounts.active})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUserViewTab('locked');
+                  setUserPage(1);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition cursor-pointer ${
+                  userViewTab === 'locked'
+                    ? 'bg-amber-600/20 text-amber-300 border-amber-500/50 shadow-sm'
+                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Tài khoản bị khóa ({userCounts.locked})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUserViewTab('deleted');
+                  setUserPage(1);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition cursor-pointer ${
+                  userViewTab === 'deleted'
+                    ? 'bg-rose-600/20 text-rose-300 border-rose-500/50 shadow-sm'
+                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Tài khoản đã xóa — Khôi phục 7 ngày ({userCounts.deleted})</span>
+              </button>
+            </div>
+
+            {userViewTab === 'deleted' && (
+              <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs flex items-start gap-2.5">
+                <Clock className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>
+                  Các tài khoản trong danh sách này được giữ tối đa <strong>7 ngày</strong> để Admin khôi phục nếu lỡ xóa nhầm (kèm cửa hàng liên kết). Quá 7 ngày hệ thống sẽ tự động xóa vĩnh viễn khỏi database.
+                </span>
+              </div>
+            )}
+
             {/* User Search & Filter */}
             <div className="p-4 rounded-2xl bg-slate-800 border border-slate-700 flex flex-col sm:flex-row items-center gap-3">
               <form onSubmit={handleSearchUsers} className="flex-1 w-full flex items-center gap-2">
@@ -1766,7 +1926,17 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-700/60">
-                    {users.map((u) => {
+                    {users.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-slate-400 text-xs">
+                          {userViewTab === 'locked'
+                            ? 'Hiện không có tài khoản nào đang bị khóa.'
+                            : userViewTab === 'deleted'
+                            ? 'Thùng rác trống — chưa có tài khoản nào bị xóa trong 7 ngày qua.'
+                            : 'Không tìm thấy tài khoản phù hợp.'}
+                        </td>
+                      </tr>
+                    ) : users.map((u) => {
                       const linkedStore =
                         u.linkedStore ||
                         (stores || []).find(
@@ -1832,33 +2002,110 @@ export default function AdminDashboard() {
                             )}
                           </td>
                           <td className="py-3 px-4">
-                            <button
-                              onClick={() => handleToggleUserActive(u)}
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors ${u.isActive !== false
-                                  ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/30'
-                                  : 'bg-red-500/20 text-red-400 border-red-500/30 hover:bg-red-500/30'
-                                }`}
-                            >
-                              {u.isActive !== false ? '● Đang hoạt động' : '○ Bị khóa'}
-                            </button>
+                            {userViewTab === 'deleted' || u.deletedAt ? (
+                              <div className="space-y-1">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-rose-500/20 text-rose-300 border-rose-500/30">
+                                  <Trash2 className="w-3 h-3" /> Đã xóa • {formatPurgeCountdown(u.purgeAt)}
+                                </span>
+                                {u.deletedAt && (
+                                  <div className="text-[10px] text-slate-400">
+                                    Xóa lúc: {new Date(u.deletedAt).toLocaleString('vi-VN')}
+                                  </div>
+                                )}
+                                {u.purgeAt && (
+                                  <div className="text-[10px] text-rose-300/80">
+                                    Xóa vĩnh viễn: {new Date(u.purgeAt).toLocaleString('vi-VN')}
+                                  </div>
+                                )}
+                              </div>
+                            ) : u.isActive === false ? (
+                              <div className="space-y-1 max-w-[260px]">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/20 text-amber-300 border-amber-500/30">
+                                  <Lock className="w-3 h-3" /> Bị khóa ({u.lockIsPermanent || !u.lockedUntil ? 'Vô thời hạn' : u.lockDurationLabel || 'Có thời hạn'})
+                                </span>
+                                {u.lockedUntil && !u.lockIsPermanent && (
+                                  <div className="text-[10px] text-amber-200/80">
+                                    Mở lại lúc: {new Date(u.lockedUntil).toLocaleString('vi-VN')}
+                                  </div>
+                                )}
+                                {(u.lockReason || u.lockComment) && (
+                                  <div className="text-[10px] text-slate-300 leading-relaxed">
+                                    <span className="text-slate-400 font-semibold">Lý do:</span> {u.lockReason}
+                                    {u.lockComment && u.lockComment !== u.lockReason && (
+                                      <span className="block text-slate-400 italic mt-0.5">“{u.lockComment}”</span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-500/20 text-emerald-400 border-emerald-500/30">
+                                ● Đang hoạt động
+                              </span>
+                            )}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                onClick={() => handleOpenEditUser(u)}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-orange-400 hover:bg-slate-700"
-                                title="Sửa tài khoản"
-                              >
-                                <Edit className="w-4 h-4" />
-                              </button>
-                              <button
-                                disabled={u._id === user?.id}
-                                onClick={() => handleDeleteUser(u._id, u.email, linkedStore?.name || '')}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-700 disabled:opacity-20"
-                                title="Xóa tài khoản & cửa hàng liên kết"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                            <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                              {userViewTab === 'deleted' || u.deletedAt ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRestoreUser(u)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                                    title="Khôi phục tài khoản & cửa hàng liên kết"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" /> Khôi phục
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={u._id === user?.id}
+                                    onClick={() => handleDeleteUser(u._id, u.email, linkedStore?.name || '', { permanent: true })}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer disabled:opacity-20"
+                                    title="Xóa vĩnh viễn khỏi database"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" /> Xóa vĩnh viễn
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditUser(u)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-orange-400 hover:bg-slate-700 cursor-pointer"
+                                    title="Sửa tài khoản"
+                                  >
+                                    <Edit className="w-4 h-4" />
+                                  </button>
+                                  {u.isActive !== false ? (
+                                    <button
+                                      type="button"
+                                      disabled={u._id === user?.id}
+                                      onClick={() => handleOpenLockUserModal(u)}
+                                      className="p-1.5 rounded-lg text-slate-400 hover:text-amber-400 hover:bg-amber-500/10 disabled:opacity-20 cursor-pointer"
+                                      title="Khóa tài khoản (chọn thời hạn & lý do)"
+                                    >
+                                      <Lock className="w-4 h-4" />
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUnlockUser(u)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                                      title="Mở khóa tài khoản ngay"
+                                    >
+                                      <Unlock className="w-3.5 h-3.5" /> Mở khóa
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={u._id === user?.id}
+                                    onClick={() => handleDeleteUser(u._id, u.email, linkedStore?.name || '')}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-700 disabled:opacity-20 cursor-pointer"
+                                    title="Xóa tài khoản (lưu 7 ngày để khôi phục)"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -4233,6 +4480,192 @@ export default function AdminDashboard() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* Modal Khóa Tài Khoản (Ngày / Tháng / Năm / Vô thời hạn + Lý do & Comment) */}
+      {showLockUserModal && lockTargetUser && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmLockUser}
+            className="bg-slate-800 rounded-2xl max-w-lg w-full p-6 border border-amber-500/40 text-slate-200 shadow-2xl relative animate-fadeIn space-y-4 max-h-[92vh] overflow-y-auto"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setShowLockUserModal(false);
+                setLockTargetUser(null);
+              }}
+              className="absolute top-4 right-4 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-white">Khóa tài khoản người dùng</h3>
+                <p className="text-xs text-slate-400 truncate">
+                  Tài khoản: <strong className="text-amber-300">{lockTargetUser.name}</strong> ({lockTargetUser.email})
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-300 mb-1.5">
+                  1. Chọn thời hạn khóa tài khoản:
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-2.5">
+                  {[
+                    { label: '7 ngày', unit: 'days', value: 7 },
+                    { label: '30 ngày', unit: 'days', value: 30 },
+                    { label: '3 tháng', unit: 'months', value: 3 },
+                    { label: '1 năm', unit: 'years', value: 1 },
+                    { label: 'Vô thời hạn', unit: 'permanent', value: 1 }
+                  ].map((preset) => {
+                    const active =
+                      lockDurationUnit === preset.unit &&
+                      (preset.unit === 'permanent' || Number(lockDurationValue) === preset.value);
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setLockDurationUnit(preset.unit);
+                          setLockDurationValue(preset.value);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                          active
+                            ? 'bg-amber-600 text-white border-amber-500 shadow-sm'
+                            : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-700'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-400 text-[11px] mb-1">Đơn vị thời gian:</label>
+                    <select
+                      value={lockDurationUnit}
+                      onChange={(e) => setLockDurationUnit(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 focus:outline-none focus:border-amber-500 font-semibold"
+                    >
+                      <option value="days">Theo Ngày</option>
+                      <option value="months">Theo Tháng</option>
+                      <option value="years">Theo Năm</option>
+                      <option value="permanent">Vô thời hạn</option>
+                    </select>
+                  </div>
+
+                  {lockDurationUnit !== 'permanent' && (
+                    <div>
+                      <label className="block text-slate-400 text-[11px] mb-1">
+                        Nhập số {lockDurationUnit === 'days' ? 'ngày' : lockDurationUnit === 'months' ? 'tháng' : 'năm'}:
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={lockDurationUnit === 'days' ? 3650 : lockDurationUnit === 'months' ? 120 : 100}
+                        value={lockDurationValue}
+                        onChange={(e) => setLockDurationValue(e.target.value)}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 focus:outline-none focus:border-amber-500 font-bold"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-2.5 p-2.5 rounded-xl bg-slate-900/90 border border-amber-500/30 flex items-center justify-between text-[11px]">
+                  <span className="text-slate-400">Thời điểm dự kiến mở khóa:</span>
+                  <strong className="text-amber-300">
+                    {lockDurationUnit === 'permanent'
+                      ? 'Vô thời hạn (tới khi Admin mở khóa)'
+                      : computeLockPreviewDate(lockDurationUnit, lockDurationValue)?.toLocaleString('vi-VN', {
+                          dateStyle: 'full',
+                          timeStyle: 'short'
+                        })}
+                  </strong>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-300 mb-1.5">
+                  2. Chọn hoặc nhập lý do khóa *:
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {[
+                    'Vi phạm điều khoản sử dụng FoodFast',
+                    'Spam đơn hàng / Boom hàng nhiều lần',
+                    'Gian lận mã giảm giá / Xu thưởng',
+                    'Thông tin cá nhân / SĐT giả mạo',
+                    'Cửa hàng vi phạm chính sách vận hành',
+                    'Lý do khác'
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setLockReason(preset)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition cursor-pointer ${
+                        lockReason === preset
+                          ? 'bg-amber-600/30 text-amber-200 border-amber-500'
+                          : 'bg-slate-900 hover:bg-slate-700 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={lockReason}
+                  onChange={(e) => setLockReason(e.target.value)}
+                  placeholder="Nhập lý do khóa (hoặc bấm chọn gợi ý phía trên)..."
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 focus:outline-none focus:border-amber-500 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-300 mb-1.5">
+                  3. Comment / Ghi chú chi tiết lý do khóa:
+                </label>
+                <textarea
+                  rows={3}
+                  value={lockComment}
+                  onChange={(e) => setLockComment(e.target.value)}
+                  placeholder="Mô tả chi tiết hành vi vi phạm, bằng chứng hoặc điều kiện mở khóa..."
+                  className="w-full p-3 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 focus:outline-none focus:border-amber-500 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-700">
+              <button
+                type="button"
+                disabled={lockingUser}
+                onClick={() => {
+                  setShowLockUserModal(false);
+                  setLockTargetUser(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-semibold text-slate-200 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={lockingUser}
+                className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shadow-lg shadow-amber-600/20 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                {lockingUser ? 'Đang khóa...' : 'Xác nhận khóa tài khoản'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

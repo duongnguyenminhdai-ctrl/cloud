@@ -10,6 +10,7 @@ import VoucherPickerModal from '../components/VoucherPickerModal';
 import { calculateShippingFee } from '../utils/pricingEngine';
 import { calculateHaversineDistance } from '../utils/deliveryEstimate';
 import { getDishImageByName } from '../utils/menuImageSync';
+import { formatCartItemOptionsList } from '../utils/dishCustomization';
 import { publishRealtimeSignal } from '../utils/realtimeSync';
 import PhoneVerificationBox from '../components/PhoneVerificationBox';
 import { isFirebasePhoneConfigured } from '../utils/firebase';
@@ -312,6 +313,7 @@ export default function Checkout() {
           image: toPersistableOrderImage(resolvedImg),
           selectedSize: item.selectedSize,
           selectedToppings: item.selectedToppings,
+          selectedOptionsSummary: item.selectedOptionsSummary,
           options: item.options,
           note: item.note
         };
@@ -325,6 +327,7 @@ export default function Checkout() {
         image: item.image || item.imageUrl || getDishImageByName(item.name),
         selectedSize: item.selectedSize,
         selectedToppings: item.selectedToppings,
+        selectedOptionsSummary: item.selectedOptionsSummary,
         options: item.options,
         note: item.note
       }));
@@ -549,14 +552,7 @@ export default function Checkout() {
             <div className="divide-y divide-gray-100 dark:divide-[rgba(240,234,224,0.1)]">
               {cartItems.map((item) => {
                 const itemId = item.cartItemId || item.menuItemId || item._id;
-                const optionTexts = [
-                  item.selectedSize?.name,
-                  item.options?.sugar,
-                  item.options?.ice,
-                  item.options?.spice,
-                  item.options?.sauce,
-                  item.selectedToppings?.map((t) => t.name).join(', ')
-                ].filter(Boolean);
+                const optionTexts = formatCartItemOptionsList(item);
 
                 return (
                   <div key={itemId} className="py-3.5 flex items-start justify-between gap-4">

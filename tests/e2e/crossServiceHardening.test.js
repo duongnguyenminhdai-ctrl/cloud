@@ -626,4 +626,32 @@ describe('Cross-Service Zero-useDb Security, Phương án B & State Machine Hard
       expect(appSrc).toContain(`'${prefix}'`);
     }
   });
+
+  it('CS-5: Order Service giữ đúng giá topping khi khách chọn selectedToppings & options', async () => {
+    const toppingOrderRes = await request(orderApp)
+      .post('/api/v1/orders')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        restaurantId: restId,
+        items: [
+          {
+            menuItemId: 'dish_01',
+            name: 'Bún Chả Hà Nội',
+            price: 60000,
+            quantity: 1,
+            selectedToppings: [{ id: 'top_1', name: 'Chả thêm', price: 10000 }],
+            options: { spice: 'Ít cay' },
+            selectedOptionsSummary: [
+              { groupName: 'Topping gọi thêm', choiceName: 'Chả thêm', price: 10000 }
+            ]
+          }
+        ],
+        shippingFee: 16000,
+        paymentMethod: 'COD'
+      });
+
+    expect(toppingOrderRes.statusCode).toBe(201);
+    expect(toppingOrderRes.body.data.items[0].price).toBe(60000);
+    expect(toppingOrderRes.body.data.totalPrice).toBe(76000);
+  });
 });

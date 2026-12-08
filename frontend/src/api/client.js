@@ -897,8 +897,19 @@ export const adminApi = {
   updateUser: async (id, userData) => {
     return await apiClient.put(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}`), userData);
   },
-  deleteUser: async (id) => {
-    return await apiClient.delete(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}`));
+  deleteUser: async (id, { permanent = false } = {}) => {
+    return await apiClient.delete(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}`), {
+      params: permanent ? { permanent: 'true' } : undefined
+    });
+  },
+  restoreUser: async (id) => {
+    return await apiClient.post(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}/restore`));
+  },
+  lockUser: async (id, payload) => {
+    return await apiClient.post(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}/lock`), payload);
+  },
+  unlockUser: async (id) => {
+    return await apiClient.post(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}/unlock`));
   },
   changePassword: async ({ oldPassword, newPassword }) => {
     return await apiClient.put(buildUrl(AUTH_SERVICE_URL, '/auth/admin/change-password'), { oldPassword, newPassword });

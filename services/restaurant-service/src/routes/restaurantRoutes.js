@@ -142,6 +142,11 @@ router.delete(
   restaurantController.internalDeleteStoresByOwner
 );
 router.post(
+  ['/internal/suspend-by-owner/:ownerId', '/stores/internal/suspend-by-owner/:ownerId', '/api/v1/stores/internal/suspend-by-owner/:ownerId'],
+  verifyInternalService,
+  restaurantController.internalSuspendStoresByOwner
+);
+router.post(
   ['/internal/sync-owner/:ownerId', '/stores/internal/sync-owner/:ownerId', '/api/v1/stores/internal/sync-owner/:ownerId'],
   verifyInternalService,
   restaurantController.internalSyncOwnerDetails

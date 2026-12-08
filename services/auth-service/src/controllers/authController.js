@@ -21,6 +21,13 @@ const {
   verifyFirebasePhoneToken
 } = require('../utils/firebaseAdmin');
 const { uploadToCloudinary } = require('../utils/cloudinary');
+const {
+  SOFT_DELETE_RETENTION_DAYS,
+  calculateLockExpiry,
+  isLockExpired,
+  formatLockBlockMessage,
+  formatDeletedBlockMessage
+} = require('../utils/userAccountStatus');
 
 const JWT_SECRET =
   process.env.JWT_SECRET ||
@@ -28,7 +35,7 @@ const JWT_SECRET =
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '24h';
 
 const STRICT_EMAIL_REGEX = /^[^\s@,;<>"'\r\n]+@[^\s@,;<>"'\r\n]+\.[^\s@,;<>"'\r\n]+$/;
-const ALLOWED_USER_SORT_FIELDS = new Set(['createdAt', 'name', 'email', 'role', 'coins', 'isActive', 'has_store']);
+const ALLOWED_USER_SORT_FIELDS = new Set(['createdAt', 'name', 'email', 'role', 'coins', 'isActive', 'has_store', 'lockedAt', 'deletedAt']);
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -93,6 +100,81 @@ async function syncOwnerStoresInDb(userId, patch = {}) {
     payload
   );
   return { synced: Boolean(res?.synced) };
+}
+
+async function clearUserLockMetadata(user) {
+  if (!user) return;
+  user.isActive = true;
+  user.lockedAt = null;
+  user.lockedUntil = null;
+  user.lockIsPermanent = false;
+  user.lockDurationLabel = '';
+  user.lockReason = '';
+  user.lockComment = '';
+  user.lockedBy = null;
+  if (typeof user.save === 'function') {
+    await user.save();
+  }
+}
+
+async function enforceActiveAccount(user) {
+  if (!user) {
+    return { ok: false, status: 404, message: 'Không tìm thấy tài khoản.' };
+  }
+  if (user.deletedAt) {
+    return { ok: false, status: 403, message: formatDeletedBlockMessage(user) };
+  }
+  if (user.isActive === false) {
+    if (isLockExpired(user)) {
+      await clearUserLockMetadata(user);
+      return { ok: true };
+    }
+    return { ok: false, status: 403, message: formatLockBlockMessage(user) };
+  }
+  return { ok: true };
+}
+
+async function purgeUserCascade(user) {
+  if (!user?._id) return { deletedStoreIds: [], deletedStoreNames: [] };
+  const uid = String(user._id);
+  await User.findByIdAndDelete(uid);
+  const cascadeRes = await callRestaurantInternal(
+    'DELETE',
+    `/api/v1/stores/internal/by-owner/${encodeURIComponent(uid)}`,
+    { email: user.email }
+  );
+  return {
+    deletedStoreIds: Array.isArray(cascadeRes?.deletedStoreIds) ? cascadeRes.deletedStoreIds : [],
+    deletedStoreNames: Array.isArray(cascadeRes?.deletedStoreNames) ? cascadeRes.deletedStoreNames : []
+  };
+}
+
+async function purgeExpiredDeletedUsers() {
+  if (mongoose.connection?.readyState !== 1) return 0;
+  try {
+    const expiredUsers = await User.find({
+      deletedAt: { $ne: null },
+      purgeAt: { $lte: new Date() }
+    }).select('_id email');
+    if (!Array.isArray(expiredUsers) || expiredUsers.length === 0) return 0;
+
+    let purgedCount = 0;
+    for (const u of expiredUsers) {
+      try {
+        await purgeUserCascade(u);
+        purgedCount += 1;
+      } catch (err) {
+        console.warn('[authController] ⚠️ Lỗi xóa vĩnh viễn user quá hạn 7 ngày:', err.message);
+      }
+    }
+    if (purgedCount > 0) {
+      console.log(`[authController] 🧹 Đã tự động xóa vĩnh viễn ${purgedCount} tài khoản quá hạn khôi phục 7 ngày.`);
+    }
+    return purgedCount;
+  } catch (err) {
+    console.warn('[authController] ⚠️ Bỏ qua dọn tài khoản quá hạn 7 ngày:', err.message);
+    return 0;
+  }
 }
 
 // Chuẩn hóa thông tin user trả về cho Client
@@ -534,11 +616,12 @@ exports.login = async (req, res) => {
       });
     }
 
-    // Kiểm tra tài khoản có bị khóa không
-    if (user.isActive === false) {
-      return res.status(403).json({
+    // Kiểm tra tài khoản có bị khóa hoặc xóa mềm không (tự mở khóa nếu hết hạn)
+    const activeCheck = await enforceActiveAccount(user);
+    if (!activeCheck.ok) {
+      return res.status(activeCheck.status).json({
         success: false,
-        message: 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.'
+        message: activeCheck.message
       });
     }
 
@@ -580,10 +663,11 @@ exports.verify = async (req, res) => {
       });
     }
 
-    if (user.isActive === false) {
-      return res.status(403).json({
+    const verifyActiveCheck = await enforceActiveAccount(user);
+    if (!verifyActiveCheck.ok) {
+      return res.status(verifyActiveCheck.status).json({
         success: false,
-        message: 'Tài khoản đã bị vô hiệu hóa.'
+        message: verifyActiveCheck.message
       });
     }
 
@@ -718,8 +802,9 @@ exports.googleAuthCallback = async (req, res) => {
     let user = await User.findOne({ $or: [{ googleId }, { email: cleanEmail }] });
 
     if (user) {
-      if (user.isActive === false) {
-        return res.redirect(`${FRONTEND_URL}/login?error=${encodeURIComponent('Tài khoản của bạn đã bị vô hiệu hóa.')}`);
+      const gCheck = await enforceActiveAccount(user);
+      if (!gCheck.ok) {
+        return res.redirect(`${FRONTEND_URL}/login?error=${encodeURIComponent(gCheck.message)}`);
       }
       let modified = false;
       if (!user.googleId) {
@@ -824,10 +909,11 @@ exports.googleCredentialLogin = async (req, res) => {
 
     let user = await User.findOne({ $or: [{ googleId }, { email: cleanEmail }] });
     if (user) {
-      if (user.isActive === false) {
-        return res.status(403).json({
+      const gcCheck = await enforceActiveAccount(user);
+      if (!gcCheck.ok) {
+        return res.status(gcCheck.status).json({
           success: false,
-          message: 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.'
+          message: gcCheck.message
         });
       }
       let modified = false;
@@ -914,8 +1000,9 @@ exports.adminLogin = async (req, res) => {
       });
     }
 
-    if (user.isActive === false) {
-      return res.status(403).json({ success: false, message: 'Tài khoản quản trị đã bị vô hiệu hóa.' });
+    const adminActiveCheck = await enforceActiveAccount(user);
+    if (!adminActiveCheck.ok) {
+      return res.status(adminActiveCheck.status).json({ success: false, message: adminActiveCheck.message });
     }
 
     const isMatch = await user.matchPassword(password);
@@ -943,41 +1030,86 @@ exports.adminLogin = async (req, res) => {
   }
 };
 
-// Quản lý danh sách tài khoản: phân trang, tìm kiếm, lọc, sắp xếp (GET /api/v1/auth/admin/users)
+// Quản lý danh sách tài khoản: phân trang, tìm kiếm, lọc theo tab (active | locked | deleted), sắp xếp (GET /api/v1/auth/admin/users)
 exports.adminGetUsers = async (req, res) => {
   try {
+    if (mongoose.connection?.readyState === 1) {
+      await purgeExpiredDeletedUsers();
+      if (typeof User.updateMany === 'function') {
+        await User.updateMany(
+          {
+            deletedAt: null,
+            isActive: false,
+            lockIsPermanent: { $ne: true },
+            lockedUntil: { $lte: new Date() }
+          },
+          {
+            $set: {
+              isActive: true,
+              lockedAt: null,
+              lockedUntil: null,
+              lockIsPermanent: false,
+              lockDurationLabel: '',
+              lockReason: '',
+              lockComment: '',
+              lockedBy: null
+            }
+          }
+        ).catch(() => {});
+      }
+    }
+
     const page = Math.max(1, parseInt(req.query.page) || 1);
     const limit = Math.max(1, parseInt(req.query.limit) || 10);
     const skip = (page - 1) * limit;
 
-    const { search, role, has_store, isActive, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
+    const { search, role, has_store, isActive, view, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
 
-    const query = {};
+    const andConditions = [];
+    const notDeletedFilter = { $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }] };
+
+    if (view === 'deleted') {
+      andConditions.push({ deletedAt: { $ne: null } });
+    } else if (view === 'locked') {
+      andConditions.push(notDeletedFilter, { isActive: false });
+    } else if (view === 'active') {
+      andConditions.push(notDeletedFilter, { isActive: { $ne: false } });
+    } else {
+      andConditions.push(notDeletedFilter);
+      if (isActive !== undefined && isActive !== '') {
+        andConditions.push({ isActive: isActive === 'true' });
+      }
+    }
+
     if (typeof search === 'string' && search.trim()) {
       const safeRegex = escapeRegex(search.trim().slice(0, 100));
-      query.$or = [
-        { name: { $regex: safeRegex, $options: 'i' } },
-        { email: { $regex: safeRegex, $options: 'i' } },
-        { phone: { $regex: safeRegex, $options: 'i' } }
-      ];
+      andConditions.push({
+        $or: [
+          { name: { $regex: safeRegex, $options: 'i' } },
+          { email: { $regex: safeRegex, $options: 'i' } },
+          { phone: { $regex: safeRegex, $options: 'i' } }
+        ]
+      });
     }
     if (typeof role === 'string' && role && role !== 'ALL') {
-      query.role = role;
+      andConditions.push({ role });
     }
     if (has_store !== undefined && has_store !== '') {
-      query.has_store = has_store === 'true';
+      andConditions.push({ has_store: has_store === 'true' });
     }
-    if (isActive !== undefined && isActive !== '') {
-      query.isActive = isActive === 'true';
-    }
+
+    const query = andConditions.length === 1 ? andConditions[0] : { $and: andConditions };
 
     const safeSortBy = ALLOWED_USER_SORT_FIELDS.has(sortBy) ? sortBy : 'createdAt';
     const sort = {};
     sort[safeSortBy] = sortOrder === 'asc' ? 1 : -1;
 
-    const [users, total] = await Promise.all([
+    const [users, total, activeCount, lockedCount, deletedCount] = await Promise.all([
       User.find(query).select('-password').sort(sort).skip(skip).limit(limit),
-      User.countDocuments(query)
+      User.countDocuments(query),
+      User.countDocuments({ $and: [notDeletedFilter, { isActive: { $ne: false } }] }),
+      User.countDocuments({ $and: [notDeletedFilter, { isActive: false }] }),
+      User.countDocuments({ deletedAt: { $ne: null } })
     ]);
 
     // Đối chiếu qua Internal HTTP API sang restaurant-service để đồng bộ chính xác linkedStore & has_store
@@ -1034,6 +1166,11 @@ exports.adminGetUsers = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: enrichedUsers,
+      counts: {
+        active: Number(activeCount) || 0,
+        locked: Number(lockedCount) || 0,
+        deleted: Number(deletedCount) || 0
+      },
       pagination: {
         total,
         page,
@@ -1066,6 +1203,15 @@ exports.adminUpdateUser = async (req, res) => {
     if (isActive !== undefined) {
       if (isActive === false && user.isActive !== false) {
         user.tokenVersion = Number(user.tokenVersion || 0) + 1;
+        user.lockedAt = new Date();
+      } else if (isActive === true && user.isActive === false) {
+        user.lockedAt = null;
+        user.lockedUntil = null;
+        user.lockIsPermanent = false;
+        user.lockDurationLabel = '';
+        user.lockReason = '';
+        user.lockComment = '';
+        user.lockedBy = null;
       }
       user.isActive = isActive;
     }
@@ -1100,41 +1246,225 @@ exports.adminUpdateUser = async (req, res) => {
 };
 
 // Admin xóa tài khoản (DELETE /api/v1/auth/admin/users/:id)
-// Đồng bộ xóa toàn bộ nhà hàng thuộc tài khoản này trong restaurant_db & Redis cache
+// Mặc định xóa mềm (lưu 7 ngày để khôi phục nếu xóa nhầm); ?permanent=true để xóa vĩnh viễn khỏi database + xóa quán liên kết
 exports.adminDeleteUser = async (req, res) => {
   try {
     const { id } = req.params;
+    const isPermanent = String(req.query?.permanent || '').toLowerCase() === 'true';
     if (req.user && String(req.user.userId) === String(id)) {
       return res.status(400).json({ success: false, message: 'Không thể tự xóa tài khoản quản trị đang đăng nhập.' });
     }
 
-    const user = await User.findByIdAndDelete(id);
+    if (isPermanent) {
+      const user = await User.findByIdAndDelete(id);
+      if (!user) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản cần xóa.' });
+      }
+
+      const cascadeRes = await callRestaurantInternal(
+        'DELETE',
+        `/api/v1/stores/internal/by-owner/${encodeURIComponent(String(user._id || id))}`,
+        { email: user.email }
+      );
+      const deletedStoreIds = Array.isArray(cascadeRes?.deletedStoreIds) ? cascadeRes.deletedStoreIds : [];
+      const deletedStoreNames = Array.isArray(cascadeRes?.deletedStoreNames) ? cascadeRes.deletedStoreNames : [];
+
+      return res.status(200).json({
+        success: true,
+        permanent: true,
+        message:
+          deletedStoreIds.length > 0
+            ? `Đã xóa vĩnh viễn tài khoản [${user.email}] và ${deletedStoreIds.length} nhà hàng liên kết (${deletedStoreNames.join(', ')}).`
+            : `Đã xóa vĩnh viễn tài khoản [${user.email}] khỏi hệ thống.`,
+        deletedStoreIds,
+        deletedStoreCount: deletedStoreIds.length
+      });
+    }
+
+    const user = await User.findById(id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản cần xóa.' });
     }
+    if (user.deletedAt) {
+      return res.status(400).json({
+        success: false,
+        message: 'Tài khoản này đã nằm trong danh sách đã xóa chờ xử lý.'
+      });
+    }
 
-    // Gọi Internal HTTP API sang restaurant-service để xóa nhà hàng liên kết, xóa Redis cache và phát SSE store.deleted
-    const cascadeRes = await callRestaurantInternal(
-      'DELETE',
-      `/api/v1/stores/internal/by-owner/${encodeURIComponent(String(user._id || id))}`,
-      { email: user.email }
+    const now = new Date();
+    const purgeAt = new Date(now.getTime() + SOFT_DELETE_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+    user.previousIsActive = user.isActive !== false;
+    user.deletedAt = now;
+    user.purgeAt = purgeAt;
+    user.deletedBy = req.user?.email || String(req.user?.userId || 'Admin');
+    user.isActive = false;
+    user.tokenVersion = Number(user.tokenVersion || 0) + 1;
+    await user.save();
+
+    const suspendRes = await callRestaurantInternal(
+      'POST',
+      `/api/v1/stores/internal/suspend-by-owner/${encodeURIComponent(String(user._id || id))}`,
+      { suspend: true, email: user.email }
     );
-    const deletedStoreIds = Array.isArray(cascadeRes?.deletedStoreIds) ? cascadeRes.deletedStoreIds : [];
-    const deletedStoreNames = Array.isArray(cascadeRes?.deletedStoreNames) ? cascadeRes.deletedStoreNames : [];
+    const affectedStoreIds = Array.isArray(suspendRes?.affectedStoreIds) ? suspendRes.affectedStoreIds : [];
+    const affectedStoreNames = Array.isArray(suspendRes?.affectedStoreNames) ? suspendRes.affectedStoreNames : [];
 
     return res.status(200).json({
       success: true,
+      permanent: false,
+      purgeAt,
       message:
-        deletedStoreIds.length > 0
-          ? `Đã xóa tài khoản [${user.email}] và ${deletedStoreIds.length} nhà hàng liên kết (${deletedStoreNames.join(', ')}) thành công.`
-          : `Đã xóa tài khoản [${user.email}] thành công.`,
-      deletedStoreIds,
-      deletedStoreCount: deletedStoreIds.length
+        affectedStoreIds.length > 0
+          ? `Đã chuyển tài khoản [${user.email}] và tạm ẩn ${affectedStoreIds.length} quán (${affectedStoreNames.join(', ')}) vào danh sách đã xóa. Có thể khôi phục trong 7 ngày.`
+          : `Đã xóa tài khoản [${user.email}] (lưu trong danh sách đã xóa 7 ngày để khôi phục nếu cần).`,
+      deletedStoreIds: affectedStoreIds,
+      deletedStoreCount: affectedStoreIds.length
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Lỗi xóa tài khoản: ' + error.message });
   }
 };
+
+// Admin khôi phục tài khoản đã xóa trong vòng 7 ngày (POST /api/v1/auth/admin/users/:id/restore)
+exports.adminRestoreUser = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const user = await User.findById(id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản cần khôi phục.' });
+    }
+    if (!user.deletedAt) {
+      return res.status(400).json({ success: false, message: 'Tài khoản này chưa bị xóa.' });
+    }
+    if (user.purgeAt && new Date(user.purgeAt) <= new Date()) {
+      await purgeUserCascade(user);
+      return res.status(410).json({
+        success: false,
+        message: 'Tài khoản đã quá thời hạn 7 ngày khôi phục nên hệ thống đã xóa vĩnh viễn.'
+      });
+    }
+
+    user.deletedAt = null;
+    user.purgeAt = null;
+    user.deletedBy = null;
+    user.isActive = user.previousIsActive !== false;
+    user.previousIsActive = true;
+    if (!user.isActive && isLockExpired(user)) {
+      await clearUserLockMetadata(user);
+    } else {
+      await user.save();
+    }
+
+    const restoreStoreRes = await callRestaurantInternal(
+      'POST',
+      `/api/v1/stores/internal/suspend-by-owner/${encodeURIComponent(String(user._id || id))}`,
+      { suspend: false, email: user.email }
+    );
+    const restoredCount = Number(restoreStoreRes?.affectedCount || 0);
+
+    return res.status(200).json({
+      success: true,
+      message:
+        restoredCount > 0
+          ? `Đã khôi phục tài khoản [${user.email}] và mở lại ${restoredCount} cửa hàng liên kết thành công!`
+          : `Đã khôi phục tài khoản [${user.email}] thành công!`,
+      restoredStoreCount: restoredCount,
+      data: formatAuthUser(user)
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi khôi phục tài khoản: ' + error.message });
+  }
+};
+
+// Admin khóa tài khoản có thời hạn (ngày/tháng/năm) hoặc vô thời hạn kèm lý do (POST /api/v1/auth/admin/users/:id/lock)
+exports.adminLockUser = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (req.user && String(req.user.userId) === String(id)) {
+      return res.status(400).json({ success: false, message: 'Không thể tự khóa tài khoản quản trị đang đăng nhập.' });
+    }
+
+    const user = await User.findById(id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản cần khóa.' });
+    }
+    if (user.deletedAt) {
+      return res.status(400).json({ success: false, message: 'Tài khoản đang ở trạng thái đã xóa, không thể khóa.' });
+    }
+
+    const { durationValue, durationUnit, isPermanent, reason, comment } = req.body || {};
+    const cleanReason = String(reason || '').trim().slice(0, 200);
+    const cleanComment = String(comment || '').trim().slice(0, 500);
+    if (!cleanReason && !cleanComment) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng chọn hoặc nhập lý do khóa tài khoản.'
+      });
+    }
+
+    const expiry = calculateLockExpiry({ durationValue, durationUnit, isPermanent });
+    user.isActive = false;
+    user.lockedAt = new Date();
+    user.lockedUntil = expiry.lockedUntil;
+    user.lockIsPermanent = expiry.lockIsPermanent;
+    user.lockDurationLabel = expiry.lockDurationLabel;
+    user.lockReason = cleanReason || cleanComment;
+    user.lockComment = cleanComment;
+    user.lockedBy = req.user?.email || String(req.user?.userId || 'Admin');
+    user.tokenVersion = Number(user.tokenVersion || 0) + 1;
+    await user.save();
+
+    return res.status(200).json({
+      success: true,
+      message: `Đã khóa tài khoản [${user.email}] (${expiry.lockDurationLabel})!`,
+      data: {
+        _id: user._id,
+        email: user.email,
+        isActive: user.isActive,
+        lockedAt: user.lockedAt,
+        lockedUntil: user.lockedUntil,
+        lockIsPermanent: user.lockIsPermanent,
+        lockDurationLabel: user.lockDurationLabel,
+        lockReason: user.lockReason,
+        lockComment: user.lockComment,
+        lockedBy: user.lockedBy
+      }
+    });
+  } catch (error) {
+    const status = error.statusCode || 500;
+    return res.status(status).json({ success: false, message: error.message || 'Lỗi khóa tài khoản' });
+  }
+};
+
+// Admin mở khóa tài khoản (POST /api/v1/auth/admin/users/:id/unlock)
+exports.adminUnlockUser = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const user = await User.findById(id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản cần mở khóa.' });
+    }
+    if (user.deletedAt) {
+      return res.status(400).json({ success: false, message: 'Tài khoản đang ở danh sách đã xóa, hãy khôi phục trước.' });
+    }
+
+    await clearUserLockMetadata(user);
+    return res.status(200).json({
+      success: true,
+      message: `Đã mở khóa tài khoản [${user.email}] thành công!`,
+      data: {
+        _id: user._id,
+        email: user.email,
+        isActive: true
+      }
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi mở khóa tài khoản: ' + error.message });
+  }
+};
+
+exports.purgeExpiredDeletedUsers = purgeExpiredDeletedUsers;
 
 // Admin tạo tài khoản người dùng hoặc admin mới (POST /api/v1/auth/admin/users)
 exports.adminCreateUser = async (req, res) => {

@@ -1415,6 +1415,69 @@ exports.internalDeleteStoresByOwner = async (req, res) => {
   }
 };
 
+// 15.1b. Internal: Tạm ẩn/mở lại nhà hàng khi tài khoản chủ quán bị xóa mềm (chờ 7 ngày) hoặc được khôi phục
+exports.internalSuspendStoresByOwner = async (req, res) => {
+  try {
+    const cleanOwnerId = String(req.params.ownerId || '').trim();
+    const { suspend = true, email } = req.body || {};
+    if (!cleanOwnerId) {
+      return res.status(400).json({ success: false, message: 'Thiếu ownerId' });
+    }
+
+    const orFilters = [{ ownerId: cleanOwnerId }];
+    if (email && typeof email === 'string') {
+      orFilters.push({
+        repEmail: email.toLowerCase().trim(),
+        ownerId: { $in: [null, '', cleanOwnerId] }
+      });
+    }
+
+    const matchingStores = await Restaurant.find({ $or: orFilters });
+    const affectedIds = [];
+    const affectedNames = [];
+
+    for (const st of matchingStores) {
+      if (suspend) {
+        if (!st.ownerDeletedSuspended) {
+          st.previousStatusBeforeOwnerDelete = st.status || 'ACTIVE';
+          st.ownerDeletedSuspended = true;
+          st.status = 'LOCKED';
+          await st.save();
+          affectedIds.push(String(st._id));
+          if (st.name) affectedNames.push(st.name);
+        }
+      } else if (st.ownerDeletedSuspended) {
+        st.status = st.previousStatusBeforeOwnerDelete || 'ACTIVE';
+        st.ownerDeletedSuspended = false;
+        st.previousStatusBeforeOwnerDelete = '';
+        await st.save();
+        affectedIds.push(String(st._id));
+        if (st.name) affectedNames.push(st.name);
+      }
+    }
+
+    await deleteCache(`store_status:${cleanOwnerId}`);
+    for (const sid of affectedIds) {
+      await invalidateRestaurantCache(sid);
+      emitStoreUpdate({
+        storeId: sid,
+        event: suspend ? 'store.deleted' : 'store.updated',
+        includePublic: true,
+        extra: { ownerId: cleanOwnerId }
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      affectedCount: affectedIds.length,
+      affectedStoreIds: affectedIds,
+      affectedStoreNames: affectedNames
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi tạm khóa/khôi phục quán theo tài khoản: ' + error.message });
+  }
+};
+
 // 15.2. Internal: Đồng bộ thông tin Chủ quán (name, phone, email) & xóa cache khi User cập nhật
 exports.internalSyncOwnerDetails = async (req, res) => {
   try {
@@ -1542,23 +1605,64 @@ exports.updateStoreOperations = async (req, res) => {
   }
 };
 
-// 18. Quản lý Danh mục món & Thứ tự danh mục (Module 2)
+// 18. Quản lý Danh mục món (Thêm, Sửa, Xóa, Sắp xếp thứ tự danh mục - Module 2)
 exports.manageCategories = async (req, res) => {
   try {
     const access = await requireStoreAccess(req, res, MANAGER_ROLES);
     if (!access) return;
     const { store } = access;
-    const { categories } = req.body;
-    if (categories && Array.isArray(categories)) {
-      store.categories = categories;
-      await store.save();
-      await invalidateRestaurantCache(store._id.toString());
-      emitStoreUpdate({ store, event: 'store.menu_updated', includePublic: true });
+    const { categories } = req.body || {};
+    if (!Array.isArray(categories)) {
+      return res.status(400).json({ success: false, message: 'Danh sách danh mục không hợp lệ.' });
     }
+
+    const seenIds = new Set();
+    const normalizedCategories = [];
+    categories.forEach((rawCat, idx) => {
+      if (!rawCat || typeof rawCat !== 'object') return;
+      const cleanName = String(rawCat.name || '').trim().slice(0, 80);
+      if (!cleanName) return;
+      let cleanId = String(rawCat.id || rawCat._id || `cat_${Date.now()}_${idx}`).trim();
+      if (!cleanId || seenIds.has(cleanId)) {
+        cleanId = `cat_${Date.now()}_${idx}`;
+      }
+      seenIds.add(cleanId);
+      normalizedCategories.push({
+        id: cleanId,
+        name: cleanName,
+        order: normalizedCategories.length + 1
+      });
+    });
+
+    if (normalizedCategories.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cửa hàng cần giữ lại ít nhất 1 danh mục món ăn.'
+      });
+    }
+
+    const validIds = new Set(normalizedCategories.map((c) => c.id));
+    const fallbackCatId = normalizedCategories[0].id;
+    if (Array.isArray(store.menuItems)) {
+      store.menuItems.forEach((item) => {
+        if (!item) return;
+        const itemCatId = item.categoryId ? String(item.categoryId) : '';
+        if (!itemCatId || !validIds.has(itemCatId)) {
+          item.categoryId = fallbackCatId;
+        }
+      });
+    }
+
+    store.categories = normalizedCategories;
+    await store.save();
+    await invalidateRestaurantCache(store._id.toString());
+    emitStoreUpdate({ store, event: 'store.menu_updated', includePublic: true });
+
     return res.status(200).json({
       success: true,
       message: 'Cập nhật danh mục thực đơn thành công!',
-      data: store.categories
+      data: store.categories,
+      menuItems: store.menuItems || []
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
