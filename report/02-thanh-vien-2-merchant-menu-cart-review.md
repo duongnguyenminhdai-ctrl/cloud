@@ -1,7 +1,8 @@
-# 02. SỔ TAY ÔN TẬP & VẤN ĐÁP — THÀNH VIÊN 2
-## Phân hệ: Quán ăn (Merchant), Thực đơn & Size/Topping, Giỏ hàng Đa quán, Voucher, Đánh giá & Ví đối tác
+# 02. SỔ TAY ÔN TẬP & VẤN ĐÁP — THÀNH VIÊN 2: ĐINH TRUNG KIÊN (`N23DCCN033`)
+## Phân hệ: Quán ăn (Merchant), Thực đơn & Size/Topping, Giỏ hàng Đa quán, Voucher, Đánh giá, Ví đối tác & Thống kê Doanh thu
 
-> **Phạm vi phụ trách:** Bạn làm chủ toàn bộ trải nghiệm **Quán ăn (Merchant)** và **Hành trình chọn món → bỏ giỏ nhiều quán → áp Voucher → Đánh giá nhận Xu** của Khách hàng trong `restaurant-service` (`restaurant_db`) và Frontend tương ứng.
+> **Thành viên phụ trách:** **Đinh Trung Kiên — `N23DCCN033`**
+> **Phạm vi phụ trách:** Bạn làm chủ toàn bộ trải nghiệm **Quán ăn (Merchant)** (bao gồm Tài chính Ví đối tác, gửi yêu cầu rút tiền kèm ghi chú về Admin và **Thống kê doanh thu Ngày/Tháng/Năm + Lịch chọn khoảng thời gian**) cùng **Hành trình chọn món → bỏ giỏ nhiều quán → áp Voucher → Đánh giá nhận Xu** của Khách hàng trong `restaurant-service` (`restaurant_db`) và Frontend tương ứng.
 
 ---
 
@@ -28,7 +29,7 @@
 | `frontend/src/components/DishCustomizationModal.jsx` & `UpdateVariantModal.jsx` | Popup chọn Size/Topping kiểu Shopee khi món có cấu hình tùy biến (món không có topping thì bấm `+` thêm ngay vào giỏ), và popup chọn giảm đúng biến thể khi cùng 1 món có nhiều lựa chọn khác nhau trong giỏ. |
 | `frontend/src/components/CartDrawerModal.jsx` | Ngăn kéo giỏ hàng (React Portal) hiển thị danh sách món tách theo từng quán (`cartGroups`), cho phép chỉnh số lượng, **Xóa quán**, bấm **Đặt riêng quán này →** (`/checkout?store=...`) hoặc **Đặt X quán**. |
 | `frontend/src/pages/RestaurantDetail.jsx` | Trang chi tiết quán: danh mục món, thanh tìm kiếm món, nút `+`/`-` truyền đúng `restaurant?._id || id` vào `getDishTotalQuantity`/`getDishVariants`, thanh giỏ hàng nổi, tab Đánh giá Shop chuẩn Shopee (bộ lọc sao/ảnh/bình luận, Lightbox ảnh, nút Hữu ích). |
-| `frontend/src/pages/MerchantDashboard.jsx` | Bảng điều khiển Chủ quán: nhận/xác nhận/nấu xong/hủy đơn realtime, CRUD & sắp xếp Danh mục món, CRUD Món ăn & Toggle Còn/Hết món, CRUD Nhóm Topping, Giờ mở cửa & Quán bận, Voucher của Quán, Ví đối tác & đối soát quyết toán. |
+| `frontend/src/pages/MerchantDashboard.jsx` & `components/MerchantRevenueAnalytics.jsx` | Bảng điều khiển Chủ quán: nhận/xác nhận/nấu xong/hủy đơn realtime, CRUD & sắp xếp Danh mục món, CRUD Món ăn & Toggle Còn/Hết món, CRUD Nhóm Topping, Giờ mở cửa & Quán bận, Voucher của Quán, Ví đối tác (rút tiền gửi `WithdrawalRequest` kèm ghi chú cho Admin) và **Thống kê doanh thu theo Ngày/Tháng/Năm + Lịch 2 tháng chọn khoảng thời gian** (`MerchantRevenueAnalytics.jsx`). |
 | `frontend/src/components/VoucherPickerModal.jsx` & `NotificationBell.jsx` | Modal chọn voucher khả dụng từ ví (phân biệt Voucher Quán vs Voucher Sàn) & chuông thông báo khách hàng dùng Authenticated Fetch SSE (`realtimeSync.js`). |
 
 ---
@@ -144,3 +145,7 @@ sequenceDiagram
     - Mỗi khi `createReview` lưu xong 1 đánh giá mới vào `Review` collection, controller tự tổng hợp lại từ toàn bộ đánh giá thật của quán đó trong DB để cập nhật `Restaurant.rating` và `Restaurant.review_count`, không hardcode hay cộng ảo.
 20. **Khi Chủ quán bấm "Quán đang bận" (`isBusy = true`), điều gì xảy ra nếu khách cố bấm đặt hàng ở trang Checkout?**
     - `updateStoreOperations` lưu `operatingStatus.isBusy` và `busyUntil` vào DB, đồng thời xóa Redis cache. Lúc khách bấm đặt hàng, `order-service` gọi `GET /api/v1/stores/internal/:id` lấy trạng thái mới nhất của quán và từ chối tạo đơn ngay với HTTP `400` (*"Quán đang bận tạm ngưng nhận đơn lúc này"*).
+21. **Chủ quán xem doanh thu theo Ngày / Tháng / Năm và chọn khoảng thời gian trên Lịch trong Tab Tài chính hoạt động như thế nào để không bị thiếu đơn cũ?**
+    - Thay vì tính trên mảng 50 đơn hàng gần nhất ở Frontend, `MerchantRevenueAnalytics.jsx` gọi API chuyên dụng `GET /api/v1/orders/restaurant/:restaurantId/revenue-stats` của `order-service` để tổng hợp toàn bộ đơn hoàn tất thật trong khoảng ngày theo giờ Việt Nam (`+07:00`), hiển thị 4 thẻ KPI (Hôm nay, Tháng này, Năm nay, Khoảng lịch chọn), biểu đồ cột và bảng kê có phân trang.
+22. **Khi Chủ quán bấm rút tiền trong Ví đối tác, thông tin được gửi đi đâu và xử lý thế nào nếu Admin từ chối hoặc xóa lệnh?**
+    - `manageWallet` (`action: 'withdraw'`) trừ ngay `availableBalance`, tạo bản ghi ở `WithdrawalRequest` (kèm tên/email/SĐT chủ quán, thông tin ngân hàng thụ hưởng, ghi chú) và bắn SSE `withdrawal.created` tới tab **Yêu cầu rút tiền** của Admin (`AdminWithdrawalsPanel.jsx`). Nếu Admin từ chối (`REJECTED`) hoặc xóa lệnh đang `PENDING` (có chọn hoàn tiền), số tiền được hoàn tự động về `availableBalance` và ghi vào sổ cái `walletTransactions`.

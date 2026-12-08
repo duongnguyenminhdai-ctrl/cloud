@@ -52,7 +52,8 @@ import {
   Link as LinkIcon,
   Loader2,
   Search,
-  Landmark
+  Landmark,
+  Camera
 } from 'lucide-react';
 import { storeApi, orderApi, reviewApi, uploadApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -61,7 +62,7 @@ import Pagination, { paginateList } from '../components/Pagination';
 import PhoneVerificationBox from '../components/PhoneVerificationBox';
 import MerchantRevenueAnalytics from '../components/MerchantRevenueAnalytics';
 import { VIETNAM_VNPAY_BANKS, findVNPayBank } from '../constants/vietnamBanks';
-import { compressReviewImage } from '../utils/imageHelpers';
+import { compressAvatarFile, compressReviewImage, isValidAvatarSource } from '../utils/imageHelpers';
 import {
   calculateMerchantSettlement,
   simulateMerchantVoucher,
@@ -208,6 +209,17 @@ export default function MerchantDashboard() {
   const [dishImageError, setDishImageError] = useState(false);
   const dishFileInputRef = useRef(null);
 
+  // Quản lý Đổi ảnh đại diện của quán (Store Avatar)
+  const [headerAvatarBroken, setHeaderAvatarBroken] = useState(false);
+  const [showStoreAvatarModal, setShowStoreAvatarModal] = useState(false);
+  const [storeAvatarMode, setStoreAvatarMode] = useState('upload'); // 'upload' | 'url'
+  const [storeAvatarDraft, setStoreAvatarDraft] = useState('');
+  const [uploadingStoreAvatar, setUploadingStoreAvatar] = useState(false);
+  const [savingStoreAvatar, setSavingStoreAvatar] = useState(false);
+  const [storeAvatarError, setStoreAvatarError] = useState('');
+  const [storeAvatarImgBroken, setStoreAvatarImgBroken] = useState(false);
+  const storeAvatarInputRef = useRef(null);
+
   // =========================================================================
   // 3. PHÂN HỆ TRẠNG THÁI & LỊCH HOẠT ĐỘNG (Images 10 - 15)
   // =========================================================================
@@ -324,6 +336,7 @@ export default function MerchantDashboard() {
       if (res.data?.success) {
         const storeData = res.data.data;
         setStore(storeData);
+        setHeaderAvatarBroken(false);
         if (!weeklyDirtyRef.current) {
           setWeeklyDraft(storeData.weeklySchedule ? JSON.parse(JSON.stringify(storeData.weeklySchedule)) : null);
         }
@@ -1050,6 +1063,101 @@ export default function MerchantDashboard() {
     } finally {
       setUploadingDishImage(false);
       if (dishFileInputRef.current) dishFileInputRef.current.value = '';
+    }
+  };
+
+  // Mở modal Đổi ảnh đại diện của quán
+  const handleOpenStoreAvatarModal = () => {
+    const currentImage = store?.image || '';
+    const isExternalUrl =
+      Boolean(currentImage) &&
+      /^https?:\/\//i.test(currentImage) &&
+      !currentImage.includes('res.cloudinary.com');
+    setStoreAvatarDraft(currentImage);
+    setStoreAvatarMode(isExternalUrl ? 'url' : 'upload');
+    setStoreAvatarError('');
+    setStoreAvatarImgBroken(false);
+    setUploadingStoreAvatar(false);
+    if (storeAvatarInputRef.current) storeAvatarInputRef.current.value = '';
+    setShowStoreAvatarModal(true);
+  };
+
+  // Nén & tải ảnh đại diện quán lên Cloudinary CDN (hoặc fallback Data URI nén)
+  const handleStoreAvatarFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (storeAvatarInputRef.current) storeAvatarInputRef.current.value = '';
+    if (!file) return;
+
+    let compressed = null;
+    try {
+      setUploadingStoreAvatar(true);
+      setStoreAvatarError('');
+      setStoreAvatarImgBroken(false);
+
+      compressed = await compressAvatarFile(file, { maxSize: 800, quality: 0.85 });
+      setStoreAvatarDraft(compressed);
+
+      const res = await uploadApi.uploadImage(compressed, 'foodfast/stores');
+      const cdnUrl = res.data?.data?.url || res.data?.url || res.data?.data?.secure_url;
+      if (cdnUrl) {
+        setStoreAvatarDraft(cdnUrl);
+        showToast(res.data?.fallback ? 'Đã nén và chọn ảnh đại diện quán!' : 'Đã tải ảnh lên Cloudinary CDN thành công!');
+      }
+    } catch (err) {
+      if (compressed) {
+        setStoreAvatarDraft(compressed);
+        showToast('Đã giữ ảnh nén trực tiếp cho quán (CDN tạm gián đoạn).');
+      } else {
+        setStoreAvatarError(err.response?.data?.message || err.message || 'Không thể xử lý tệp ảnh đã chọn.');
+      }
+    } finally {
+      setUploadingStoreAvatar(false);
+    }
+  };
+
+  // Lưu ảnh đại diện quán mới vào Database & phát sự kiện Realtime
+  const handleSaveStoreAvatar = async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    const trimmed = String(storeAvatarDraft || '').trim();
+
+    if (trimmed) {
+      if (!isValidAvatarSource(trimmed)) {
+        setStoreAvatarError('Vui lòng chọn tệp ảnh hợp lệ hoặc dán đường dẫn bắt đầu bằng http:// hoặc https://.');
+        return;
+      }
+      if (storeAvatarImgBroken) {
+        setStoreAvatarError('Không thể tải được ảnh từ đường dẫn này. Vui lòng kiểm tra lại link ảnh.');
+        return;
+      }
+    }
+
+    setSavingStoreAvatar(true);
+    setStoreAvatarError('');
+    try {
+      const res = await storeApi.updateMyStore({ image: trimmed });
+      if (res.data?.success) {
+        const updatedStore = res.data.data;
+        setStore((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...(updatedStore || {}),
+                image: updatedStore?.image ?? trimmed,
+                wallet: updatedStore?.wallet || prev.wallet
+              }
+            : updatedStore
+        );
+        setHeaderAvatarBroken(false);
+        publishRealtimeSignal('restaurant', { type: 'store.updated', storeId: store?._id });
+        showToast(trimmed ? 'Đã cập nhật ảnh đại diện của quán!' : 'Đã gỡ ảnh đại diện của quán về mặc định.');
+        setShowStoreAvatarModal(false);
+      } else {
+        setStoreAvatarError(res.data?.message || 'Không thể lưu ảnh đại diện quán.');
+      }
+    } catch (err) {
+      setStoreAvatarError(err.response?.data?.message || err.message || 'Lỗi lưu ảnh đại diện quán.');
+    } finally {
+      setSavingStoreAvatar(false);
     }
   };
 
@@ -1889,14 +1997,71 @@ export default function MerchantDashboard() {
       {/* ===================================================================== */}
       <div className="bg-[#fffdfa]/95 dark:bg-slate-950 border-b border-[rgba(154,106,62,0.2)] dark:border-slate-800 sticky top-0 z-30 shadow-xs backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
-          {/* Thông tin quán + Nút đổi trạng thái Mở/Đóng/Quán Bận */}
+          {/* Thông tin quán + Ảnh đại diện + Nút đổi trạng thái Mở/Đóng/Quán Bận */}
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 ${
-              isStoreBanned
-                ? 'bg-red-600/20 border-red-500/40 text-red-500'
-                : 'bg-orange-600/20 border-orange-500/30 text-orange-600 dark:text-orange-400'
-            }`}>
-              {isStoreBanned ? <Lock className="w-6 h-6" /> : <Store className="w-6 h-6" />}
+            <div className="relative shrink-0">
+              {canManageStore ? (
+                <button
+                  type="button"
+                  onClick={handleOpenStoreAvatarModal}
+                  title="Đổi ảnh đại diện của quán"
+                  className={`relative w-12 h-12 sm:w-13 sm:h-13 rounded-2xl border overflow-hidden flex items-center justify-center group cursor-pointer transition-all shadow-xs ${
+                    isStoreBanned
+                      ? 'bg-red-600/20 border-red-500/40 text-red-500'
+                      : 'bg-orange-600/15 border-orange-500/35 text-orange-600 dark:text-orange-400 hover:border-orange-500'
+                  }`}
+                >
+                  {store.image && !headerAvatarBroken ? (
+                    <img
+                      src={store.image}
+                      alt={store.name}
+                      onError={() => setHeaderAvatarBroken(true)}
+                      className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-200 ${
+                        isStoreBanned ? 'grayscale opacity-70' : ''
+                      }`}
+                    />
+                  ) : isStoreBanned ? (
+                    <Lock className="w-6 h-6" />
+                  ) : (
+                    <Store className="w-6 h-6" />
+                  )}
+                  <span className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                    <Camera className="w-4 h-4" />
+                  </span>
+                </button>
+              ) : (
+                <div
+                  className={`w-12 h-12 rounded-2xl border overflow-hidden flex items-center justify-center ${
+                    isStoreBanned
+                      ? 'bg-red-600/20 border-red-500/40 text-red-500'
+                      : 'bg-orange-600/20 border-orange-500/30 text-orange-600 dark:text-orange-400'
+                  }`}
+                >
+                  {store.image && !headerAvatarBroken ? (
+                    <img
+                      src={store.image}
+                      alt={store.name}
+                      onError={() => setHeaderAvatarBroken(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : isStoreBanned ? (
+                    <Lock className="w-6 h-6" />
+                  ) : (
+                    <Store className="w-6 h-6" />
+                  )}
+                </div>
+              )}
+
+              {canManageStore && (
+                <button
+                  type="button"
+                  onClick={handleOpenStoreAvatarModal}
+                  title="Đổi ảnh đại diện quán"
+                  className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-orange-600 hover:bg-orange-500 text-white border-2 border-[#fffdfa] dark:border-slate-950 flex items-center justify-center shadow-xs cursor-pointer transition-transform hover:scale-110"
+                >
+                  <Camera className="w-2.5 h-2.5" />
+                </button>
+              )}
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -1940,6 +2105,19 @@ export default function MerchantDashboard() {
 
           {/* Quick Actions Trạng thái quán & Chuông thông báo */}
           <div className="flex items-center gap-2.5 shrink-0">
+            {/* Nút Đổi ảnh đại diện quán */}
+            {canManageStore && (
+              <button
+                type="button"
+                onClick={handleOpenStoreAvatarModal}
+                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#f2ece1] hover:bg-[#ebdcc8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#845831] dark:text-orange-300 border border-[rgba(154,106,62,0.25)] dark:border-slate-700 transition-all flex items-center gap-1.5 cursor-pointer"
+                title="Đổi ảnh đại diện quán hiển thị với khách hàng"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Đổi ảnh quán</span>
+              </button>
+            )}
+
             {/* Nút bật/tắt Mở cửa / Đóng cửa (Chủ quán & Quản lý) */}
             {canManageStore && (
               <button
@@ -2779,6 +2957,41 @@ export default function MerchantDashboard() {
         {/* ===================================================================== */}
         {activeMainTab === 'operations' && (
           <div className="space-y-6">
+            {/* Ảnh đại diện cửa hàng */}
+            <div className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 flex flex-wrap items-center justify-between gap-4 shadow-2xs">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className="w-16 h-16 rounded-2xl border border-[rgba(154,106,62,0.22)] dark:border-slate-700 bg-[#fbf8f2] dark:bg-slate-900 overflow-hidden flex items-center justify-center shrink-0">
+                  {store.image && !headerAvatarBroken ? (
+                    <img
+                      src={store.image}
+                      alt={store.name}
+                      onError={() => setHeaderAvatarBroken(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Store className="w-7 h-7 text-orange-500" />
+                  )}
+                </div>
+                <div className="space-y-1 min-w-0">
+                  <h3 className="font-bold text-[#2b2721] dark:text-white text-base flex items-center gap-2">
+                    <ImageIcon className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
+                    <span>Ảnh đại diện của quán</span>
+                  </h3>
+                  <p className="text-xs text-[#7d7165] dark:text-slate-400">
+                    Hiển thị trên Trang chủ, kết quả tìm kiếm và banner trang quán FoodFast (khuyên dùng ảnh vuông 550x550px).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenStoreAvatarModal}
+                className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Camera className="w-4 h-4" />
+                <span>Đổi ảnh đại diện</span>
+              </button>
+            </div>
+
             {/* 0. Trạng thái Quán Bận tạm thời */}
             <div className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 flex flex-wrap items-center justify-between gap-4 shadow-2xs">
               <div className="space-y-1">
@@ -5650,6 +5863,229 @@ export default function MerchantDashboard() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+      {/* ===================================================================== */}
+      {/* MODAL ĐỔI ẢNH ĐẠI DIỆN CỦA QUÁN */}
+      {/* ===================================================================== */}
+      {showStoreAvatarModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
+          <form
+            onSubmit={handleSaveStoreAvatar}
+            className="bg-[#fffdfa] dark:bg-slate-900 border border-[rgba(43,39,33,0.16)] dark:border-slate-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl text-[#2b2721] dark:text-white max-h-[92vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between border-b border-[rgba(43,39,33,0.12)] dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center">
+                  <Camera className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base">Đổi ảnh đại diện của quán</h3>
+                  <p className="text-[11px] text-[#7d7165] dark:text-slate-400 truncate max-w-[260px] sm:max-w-xs">
+                    {store?.name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingStoreAvatar || uploadingStoreAvatar}
+                onClick={() => setShowStoreAvatarModal(false)}
+                className="p-1.5 rounded-xl text-[#7d7165] dark:text-slate-400 hover:text-[#2b2721] dark:hover:text-white hover:bg-[#f2ece1] dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Khung xem trước ảnh đại diện (tỉ lệ vuông + thẻ danh sách) */}
+            <div className="p-4 rounded-2xl bg-[#fbf8f2] dark:bg-slate-950/70 border border-[rgba(154,106,62,0.16)] dark:border-slate-800 flex flex-col sm:flex-row items-center gap-4">
+              <div className="relative shrink-0">
+                <div className="w-24 h-24 rounded-2xl bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.25)] dark:border-slate-700 overflow-hidden flex items-center justify-center shadow-inner relative">
+                  {storeAvatarDraft && !storeAvatarImgBroken ? (
+                    <img
+                      src={storeAvatarDraft}
+                      alt="Xem trước ảnh đại diện quán"
+                      className="w-full h-full object-cover"
+                      onError={() => setStoreAvatarImgBroken(true)}
+                      onLoad={() => setStoreAvatarImgBroken(false)}
+                    />
+                  ) : storeAvatarImgBroken ? (
+                    <div className="flex flex-col items-center justify-center p-2 text-rose-500 text-center">
+                      <AlertCircle className="w-5 h-5 mb-1" />
+                      <span className="text-[10px] font-semibold leading-tight">Link ảnh lỗi</span>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center text-[#9c8e7f] dark:text-slate-500 p-2 text-center">
+                      <Store className="w-7 h-7 mb-1" />
+                      <span className="text-[10px]">Mặc định</span>
+                    </div>
+                  )}
+
+                  {uploadingStoreAvatar && (
+                    <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center text-orange-400">
+                      <Loader2 className="w-6 h-6 animate-spin mb-1" />
+                      <span className="text-[10px] font-bold">Đang nén...</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+                <p className="text-xs font-bold text-[#2b2721] dark:text-slate-200">
+                  Xem trước hiển thị trên FoodFast
+                </p>
+                <p className="text-[11px] text-[#7d7165] dark:text-slate-400 leading-relaxed">
+                  Ảnh đại diện xuất hiện trên thẻ quán ở Trang chủ, tìm kiếm và banner trang chi tiết quán. Nên dùng ảnh vuông rõ nét (khuyên dùng 550×550px, tối đa 5MB).
+                </p>
+                {storeAvatarDraft && (
+                  <button
+                    type="button"
+                    disabled={savingStoreAvatar || uploadingStoreAvatar}
+                    onClick={() => {
+                      setStoreAvatarDraft('');
+                      setStoreAvatarImgBroken(false);
+                      setStoreAvatarError('');
+                      if (storeAvatarInputRef.current) storeAvatarInputRef.current.value = '';
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40 text-[11px] font-bold cursor-pointer transition-colors"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Gỡ ảnh về mặc định</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Chế độ chọn ảnh: Tải từ máy vs Dán link URL */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#5c5044] dark:text-slate-300">Nguồn ảnh đại diện:</span>
+                <div className="flex items-center bg-[#f2ece1] dark:bg-slate-950 p-0.5 rounded-xl border border-[rgba(154,106,62,0.2)] dark:border-slate-800 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoreAvatarMode('upload');
+                      setStoreAvatarError('');
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                      storeAvatarMode === 'upload'
+                        ? 'bg-orange-600 text-white shadow'
+                        : 'text-[#7d7165] dark:text-slate-400 hover:text-[#2b2721] dark:hover:text-white'
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Tải từ máy</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoreAvatarMode('url');
+                      setStoreAvatarError('');
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                      storeAvatarMode === 'url'
+                        ? 'bg-orange-600 text-white shadow'
+                        : 'text-[#7d7165] dark:text-slate-400 hover:text-[#2b2721] dark:hover:text-white'
+                    }`}
+                  >
+                    <LinkIcon className="w-3.5 h-3.5" />
+                    <span>Dán URL</span>
+                  </button>
+                </div>
+              </div>
+
+              {storeAvatarMode === 'upload' ? (
+                <div>
+                  <input
+                    ref={storeAvatarInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/jpg,image/webp,image/gif"
+                    className="hidden"
+                    onChange={handleStoreAvatarFileChange}
+                  />
+                  <div
+                    onClick={() => !uploadingStoreAvatar && !savingStoreAvatar && storeAvatarInputRef.current?.click()}
+                    className={`border-2 border-dashed rounded-2xl p-5 text-center cursor-pointer transition-all ${
+                      uploadingStoreAvatar
+                        ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/20'
+                        : 'border-[rgba(154,106,62,0.3)] dark:border-slate-700 hover:border-orange-500 bg-[#fbf8f2] dark:bg-slate-800/50 hover:bg-[#f2ece1]/70 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {uploadingStoreAvatar ? (
+                      <div className="flex items-center justify-center gap-2 text-orange-600 dark:text-orange-400 text-xs font-semibold">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Đang nén &amp; tải ảnh lên Cloudinary CDN...</span>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-orange-600 dark:text-orange-400">
+                          <Upload className="w-4 h-4" />
+                          <span>Chọn ảnh đại diện từ máy tính</span>
+                        </div>
+                        <p className="text-[11px] text-[#7d7165] dark:text-slate-400">
+                          Hỗ trợ JPG, PNG, WebP, GIF (Tối đa 5MB) • Tự động nén &amp; tối ưu CDN
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="relative">
+                    <LinkIcon className="w-3.5 h-3.5 text-[#9c8e7f] dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="url"
+                      value={storeAvatarDraft}
+                      onChange={(e) => {
+                        setStoreAvatarDraft(e.target.value);
+                        setStoreAvatarImgBroken(false);
+                        setStoreAvatarError('');
+                      }}
+                      placeholder="https://example.com/anh-dai-dien-quan.jpg"
+                      className="w-full pl-9 pr-3 py-2.5 bg-white dark:bg-slate-800 border border-[rgba(154,106,62,0.25)] dark:border-slate-700 rounded-xl text-[#2b2721] dark:text-white text-xs focus:border-orange-500 focus:outline-none"
+                    />
+                  </div>
+                  <p className="text-[11px] text-[#7d7165] dark:text-slate-400">
+                    Dán đường dẫn ảnh hợp lệ bắt đầu bằng http:// hoặc https://
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {storeAvatarError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{storeAvatarError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[rgba(43,39,33,0.12)] dark:border-slate-800">
+              <button
+                type="button"
+                disabled={savingStoreAvatar || uploadingStoreAvatar}
+                onClick={() => setShowStoreAvatarModal(false)}
+                className="px-4 py-2 bg-[#f2ece1] hover:bg-[#ebdcc8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#5c5044] dark:text-slate-300 rounded-xl font-semibold text-xs cursor-pointer disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={savingStoreAvatar || uploadingStoreAvatar || Boolean(storeAvatarDraft && storeAvatarImgBroken)}
+                className="px-5 py-2.5 bg-orange-600 hover:bg-orange-500 text-white font-bold rounded-xl text-xs shadow-lg shadow-orange-600/25 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {savingStoreAvatar ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Đang lưu...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-4 h-4" />
+                    <span>Lưu ảnh đại diện</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

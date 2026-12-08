@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   ShieldCheck, Users, Store, Key, LogOut, Search, Filter,
@@ -13,7 +13,7 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { adminApi, uploadApi, rouletteApi, deliveryApi, orderApi } from '../api/client';
 import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
-import { compressReviewImage } from '../utils/imageHelpers';
+import { compressAvatarFile, compressReviewImage } from '../utils/imageHelpers';
 import UserProfileModal from '../components/UserProfileModal';
 import UserAvatar from '../components/UserAvatar';
 import Pagination from '../components/Pagination';
@@ -64,10 +64,12 @@ export default function AdminDashboard() {
 
   // Alert Notification
   const [notification, setNotification] = useState({ type: '', msg: '' });
-  const showNotif = (type, msg) => {
+  const notifTimerRef = useRef(null);
+  const showNotif = useCallback((type, msg) => {
     setNotification({ type, msg });
-    setTimeout(() => setNotification({ type: '', msg: '' }), 4000);
-  };
+    if (notifTimerRef.current) clearTimeout(notifTimerRef.current);
+    notifTimerRef.current = setTimeout(() => setNotification({ type: '', msg: '' }), 4000);
+  }, []);
 
   // =========================================================================
   // TAB 1 & 2: QUẢN LÝ QUÁN & PHÊ DUYỆT (STORES & APPROVALS)
@@ -113,6 +115,9 @@ export default function AdminDashboard() {
   // Đếm realtime số yêu cầu rút tiền đang chờ xử lý + tick đồng bộ SSE
   const [pendingWithdrawalsCount, setPendingWithdrawalsCount] = useState(0);
   const [withdrawalRefreshTick, setWithdrawalRefreshTick] = useState(0);
+  const handleWithdrawalSummaryChange = useCallback((sum) => {
+    setPendingWithdrawalsCount(Number(sum?.pendingCount) || 0);
+  }, []);
 
   // Modal Tặng tiền / Cấp số dư Ví cho Quán (Admin Grant Wallet)
   const [showGrantModal, setShowGrantModal] = useState(false);
@@ -148,6 +153,8 @@ export default function AdminDashboard() {
   // Modal Thêm / Sửa Quán (Admin CRUD)
   const [showStoreEditModal, setShowStoreEditModal] = useState(false);
   const [editingStoreId, setEditingStoreId] = useState(null);
+  const [uploadingStoreImage, setUploadingStoreImage] = useState(false);
+  const storeImageFileInputRef = useRef(null);
   const [storeFormData, setStoreFormData] = useState({
     name: '',
     address: '',
@@ -671,11 +678,42 @@ export default function AdminDashboard() {
     setShowStoreEditModal(true);
   };
 
+  const handleAdminStoreImageUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (storeImageFileInputRef.current) storeImageFileInputRef.current.value = '';
+    if (!file) return;
+
+    let compressed = null;
+    try {
+      setUploadingStoreImage(true);
+      compressed = await compressAvatarFile(file, { maxSize: 800, quality: 0.85 });
+      setStoreFormData((prev) => ({ ...prev, image: compressed }));
+      const res = await uploadApi.uploadImage(compressed, 'foodfast/stores');
+      const cdnUrl = res.data?.data?.url || res.data?.url || res.data?.data?.secure_url;
+      if (cdnUrl) {
+        setStoreFormData((prev) => ({ ...prev, image: cdnUrl }));
+        showNotif('success', res.data?.fallback ? 'Đã nén và chọn ảnh đại diện quán!' : 'Đã tải ảnh đại diện quán lên Cloudinary CDN!');
+      }
+    } catch (err) {
+      if (compressed) {
+        setStoreFormData((prev) => ({ ...prev, image: compressed }));
+        showNotif('success', 'Đã giữ ảnh nén trực tiếp cho quán.');
+      } else {
+        showNotif('error', err.response?.data?.message || err.message || 'Lỗi tải ảnh đại diện quán');
+      }
+    } finally {
+      setUploadingStoreImage(false);
+    }
+  };
+
   const handleSaveStore = async (e) => {
     e.preventDefault();
     try {
       if (editingStoreId) {
-        await adminApi.updateRestaurant(editingStoreId, storeFormData);
+        const res = await adminApi.updateRestaurant(editingStoreId, storeFormData);
+        if (selectedStore && selectedStore._id === editingStoreId && res.data?.data) {
+          setSelectedStore(res.data.data);
+        }
         showNotif('success', 'Cập nhật thông tin quán thành công!');
       } else {
         await adminApi.createRestaurant(storeFormData);
@@ -1355,82 +1393,89 @@ export default function AdminDashboard() {
           </div>
         )}
 
-        {/* Tab Buttons */}
-        <div className="flex gap-2 p-1.5 rounded-2xl bg-slate-800 border border-slate-700 overflow-x-auto mb-6">
+        {/* Tab Buttons (Tự xuống dòng gọn gàng trên mọi màn hình, tránh kẹt thanh scroll ngang) */}
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 p-1.5 rounded-2xl bg-slate-800 border border-slate-700 mb-6">
           <button
+            type="button"
             onClick={() => setActiveTab('approvals')}
-            className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all whitespace-nowrap ${activeTab === 'approvals'
+            className={`no-ripple no-motion shrink-0 px-3.5 sm:px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${activeTab === 'approvals'
                 ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
           >
-            <Clock className="w-4 h-4" />
-            Duyệt hồ sơ quán ({pendingApprovalsCount})
+            <Clock className="w-4 h-4 shrink-0" />
+            <span>Duyệt hồ sơ quán ({pendingApprovalsCount})</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('stores')}
-            className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all whitespace-nowrap ${activeTab === 'stores'
+            className={`no-ripple no-motion shrink-0 px-3.5 sm:px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${activeTab === 'stores'
                 ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
           >
-            <Store className="w-4 h-4" />
-            Danh sách các quán
+            <Store className="w-4 h-4 shrink-0" />
+            <span>Danh sách các quán</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('users')}
-            className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all whitespace-nowrap ${activeTab === 'users'
+            className={`no-ripple no-motion shrink-0 px-3.5 sm:px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${activeTab === 'users'
                 ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
           >
-            <Users className="w-4 h-4" />
-            Quản lý tài khoản
+            <Users className="w-4 h-4 shrink-0" />
+            <span>Quản lý tài khoản</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('vouchers')}
-            className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all whitespace-nowrap ${activeTab === 'vouchers'
+            className={`no-ripple no-motion shrink-0 px-3.5 sm:px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${activeTab === 'vouchers'
                 ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
           >
-            <Ticket className="w-4 h-4" />
-            Quản lý Voucher
+            <Ticket className="w-4 h-4 shrink-0" />
+            <span>Quản lý Voucher</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('roulette')}
-            className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all whitespace-nowrap ${activeTab === 'roulette'
+            className={`no-ripple no-motion shrink-0 px-3.5 sm:px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${activeTab === 'roulette'
                 ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
           >
-            <Zap className="w-4 h-4 text-amber-300" />
-            Hòm Quay Món Ngon ({rouletteConfig.length || 0})
+            <Zap className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>Hòm Quay Món Ngon ({rouletteConfig.length || 0})</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('deliveries')}
-            className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all whitespace-nowrap ${activeTab === 'deliveries'
+            className={`no-ripple no-motion shrink-0 px-3.5 sm:px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${activeTab === 'deliveries'
                 ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
           >
-            <Bike className="w-4 h-4 text-emerald-400" />
-            Điều phối Giao hàng
+            <Bike className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>Điều phối Giao hàng</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setActiveTab('withdrawals')}
-            className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all whitespace-nowrap ${activeTab === 'withdrawals'
+            className={`no-ripple no-motion shrink-0 px-3.5 sm:px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${activeTab === 'withdrawals'
                 ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
               }`}
           >
-            <Wallet className="w-4 h-4 text-amber-300" />
+            <Wallet className="w-4 h-4 text-amber-300 shrink-0" />
             <span>Yêu cầu rút tiền</span>
             {pendingWithdrawalsCount > 0 && (
               <span
@@ -3168,7 +3213,7 @@ export default function AdminDashboard() {
             stores={stores}
             showNotif={showNotif}
             refreshTrigger={withdrawalRefreshTick}
-            onSummaryChange={(sum) => setPendingWithdrawalsCount(Number(sum?.pendingCount) || 0)}
+            onSummaryChange={handleWithdrawalSummaryChange}
           />
         )}
       </div>
@@ -4411,14 +4456,59 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-300 mb-1">Ảnh đại diện quán (URL)</label>
-                <input
-                  type="text"
-                  value={storeFormData.image}
-                  onChange={(e) => setStoreFormData({ ...storeFormData, image: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 focus:outline-none focus:border-orange-500"
-                />
+              <div className="space-y-2">
+                <label className="block font-bold text-slate-300">Ảnh đại diện quán</label>
+                <div className="flex items-center gap-3">
+                  <div className="w-14 h-14 rounded-xl bg-slate-900 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                    {storeFormData.image ? (
+                      <img src={storeFormData.image} alt="Avatar quán" className="w-full h-full object-cover" />
+                    ) : (
+                      <ImageIcon className="w-5 h-5 text-slate-500" />
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <input
+                      type="text"
+                      value={storeFormData.image}
+                      onChange={(e) => setStoreFormData({ ...storeFormData, image: e.target.value })}
+                      placeholder="https://... hoặc tải ảnh từ máy"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 focus:outline-none focus:border-orange-500"
+                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={storeImageFileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/jpg,image/webp,image/gif"
+                        className="hidden"
+                        onChange={handleAdminStoreImageUpload}
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingStoreImage}
+                        onClick={() => storeImageFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-600/20 hover:bg-orange-600/30 text-orange-300 border border-orange-500/30 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                      >
+                        {uploadingStoreImage ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>{uploadingStoreImage ? 'Đang tải...' : 'Tải ảnh từ máy'}</span>
+                      </button>
+                      {storeFormData.image && (
+                        <button
+                          type="button"
+                          disabled={uploadingStoreImage}
+                          onClick={() => setStoreFormData({ ...storeFormData, image: '' })}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-bold text-[11px] cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Gỡ ảnh</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div>

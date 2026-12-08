@@ -23,7 +23,7 @@ jest.mock('../src/rabbitmq', () => ({
   consumeEvent: jest.fn().mockResolvedValue({})
 }));
 
-const { getCache, setCache, decrQuota, incrQuota } = require('../src/config/redis');
+const { getCache, setCache, deleteCache, invalidateRestaurantCache, decrQuota, incrQuota } = require('../src/config/redis');
 const Restaurant = require('../src/models/Restaurant');
 const Voucher = require('../src/models/Voucher');
 const Review = require('../src/models/Review');
@@ -506,6 +506,116 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
       expect(res.statusCode).toBe(201);
       expect(res.body.success).toBe(true);
       expect(savedPayload.citizenIdPlace).toBe('Cục CS QLHC về TTXH');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 9. Test PUT /api/v1/stores/my-store (Đổi / Gỡ ảnh đại diện quán & bảo mật)
+  // ---------------------------------------------------------------------------
+  describe('PUT /api/v1/stores/my-store', () => {
+    it('Cho phép chủ quán cập nhật ảnh đại diện URL hợp lệ, xóa cache và không lộ walletPinHash', async () => {
+      const ownerToken = jwt.sign({ userId: 'owner_avatar_1', role: 'USER' }, JWT_SECRET);
+      const mockStore = {
+        _id: '65f9876543210fedcba11111',
+        ownerId: 'owner_avatar_1',
+        name: 'Bún Bò Huế',
+        image: '',
+        status: 'ACTIVE',
+        wallet: {
+          availableBalance: 250000,
+          walletPinHash: '$2a$10$secret_hash_should_not_leak'
+        }
+      };
+      mockStore.save = jest.fn().mockResolvedValue(mockStore);
+      mockStore.toObject = jest.fn().mockImplementation(() => ({
+        _id: mockStore._id,
+        ownerId: mockStore.ownerId,
+        name: mockStore.name,
+        image: mockStore.image,
+        status: mockStore.status,
+        wallet: { ...mockStore.wallet }
+      }));
+      Restaurant.findOne = jest.fn().mockResolvedValue(mockStore);
+
+      const nextUrl = 'https://res.cloudinary.com/foodfast/image/upload/v1/foodfast/stores/bunbo.jpg';
+      const res = await request(app)
+        .put('/api/v1/stores/my-store')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ image: `  ${nextUrl}  ` });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(mockStore.image).toBe(nextUrl);
+      expect(res.body.data.image).toBe(nextUrl);
+      expect(res.body.data.wallet.hasPin).toBe(true);
+      expect(res.body.data.wallet.walletPinHash).toBeUndefined();
+      expect(deleteCache).toHaveBeenCalledWith('store_status:owner_avatar_1');
+      expect(invalidateRestaurantCache).toHaveBeenCalledWith('65f9876543210fedcba11111');
+    });
+
+    it('Cho phép cập nhật ảnh đại diện dạng base64 Data URI hợp lệ và gỡ ảnh về rỗng', async () => {
+      const ownerToken = jwt.sign({ userId: 'owner_avatar_2', role: 'USER' }, JWT_SECRET);
+      const mockStore = {
+        _id: '65f9876543210fedcba22222',
+        ownerId: 'owner_avatar_2',
+        name: 'Trà Sữa Sài Gòn',
+        image: 'https://example.com/old.jpg'
+      };
+      mockStore.save = jest.fn().mockResolvedValue(mockStore);
+      mockStore.toObject = jest.fn().mockImplementation(() => ({
+        _id: mockStore._id,
+        ownerId: mockStore.ownerId,
+        name: mockStore.name,
+        image: mockStore.image
+      }));
+      Restaurant.findOne = jest.fn().mockResolvedValue(mockStore);
+
+      const sampleDataUri = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
+      const uploadRes = await request(app)
+        .put('/api/v1/stores/my-store')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ image: sampleDataUri });
+
+      expect(uploadRes.statusCode).toBe(200);
+      expect(uploadRes.body.data.image).toBe(sampleDataUri);
+
+      const removeRes = await request(app)
+        .put('/api/v1/stores/my-store')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ image: '' });
+
+      expect(removeRes.statusCode).toBe(200);
+      expect(removeRes.body.data.image).toBe('');
+    });
+
+    it('Từ chối 400 nếu URL hoặc định dạng ảnh đại diện không hợp lệ (chống XSS / SVG)', async () => {
+      const ownerToken = jwt.sign({ userId: 'owner_avatar_3', role: 'USER' }, JWT_SECRET);
+      const mockStore = {
+        _id: '65f9876543210fedcba33333',
+        ownerId: 'owner_avatar_3',
+        name: 'Quán Chè Ngon',
+        image: 'https://example.com/safe.jpg',
+        save: jest.fn()
+      };
+      Restaurant.findOne = jest.fn().mockResolvedValue(mockStore);
+
+      const xssRes = await request(app)
+        .put('/api/v1/stores/my-store')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ image: 'javascript:alert(1)' });
+
+      expect(xssRes.statusCode).toBe(400);
+      expect(xssRes.body.success).toBe(false);
+      expect(mockStore.save).not.toHaveBeenCalled();
+
+      const svgRes = await request(app)
+        .put('/api/v1/stores/my-store')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ image: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' });
+
+      expect(svgRes.statusCode).toBe(400);
+      expect(svgRes.body.success).toBe(false);
+      expect(mockStore.save).not.toHaveBeenCalled();
     });
   });
 });

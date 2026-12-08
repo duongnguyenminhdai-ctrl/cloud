@@ -18,8 +18,13 @@ export function initSmoothInteractions() {
     );
     if (!target) return;
 
-    // Không tạo ripple cho các nút disabled hoặc các nút cố tình tắt ripple
-    if (target.disabled || target.getAttribute('aria-disabled') === 'true' || target.classList.contains('no-ripple')) {
+    // Không tạo ripple cho các nút disabled, tắt ripple, hoặc nút nằm trong thanh cuộn ngang (tránh giật scroll)
+    if (
+      target.disabled ||
+      target.getAttribute('aria-disabled') === 'true' ||
+      target.classList.contains('no-ripple') ||
+      target.closest('.overflow-x-auto, .overflow-x-scroll')
+    ) {
       return;
     }
 

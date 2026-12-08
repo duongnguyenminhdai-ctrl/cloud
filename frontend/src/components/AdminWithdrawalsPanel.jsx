@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Wallet,
   Search,
@@ -83,6 +83,13 @@ export default function AdminWithdrawalsPanel({
   const [approveNote, setApproveNote] = useState('');
   const [deleteDialog, setDeleteDialog] = useState(null); // { mode: 'single' | 'bulk', items: [], refundIfPending: true, adminNote: '' }
 
+  const showNotifRef = useRef(showNotif);
+  const onSummaryChangeRef = useRef(onSummaryChange);
+  useEffect(() => {
+    showNotifRef.current = showNotif;
+    onSummaryChangeRef.current = onSummaryChange;
+  }, [showNotif, onSummaryChange]);
+
   const fetchWithdrawals = useCallback(
     async ({ silent = false } = {}) => {
       if (!silent) setLoading(true);
@@ -107,8 +114,8 @@ export default function AdminWithdrawalsPanel({
           setTotal(Number(res.data.total) || 0);
           if (res.data.summary) {
             setSummary(res.data.summary);
-            if (typeof onSummaryChange === 'function') {
-              onSummaryChange(res.data.summary);
+            if (typeof onSummaryChangeRef.current === 'function') {
+              onSummaryChangeRef.current(res.data.summary);
             }
           }
           setSelectedIds((prev) =>
@@ -116,8 +123,8 @@ export default function AdminWithdrawalsPanel({
           );
         }
       } catch (err) {
-        if (!silent && typeof showNotif === 'function') {
-          showNotif('error', err.response?.data?.message || err.message || 'Lỗi tải danh sách yêu cầu rút tiền');
+        if (!silent && typeof showNotifRef.current === 'function') {
+          showNotifRef.current('error', err.response?.data?.message || err.message || 'Lỗi tải danh sách yêu cầu rút tiền');
         }
       } finally {
         if (!silent) setLoading(false);
@@ -133,9 +140,7 @@ export default function AdminWithdrawalsPanel({
       maxAmount,
       sortValue,
       page,
-      limit,
-      onSummaryChange,
-      showNotif
+      limit
     ]
   );
 

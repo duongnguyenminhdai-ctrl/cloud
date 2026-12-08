@@ -18,27 +18,27 @@
 
 ## 2. Bảng Phân công Trách nhiệm 3 Thành viên
 
-> **Điền tên nhóm trước khi in/nộp:**
-> - **Thành viên 1:** `[Họ và tên - MSSV]` — *Auth, Bảo mật, Admin, Gateway & Trợ lý AI Gemini*
-> - **Thành viên 2:** `[Họ và tên - MSSV]` — *Quán ăn (Merchant), Thực đơn/Topping, Giỏ hàng Đa quán, Voucher & Đánh giá*
-> - **Thành viên 3:** `[Họ và tên - MSSV]` — *Đơn hàng (Order), Thanh toán VNPay, Quyết toán, Giao hàng (Delivery) & Bản đồ*
+> **Danh sách nhóm 3 thành viên:**
+> - **Thành viên 1:** **Nguyễn Minh Đại Dương — `N23DCCN082`** — *Auth, Thu hồi phiên realtime, Bảo mật, Admin & Yêu cầu rút tiền, Gateway & Trợ lý AI Gemini*
+> - **Thành viên 2:** **Đinh Trung Kiên — `N23DCCN033`** — *Quán ăn (Merchant), Thực đơn/Topping, Giỏ hàng Đa quán, Voucher, Đánh giá & Thống kê Doanh thu / Ví đối tác*
+> - **Thành viên 3:** **Lê Mạnh Hùng — `N23DCCN091`** — *Đơn hàng (Order) & API Thống kê Doanh thu, Thanh toán VNPay, Quyết toán, Giao hàng (Delivery) & Bản đồ*
 
 ```mermaid
 flowchart TB
     CORE["PHẦN CHUNG CẢ 3 THÀNH VIÊN (00-kien-truc-va-luong-tong-quat.md)<br/>5 Microservices • 5 MongoDB Atlas DBs (Zero useDb) • RabbitMQ • SSE • STRIDE Security • Jest/E2E"]
-    CORE --> M1["THÀNH VIÊN 1<br/>auth-service + Admin + Gateway + Discovery + Gemini AI"]
-    CORE --> M2["THÀNH VIÊN 2<br/>restaurant-service (Merchant, Menu, Topping, Voucher, Review, Wallet) + Multi-Store Cart"]
-    CORE --> M3["THÀNH VIÊN 3<br/>order-service + payment-service + delivery-service + Checkout & Tracking"]
+    CORE --> M1["THÀNH VIÊN 1: Nguyễn Minh Đại Dương (N23DCCN082)<br/>auth-service + Admin (User/Store/Withdrawals) + Gateway + Discovery + Gemini AI"]
+    CORE --> M2["THÀNH VIÊN 2: Đinh Trung Kiên (N23DCCN033)<br/>restaurant-service (Merchant, Menu, Topping, Voucher, Review, Wallet/Revenue) + Multi-Store Cart"]
+    CORE --> M3["THÀNH VIÊN 3: Lê Mạnh Hùng (N23DCCN091)<br/>order-service (+ Revenue Stats) + payment-service + delivery-service + Checkout & Tracking"]
 ```
 
 ### Ma trận phân chia chi tiết theo lớp kỹ thuật
 
-| Lớp hệ thống | Thành viên 1 | Thành viên 2 | Thành viên 3 |
+| Lớp hệ thống | Thành viên 1: Nguyễn Minh Đại Dương (`N23DCCN082`) | Thành viên 2: Đinh Trung Kiên (`N23DCCN033`) | Thành viên 3: Lê Mạnh Hùng (`N23DCCN091`) |
 | :--- | :--- | :--- | :--- |
-| **Backend Services** | `auth-service` (`3005`) + phần Admin, AI (`aiAssistantController.js`), Roulette (`rouletteController.js`), Gợi ý (`recommendationController.js`) của `restaurant-service` | `restaurant-service` (`3001`): `restaurantController.js`, `voucherController.js`, `reviewController.js`, `uploadController.js`, `customerNotificationController.js`, `voucherIncentiveWorker.js`, `storeAccess.js` | `order-service` (`3002`), `payment-service` (`3003`), `delivery-service` (`3004`) |
-| **Databases (MongoDB Atlas)** | `auth_db` (`User`, `DailyCheckIn`, `SystemConfig`) + `RouletteConfig` | `restaurant_db` (`Restaurant`, `Voucher`, `Review`, `CustomerNotification`) | `order_db` (`Order`, `GroupOrder`), `payment_db` (`Payment`), `delivery_db` (`Delivery`) |
-| **Frontend Pages & Components** | `App.jsx`, `Navbar.jsx`, `BottomNavigation.jsx`, `Login/Register/ForgotPassword/AdminLogin`, `ProfilePage.jsx`, `AdminDashboard.jsx`, `Home.jsx`, `IntroPage.jsx`, `HomeSketchbookSection.jsx`, `FoodRouletteModal.jsx`, `FoodFastAssistant.jsx`, `DailyCheckInModal.jsx`, `PhoneVerificationBox.jsx` | `RestaurantDetail.jsx`, `DishCustomizationModal.jsx`, `UpdateVariantModal.jsx`, `CartContext.jsx`, `CartDrawerModal.jsx`, `VoucherPickerModal.jsx`, `NotificationBell.jsx`, `MerchantRegister.jsx`, `MerchantStatus.jsx`, `MerchantDashboard.jsx` | `Checkout.jsx`, `OrdersPage.jsx`, `OrderTracking.jsx`, `GroupOrderPage.jsx`, `AddressPickerModal.jsx` |
-| **Hạ tầng & Tích hợp bên thứ 3** | Nginx Gateway (`gateway/nginx.conf`), Vercel (`vercel.json`), Render (`render.yaml`), Google OAuth, Firebase Phone Auth, Nodemailer OTP, Gemini API | Redis Cache & Voucher Quota, Cloudinary Media Upload, SSE Realtime chủ quán & khách hàng | VNPay Sandbox (HMAC-SHA512), RabbitMQ Workers, Open-Meteo API, Leaflet + OSRM Routing |
+| **Backend Services** | `auth-service` (`3005`, gồm `sessionHub.js`) + phần Admin (`withdrawalController.js`), AI (`aiAssistantController.js`), Roulette (`rouletteController.js`), Gợi ý (`recommendationController.js`) của `restaurant-service` | `restaurant-service` (`3001`): `restaurantController.js`, `voucherController.js`, `reviewController.js`, `uploadController.js`, `customerNotificationController.js`, `voucherIncentiveWorker.js`, `storeAccess.js` | `order-service` (`3002`, gồm `getRestaurantRevenueStats`), `payment-service` (`3003`), `delivery-service` (`3004`) |
+| **Databases (MongoDB Atlas)** | `auth_db` (`User`, `DailyCheckIn`, `SystemConfig`) + `RouletteConfig`, `WithdrawalRequest` | `restaurant_db` (`Restaurant`, `Voucher`, `Review`, `CustomerNotification`) | `order_db` (`Order`, `GroupOrder`), `payment_db` (`Payment`), `delivery_db` (`Delivery`) |
+| **Frontend Pages & Components** | `App.jsx`, `AuthContext.jsx`, `Navbar.jsx`, `BottomNavigation.jsx`, `Login/Register/ForgotPassword/AdminLogin`, `ProfilePage.jsx`, `AdminDashboard.jsx`, `AdminWithdrawalsPanel.jsx`, `Home.jsx`, `IntroPage.jsx`, `HomeSketchbookSection.jsx`, `FoodRouletteModal.jsx`, `FoodFastAssistant.jsx`, `DailyCheckInModal.jsx`, `PhoneVerificationBox.jsx` | `RestaurantDetail.jsx`, `DishCustomizationModal.jsx`, `UpdateVariantModal.jsx`, `CartContext.jsx`, `CartDrawerModal.jsx`, `VoucherPickerModal.jsx`, `NotificationBell.jsx`, `MerchantRegister.jsx`, `MerchantStatus.jsx`, `MerchantDashboard.jsx`, `MerchantRevenueAnalytics.jsx` | `Checkout.jsx`, `OrdersPage.jsx`, `OrderTracking.jsx`, `GroupOrderPage.jsx`, `AddressPickerModal.jsx` |
+| **Hạ tầng & Tích hợp bên thứ 3** | Nginx Gateway (`gateway/nginx.conf`), Vercel (`vercel.json`), Render (`render.yaml`), Google OAuth, Firebase Phone Auth, Nodemailer OTP, Gemini API | Redis Cache & Voucher Quota, Cloudinary Media Upload, SSE Realtime chủ quán & khách hàng | VNPay Sandbox (HMAC-SHA512), RabbitMQ Workers, Open-Meteo API, Leaflet + Google Tiles + OSRM Routing |
 
 ---
 

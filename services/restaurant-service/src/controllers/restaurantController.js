@@ -8,9 +8,14 @@ const { getCache, setCache, deleteCache, invalidateRestaurantCache, TTL } = requ
 const { calculateMerchantSettlement } = require('../utils/settlementEngine');
 const { subscribe, emitStoreUpdate, emitUserEvent, broadcastAdminEvent, broadcastPublicEvent } = require('../utils/realtimeHub');
 const { JWT_SECRET } = require('../middlewares/authMiddleware');
-const { uploadToCloudinary } = require('../utils/cloudinary');
+const { uploadToCloudinary, isCloudinaryConfigured } = require('../utils/cloudinary');
 
 const ALLOWED_STORE_SORT_FIELDS = new Set(['createdAt', 'name', 'status', 'rating', 'completed_orders', 'review_count']);
+const STORE_IMAGE_BASE64_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+const STORE_IMAGE_URL_REGEX = /^https?:\/\/\S+$/i;
+const MAX_STORE_IMAGE_BASE64_LENGTH = 7_000_000;
+const MAX_STORE_IMAGE_FALLBACK_LENGTH = 2_500_000;
+
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -20,6 +25,73 @@ function sanitizeWallet(wallet) {
   const hasPin = Boolean(w.walletPinHash);
   delete w.walletPinHash;
   return { ...w, hasPin };
+}
+
+/**
+ * Chuẩn hóa, kiểm tra định dạng an toàn và upload ảnh cửa hàng (avatar / ảnh bìa) lên Cloudinary khi khả dụng
+ */
+async function resolveStoreImageInput(rawValue, { folder = 'foodfast/stores', label = 'Ảnh cửa hàng' } = {}) {
+  if (rawValue === undefined) {
+    return { provided: false, ok: true, value: undefined };
+  }
+
+  const unwrapped =
+    typeof rawValue === 'string'
+      ? rawValue.trim()
+      : rawValue && typeof rawValue === 'object'
+      ? String(rawValue.url || rawValue.secure_url || '').trim()
+      : null;
+
+  if (unwrapped === null) {
+    return { provided: true, ok: false, status: 400, message: `${label} không đúng định dạng đường dẫn hoặc ảnh hợp lệ.` };
+  }
+  if (!unwrapped) {
+    return { provided: true, ok: true, value: '' };
+  }
+
+  if (STORE_IMAGE_URL_REGEX.test(unwrapped)) {
+    return { provided: true, ok: true, value: unwrapped };
+  }
+
+  if (!STORE_IMAGE_BASE64_REGEX.test(unwrapped)) {
+    return {
+      provided: true,
+      ok: false,
+      status: 400,
+      message: `${label} không hợp lệ. Chỉ chấp nhận ảnh PNG, JPEG, WebP, GIF hoặc đường dẫn http(s)://.`
+    };
+  }
+
+  if (unwrapped.length > MAX_STORE_IMAGE_BASE64_LENGTH) {
+    return {
+      provided: true,
+      ok: false,
+      status: 413,
+      message: `Dung lượng ${label.toLowerCase()} vượt quá giới hạn cho phép (tối đa 5MB).`
+    };
+  }
+
+  if (isCloudinaryConfigured()) {
+    try {
+      const up = await uploadToCloudinary(unwrapped, { folder, resource_type: 'image' });
+      if (up?.secure_url) {
+        return { provided: true, ok: true, value: up.secure_url };
+      }
+    } catch (err) {
+      console.warn(`[Store] Upload ${label} lên Cloudinary thất bại, dùng ảnh nén fallback:`, err.message);
+    }
+  }
+
+  if (unwrapped.length > MAX_STORE_IMAGE_FALLBACK_LENGTH) {
+    return {
+      provided: true,
+      ok: false,
+      status: 413,
+      message: `Dung lượng ${label.toLowerCase()} quá lớn, vui lòng chọn ảnh nhẹ hơn.`
+    };
+  }
+
+  return { provided: true, ok: true, value: unwrapped };
 }
 const {
   ALL_STORE_ROLES,
@@ -270,13 +342,22 @@ exports.getRestaurantById = async (req, res) => {
 // 3. Tạo mới nhà hàng kèm thực đơn (menuItems) + Tự động xóa cache (Cache Invalidation)
 exports.createRestaurant = async (req, res) => {
   try {
-    const { name, address, phone, rating, menuItems, latitude, longitude, prep_time } = req.body;
+    const { name, address, phone, rating, menuItems, latitude, longitude, prep_time, image, coverImage, status } = req.body;
 
     if (!name || !address || !phone) {
       return res.status(400).json({
         success: false,
         message: 'Vui lòng cung cấp đầy đủ: name, address, phone'
       });
+    }
+
+    const imageCheck = await resolveStoreImageInput(image, { folder: 'foodfast/stores', label: 'Ảnh đại diện quán' });
+    if (!imageCheck.ok) {
+      return res.status(imageCheck.status).json({ success: false, message: imageCheck.message });
+    }
+    const coverCheck = await resolveStoreImageInput(coverImage, { folder: 'foodfast/stores', label: 'Ảnh bìa quán' });
+    if (!coverCheck.ok) {
+      return res.status(coverCheck.status).json({ success: false, message: coverCheck.message });
     }
 
     const newRestaurant = new Restaurant({
@@ -287,6 +368,9 @@ exports.createRestaurant = async (req, res) => {
       latitude: latitude !== undefined ? Number(latitude) : 10.7769,
       longitude: longitude !== undefined ? Number(longitude) : 106.7009,
       prep_time: prep_time !== undefined ? Number(prep_time) : 15,
+      image: imageCheck.provided ? imageCheck.value : '',
+      coverImage: coverCheck.provided ? coverCheck.value : '',
+      ...(status ? { status } : {}),
       menuItems: menuItems || []
     });
 
@@ -322,6 +406,21 @@ exports.updateRestaurant = async (req, res) => {
     delete rawBody.ownerId;
     delete rawBody.commissionRate;
 
+    if (rawBody.image !== undefined) {
+      const imageCheck = await resolveStoreImageInput(rawBody.image, { folder: 'foodfast/stores', label: 'Ảnh đại diện quán' });
+      if (!imageCheck.ok) {
+        return res.status(imageCheck.status).json({ success: false, message: imageCheck.message });
+      }
+      rawBody.image = imageCheck.value;
+    }
+    if (rawBody.coverImage !== undefined) {
+      const coverCheck = await resolveStoreImageInput(rawBody.coverImage, { folder: 'foodfast/stores', label: 'Ảnh bìa quán' });
+      if (!coverCheck.ok) {
+        return res.status(coverCheck.status).json({ success: false, message: coverCheck.message });
+      }
+      rawBody.coverImage = coverCheck.value;
+    }
+
     const updatedRestaurant = await Restaurant.findByIdAndUpdate(id, rawBody, { new: true });
     if (!updatedRestaurant) {
       return res.status(404).json({
@@ -330,14 +429,22 @@ exports.updateRestaurant = async (req, res) => {
       });
     }
 
-    // Cache Invalidation: Xóa cả cache danh sách và cache menu của quán này
+    // Cache Invalidation: Xóa cả cache danh sách, trạng thái quán và cache menu của quán này
+    if (updatedRestaurant.ownerId) {
+      await deleteCache(`store_status:${updatedRestaurant.ownerId}`);
+    }
     await invalidateRestaurantCache(id);
     emitStoreUpdate({ store: updatedRestaurant, event: 'store.updated', includePublic: true });
+
+    const storeObj = typeof updatedRestaurant.toObject === 'function' ? updatedRestaurant.toObject() : { ...updatedRestaurant };
+    if (storeObj.wallet) {
+      storeObj.wallet = sanitizeWallet(storeObj.wallet);
+    }
 
     return res.status(200).json({
       success: true,
       message: 'Cập nhật nhà hàng thành công! Đã invalidate cache Redis.',
-      data: updatedRestaurant
+      data: storeObj
     });
   } catch (error) {
     console.error('[restaurantController] ❌ Lỗi cập nhật quán:', error.message);
@@ -368,7 +475,7 @@ exports.getStoreStatus = async (req, res) => {
 
     // Chỉ chọn các trường cần thiết, bỏ qua mảng menuItems và giao dịch nặng (Chỉ quản lý theo role Chủ quán)
     const store = await Restaurant.findOne({ ownerId: userId })
-      .select('_id status name ownerId phone city')
+      .select('_id status name ownerId phone city image')
       .lean();
 
     const userRoleInStore = 'OWNER';
@@ -740,21 +847,20 @@ exports.updateMyStore = async (req, res) => {
     if (!access) return;
     const { store } = access;
 
-    if (req.body.image && typeof req.body.image === 'string' && req.body.image.startsWith('data:image/')) {
-      try {
-        const up = await uploadToCloudinary(req.body.image, { folder: 'foodfast/stores' });
-        req.body.image = up.secure_url;
-      } catch (err) {
-        console.warn('[Store] Upload store image to Cloudinary failed:', err.message);
+    const nextPayload = { ...(req.body && typeof req.body === 'object' ? req.body : {}) };
+    if (nextPayload.image !== undefined) {
+      const imageCheck = await resolveStoreImageInput(nextPayload.image, { folder: 'foodfast/stores', label: 'Ảnh đại diện quán' });
+      if (!imageCheck.ok) {
+        return res.status(imageCheck.status).json({ success: false, message: imageCheck.message });
       }
+      nextPayload.image = imageCheck.value;
     }
-    if (req.body.coverImage && typeof req.body.coverImage === 'string' && req.body.coverImage.startsWith('data:image/')) {
-      try {
-        const up = await uploadToCloudinary(req.body.coverImage, { folder: 'foodfast/stores' });
-        req.body.coverImage = up.secure_url;
-      } catch (err) {
-        console.warn('[Store] Upload store cover to Cloudinary failed:', err.message);
+    if (nextPayload.coverImage !== undefined) {
+      const coverCheck = await resolveStoreImageInput(nextPayload.coverImage, { folder: 'foodfast/stores', label: 'Ảnh bìa quán' });
+      if (!coverCheck.ok) {
+        return res.status(coverCheck.status).json({ success: false, message: coverCheck.message });
       }
+      nextPayload.coverImage = coverCheck.value;
     }
 
     const allowedUpdates = [
@@ -763,19 +869,27 @@ exports.updateMyStore = async (req, res) => {
       'operatingHours', 'parkingFee', 'serviceTypes', 'cuisineTypes', 'featuredDishes'
     ];
     allowedUpdates.forEach((field) => {
-      if (req.body[field] !== undefined) {
-        store[field] = req.body[field];
+      if (nextPayload[field] !== undefined) {
+        store[field] = nextPayload[field];
       }
     });
 
     const updated = await store.save();
+    if (updated.ownerId) {
+      await deleteCache(`store_status:${updated.ownerId}`);
+    }
     await invalidateRestaurantCache(updated._id.toString());
     emitStoreUpdate({ store: updated, event: 'store.updated', includePublic: true });
+
+    const storeObj = typeof updated.toObject === 'function' ? updated.toObject() : { ...updated };
+    if (storeObj.wallet) {
+      storeObj.wallet = sanitizeWallet(storeObj.wallet);
+    }
 
     return res.status(200).json({
       success: true,
       message: 'Cập nhật thông tin cửa hàng thành công!',
-      data: updated
+      data: storeObj
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Lỗi cập nhật quán: ' + error.message });

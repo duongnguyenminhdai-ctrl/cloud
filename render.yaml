@@ -61,7 +61,7 @@ services:
     name: food-delivery-restaurant-service
     env: node
     plan: free
-    region: singapore
+    region: oregon
     rootDir: services/restaurant-service
     buildCommand: npm install
     startCommand: node server.js
@@ -98,6 +98,14 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
+      - key: GEMINI_PROXY_URL
+        sync: false
+      - key: GEMINI_PROXY_SECRET
+        sync: false
+      - key: GOOGLE_SCRIPT_WEBHOOK_URL
+        sync: false
+      - key: GOOGLE_SCRIPT_SECRET
+        sync: false
 
   # ----------------------------------------------------------------------------
   # 3. Order Service

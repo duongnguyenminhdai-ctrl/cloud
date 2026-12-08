@@ -357,6 +357,11 @@ router.use('/api/restaurants/roulette', rouletteRoutes);
 // -----------------------------------------------------------------------------
 // 5.2 Trợ lý AI Gemini riêng cho FoodFast
 // -----------------------------------------------------------------------------
+router.get(
+  ['/ai/context', '/restaurants/ai/context', '/api/v1/restaurants/ai/context', '/stores/ai/context', '/api/v1/stores/ai/context'],
+  optionalAuth,
+  aiAssistantController.getAssistantContext
+);
 router.post(
   ['/ai/chat', '/restaurants/ai/chat', '/api/v1/restaurants/ai/chat', '/stores/ai/chat', '/api/v1/stores/ai/chat'],
   optionalAuth,

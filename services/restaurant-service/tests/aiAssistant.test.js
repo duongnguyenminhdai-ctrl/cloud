@@ -34,17 +34,33 @@ const app = require('../app');
 describe('FoodFast Gemini AI Assistant (POST /api/v1/restaurants/ai/chat)', () => {
   const originalFetch = global.fetch;
   const originalKey = process.env.GEMINI_API_KEY;
+  const originalModel = process.env.GEMINI_MODEL;
+  const originalProxyUrl = process.env.GEMINI_PROXY_URL;
+  const originalProxySecret = process.env.GEMINI_PROXY_SECRET;
+  const originalGasUrl = process.env.GOOGLE_SCRIPT_WEBHOOK_URL;
   const originalReadyState = mongoose.connection.readyState;
 
   beforeEach(() => {
     jest.clearAllMocks();
     process.env.GEMINI_API_KEY = 'test-gemini-key-for-unit-test';
+    delete process.env.GEMINI_PROXY_URL;
+    delete process.env.GEMINI_PROXY_SECRET;
+    delete process.env.GOOGLE_SCRIPT_WEBHOOK_URL;
     mongoose.connection.readyState = 0;
   });
 
   afterEach(() => {
     global.fetch = originalFetch;
-    process.env.GEMINI_API_KEY = originalKey;
+    if (originalKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalKey;
+    if (originalModel === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = originalModel;
+    if (originalProxyUrl === undefined) delete process.env.GEMINI_PROXY_URL;
+    else process.env.GEMINI_PROXY_URL = originalProxyUrl;
+    if (originalProxySecret === undefined) delete process.env.GEMINI_PROXY_SECRET;
+    else process.env.GEMINI_PROXY_SECRET = originalProxySecret;
+    if (originalGasUrl === undefined) delete process.env.GOOGLE_SCRIPT_WEBHOOK_URL;
+    else process.env.GOOGLE_SCRIPT_WEBHOOK_URL = originalGasUrl;
     mongoose.connection.readyState = originalReadyState;
   });
 
@@ -255,5 +271,204 @@ describe('FoodFast Gemini AI Assistant (POST /api/v1/restaurants/ai/chat)', () =
       if (prevModel === undefined) delete process.env.GEMINI_MODEL;
       else process.env.GEMINI_MODEL = prevModel;
     }
+  });
+
+  test('GET /api/v1/restaurants/ai/context trả về kiến thức FoodFast và snapshot quán/voucher', async () => {
+    const res = await request(app).get('/api/v1/restaurants/ai/context');
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.knowledge).toContain('FoodFast');
+    expect(res.body.data.liveSnapshot).toBeDefined();
+  });
+
+  test('Tự động failover qua GEMINI_PROXY_URL khi gọi trực tiếp gặp lỗi location is not supported', async () => {
+    process.env.GEMINI_PROXY_URL = 'https://cloud-delta-blush.vercel.app/api/gemini-proxy';
+    process.env.GEMINI_PROXY_SECRET = 'relay-secret-123';
+
+    global.fetch = jest.fn().mockImplementation((url) => {
+      if (String(url).startsWith('https://generativelanguage.googleapis.com/')) {
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: async () => ({
+            error: {
+              code: 400,
+              status: 'FAILED_PRECONDITION',
+              message: 'User location is not supported for the API use.'
+            }
+          })
+        });
+      }
+      if (String(url) === 'https://cloud-delta-blush.vercel.app/api/gemini-proxy') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            status: 200,
+            data: {
+              candidates: [{ content: { parts: [{ text: 'Đã gọi Gemini thành công qua Vercel US relay!' }] } }]
+            }
+          })
+        });
+      }
+      return Promise.reject(new Error('Unexpected URL: ' + url));
+    });
+
+    const res = await request(app)
+      .post('/api/v1/restaurants/ai/chat')
+      .send({ message: 'Hôm nay có mã giảm giá gì?' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.reply).toContain('Vercel US relay');
+    expect(res.body.data.provider).toBe('studio+proxy');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    const [, proxyOpts] = global.fetch.mock.calls[1];
+    expect(proxyOpts.headers['x-proxy-secret']).toBe('relay-secret-123');
+  });
+
+  test('Trả 502 GEMINI_REGION_UNSUPPORTED rõ ràng khi bị chặn khu vực và chưa cấu hình GEMINI_PROXY_URL', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({
+        error: {
+          code: 400,
+          status: 'FAILED_PRECONDITION',
+          message: 'User location is not supported for the API use.'
+        }
+      })
+    });
+
+    const res = await request(app)
+      .post('/api/v1/restaurants/ai/chat')
+      .send({ message: 'Xin chào' });
+
+    expect(res.status).toBe(502);
+    expect(res.body.success).toBe(false);
+    expect(res.body.errorCode).toBe('GEMINI_REGION_UNSUPPORTED');
+  });
+
+  test('Vercel api/gemini-proxy.js chặn truy cập thiếu secret và relay hợp lệ tới Google API', async () => {
+    const proxyHandler = require('../../../api/gemini-proxy');
+    process.env.GEMINI_PROXY_SECRET = 'top-secret-proxy-key';
+
+    const createMockRes = () => {
+      const state = { statusCode: 200, body: null };
+      return {
+        state,
+        status(code) {
+          state.statusCode = code;
+          return this;
+        },
+        json(payload) {
+          state.body = payload;
+          return this;
+        }
+      };
+    };
+
+    const unauthorizedRes = createMockRes();
+    await proxyHandler(
+      {
+        method: 'POST',
+        headers: { 'x-proxy-secret': 'wrong-secret' },
+        body: { endpoint: 'https://generativelanguage.googleapis.com/v1beta/models', method: 'GET', apiKey: 'k' }
+      },
+      unauthorizedRes
+    );
+    expect(unauthorizedRes.state.statusCode).toBe(403);
+
+    const ssrfRes = createMockRes();
+    await proxyHandler(
+      {
+        method: 'POST',
+        headers: { 'x-proxy-secret': 'top-secret-proxy-key' },
+        body: { endpoint: 'https://evil.example.com/steal', method: 'POST', apiKey: 'k' }
+      },
+      ssrfRes
+    );
+    expect(ssrfRes.state.statusCode).toBe(400);
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ candidates: [{ content: { parts: [{ text: 'OK' }] } }] })
+    });
+    const okRes = createMockRes();
+    await proxyHandler(
+      {
+        method: 'POST',
+        headers: { 'x-proxy-secret': 'top-secret-proxy-key' },
+        body: {
+          endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
+          method: 'POST',
+          apiKey: 'AIzaTestKey',
+          payload: { contents: [] }
+        }
+      },
+      okRes
+    );
+    expect(okRes.state.statusCode).toBe(200);
+    expect(okRes.state.body.ok).toBe(true);
+    expect(okRes.state.body.status).toBe(200);
+  });
+
+  test('Vercel api/ai-chat.js gọi Gemini trực tiếp ở iad1 khi Vercel có GEMINI_API_KEY', async () => {
+    const aiChatHandler = require('../../../api/ai-chat');
+    process.env.GEMINI_API_KEY = 'AIzaVercelKey123';
+
+    global.fetch = jest.fn().mockImplementation((url) => {
+      if (String(url).includes('/api/v1/restaurants/ai/context')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              knowledge: 'FoodFast Official Knowledge',
+              liveSnapshot: { storesSummary: '- [Phở Hà Nội](/restaurants/1)', vouchersSummary: '- `FREESHIP50`' }
+            }
+          })
+        });
+      }
+      if (String(url).startsWith('https://generativelanguage.googleapis.com/')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{ content: { parts: [{ text: 'Mời bạn đặt [Phở Hà Nội](/restaurants/1) trên FoodFast!' }] } }]
+          })
+        });
+      }
+      return Promise.reject(new Error('Unexpected fetch: ' + url));
+    });
+
+    const state = { statusCode: 200, body: null };
+    const mockRes = {
+      status(code) {
+        state.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        state.body = payload;
+        return this;
+      }
+    };
+
+    await aiChatHandler(
+      {
+        method: 'POST',
+        headers: {},
+        body: { message: 'Gợi ý quán ngon?' }
+      },
+      mockRes
+    );
+
+    expect(state.statusCode).toBe(200);
+    expect(state.body.success).toBe(true);
+    expect(state.body.data.reply).toContain('Phở Hà Nội');
+    expect(state.body.data.provider).toContain('vercel-');
   });
 });

@@ -1,7 +1,8 @@
-# 01. SỔ TAY ÔN TẬP & VẤN ĐÁP — THÀNH VIÊN 1
-## Phân hệ: Xác thực (Auth), Bảo mật Tài khoản, Quản trị Admin, Hạ tầng Gateway, Khám phá & Trợ lý AI Gemini
+# 01. SỔ TAY ÔN TẬP & VẤN ĐÁP — THÀNH VIÊN 1: NGUYỄN MINH ĐẠI DƯƠNG (`N23DCCN082`)
+## Phân hệ: Xác thực (Auth), Thu hồi Phiên Realtime, Quản trị Admin & Rút tiền, Hạ tầng Gateway, Khám phá & Trợ lý AI Gemini
 
-> **Phạm vi phụ trách:** Bạn là người làm chủ "cửa ngõ" vào hệ thống FoodFast — từ lúc người dùng mở trang chủ/Intro, đăng nhập đa phương thức, xác thực SĐT SMS, điểm danh tích Xu, quản lý hồ sơ, cho tới bảng điều khiển Quản trị viên (Admin), API Gateway/Cloud Deploy và Trợ lý AI Gemini riêng cho FoodFast.
+> **Thành viên phụ trách:** **Nguyễn Minh Đại Dương — `N23DCCN082`**
+> **Phạm vi phụ trách:** Bạn là người làm chủ "cửa ngõ" vào hệ thống FoodFast — từ lúc người dùng mở trang chủ/Intro, đăng nhập đa phương thức (bao gồm thông báo Google OAuth lần đầu & thu hồi phiên realtime 3 lớp), xác thực SĐT SMS, điểm danh tích Xu, quản lý hồ sơ, cho tới bảng điều khiển Quản trị viên (Admin + Quản lý yêu cầu rút tiền), API Gateway/Cloud Deploy và Trợ lý AI Gemini riêng cho FoodFast.
 
 ---
 
@@ -16,7 +17,9 @@
 | `services/auth-service/src/controllers/checkInController.js` | Điểm danh theo múi giờ Việt Nam (`Asia/Ho_Chi_Minh`): `getCheckInStatus`, `claimDailyCheckIn`, `claimMilestoneReward` (các mốc ngày 3: +500 Xu, ngày 7: +1.000 Xu, ngày 14: +2.000 Xu, ngày 25: Voucher `GIAM30K`), `verifyGiam30kEligibility` (Internal API). |
 | `services/auth-service/src/utils/firebaseAdmin.js` | Verify Firebase ID Token phía server cho luồng xác thực SMS OTP. |
 | `services/auth-service/src/utils/mailer.js` & `redis.js` | Gửi Email OTP bằng Nodemailer và lưu OTP/state/rate-limit trên Redis (tự fallback Memory Cache nếu Redis tạm mất kết nối). |
-| `services/restaurant-service/src/controllers/aiAssistantController.js` | `chatWithAssistant`: API `POST /api/v1/restaurants/ai/chat`, rate-limit 25 req/phút/IP, nạp `foodfastKnowledge.md`, truy vấn grounding thật từ MongoDB, gọi Gemini (`gemini-3.5-flash-lite` + auto-fallback `404`), hậu kiểm `sanitizeAssistantReply`. |
+| `services/auth-service/src/utils/sessionHub.js` & `routes/authRoutes.js` | Hub SSE thu hồi phiên đăng nhập realtime (`GET /api/v1/auth/session/stream`), `subscribeSessionStream`, `emitSessionRevoked` (loại trừ `excludeToken` khi tự đổi mật khẩu, đẩy ngay tới các tab cũ khi Admin xóa/khóa/đổi role hoặc reset mật khẩu). |
+| `services/restaurant-service/src/models/WithdrawalRequest.js` & `controllers/withdrawalController.js` | Quản trị Yêu cầu rút tiền từ Chủ cửa hàng: tự đồng bộ `payouts` cũ (`_backfillLegacyWithdrawals`), `adminGetWithdrawalRequests` (lọc trạng thái/quán/từ khóa/ngày/số tiền/sort + phân trang), `adminUpdateWithdrawalStatus` (`SUCCESS`/`REJECTED` hoàn tiền), `adminDeleteWithdrawalRequest` & `adminBulkDeleteWithdrawals` (xóa 1 hoặc nhiều lệnh kèm tùy chọn hoàn số dư nếu còn `PENDING`). |
+| `services/restaurant-service/src/controllers/aiAssistantController.js` | `chatWithAssistant`: API `POST /api/v1/restaurants/ai/chat`, rate-limit 25 req/phút/IP, nạp `foodfastKnowledge.md`, truy vấn grounding thật từ MongoDB, gọi Gemini (`gemini-3.5-flash-lite` + auto-fallback `404` / `discoverStudioModel`), hậu kiểm `sanitizeAssistantReply`. |
 | `services/restaurant-service/src/config/foodfastKnowledge.md` | File điều lệ & cấu trúc web chính thức bơm vào `systemInstruction` của Gemini. |
 | `services/restaurant-service/src/controllers/rouletteController.js` | Hòm Món Ngon giải trí ("Hôm nay ăn gì?"): `spinRoulette`, `getRouletteConfig`, `updateRouletteConfig` (Admin quản lý món trong `RouletteConfig`). |
 | `services/restaurant-service/src/controllers/recommendationController.js` | `getRecommendedStores`: Gợi ý quán ăn theo tọa độ & thành phố kèm Redis Geo-Grid cache. |
@@ -31,7 +34,7 @@
 | `frontend/src/components/Navbar.jsx` & `BottomNavigation.jsx` | Thanh điều hướng chính (ẩn nút *"Cửa hàng của tôi"* khi `user.role === 'ADMIN'`), hiển thị số dư Xu, nút mở Giỏ hàng & Điểm danh. |
 | `frontend/src/pages/Login.jsx`, `Register.jsx`, `ForgotPassword.jsx`, `AdminLogin.jsx` | Luồng đăng nhập Email/Pass, đổi one-time `oauthCode` Google OAuth (`POST /auth/google/exchange`), OTP quên mật khẩu, đăng nhập Admin riêng (không hardcode mật khẩu mặc định). |
 | `frontend/src/pages/ProfilePage.jsx` & `PhoneVerificationBox.jsx` | Quản lý hồ sơ, Upload Avatar, Sổ địa chỉ, Xác thực SĐT 10 số Việt Nam qua Firebase invisible reCAPTCHA (`frontend/src/utils/firebase.js`). |
-| `frontend/src/pages/AdminDashboard.jsx` | Bảng điều khiển Quản trị: Danh sách User (Hoạt động / Bị khóa / Đã xóa 7 ngày), Khóa/Mở khóa kèm lý do & thời hạn, Khôi phục User xóa mềm, Bật/tắt `REQUIRE_PHONE_VERIFICATION`, Duyệt/Cấm/Xóa quán, Quản lý Voucher sàn, Hòm Món Ngon, Điều phối giao hàng. |
+| `frontend/src/pages/AdminDashboard.jsx` & `components/AdminWithdrawalsPanel.jsx` | Bảng điều khiển Quản trị: Danh sách User (Hoạt động / Bị khóa / Đã xóa 7 ngày), Khóa/Mở khóa kèm lý do & thời hạn, Khôi phục User xóa mềm, Bật/tắt `REQUIRE_PHONE_VERIFICATION`, Duyệt/Cấm/Xóa quán, Quản lý Voucher sàn, Hòm Món Ngon, Điều phối giao hàng và Tab **Yêu cầu rút tiền** (`AdminWithdrawalsPanel.jsx`: lọc đa chiều, chi tiết, xác nhận chuyển tiền, từ chối hoàn tiền, xóa 1/hàng loạt). |
 | `frontend/src/pages/Home.jsx`, `HomeSketchbookSection.jsx`, `FoodRouletteModal.jsx`, `PromotionPopupModal.jsx`, `DailyCheckInModal.jsx` | Trang chủ, tự cuộn tới Sổ tay ký họa 3 miền & chạy hiệu ứng lật sách (`FOODFAST_PLAY_INTRO_RIFFLE`), Hòm quay món giải trí Portal `z-[99999]`, Popup khuyến mãi hoãn `3200ms`. |
 | `frontend/src/components/FoodFastAssistant.jsx` | Nút logo `/foodfast-logo.png` nổi góc dưới phải + hộp thoại chat Trợ lý FoodFast (màn hình chào, card gợi ý, chip hỏi nhanh, parser Markdown link nội bộ `<Link>`). |
 
@@ -153,3 +156,7 @@ sequenceDiagram
     - `HomeSketchbookSection.jsx` chỉ kích hoạt tự cuộn khi URL không có query `?search=`, `?dish=`, `?tab=`, `?filter=`, gửi `postMessage('FOODFAST_PLAY_INTRO_RIFFLE')` sang iframe và tự hủy nếu phát hiện người dùng cuộn tay; đồng thời `PromotionPopupModal.jsx` hoãn hiện `3200ms` để không đè lên cuốn sách.
 20. **Nếu Redis bị mất kết nối tạm thời ở `auth-service` (hoặc lúc chạy test), hệ thống đăng nhập OTP có chết không?**
     - Không. Module `services/auth-service/src/utils/redis.js` bắt sự kiện `error` và tự động fallback sang Memory Cache cục bộ để dịch vụ tiếp tục phục vụ.
+21. **Nếu Admin xóa hoặc khóa 1 tài khoản đang đăng nhập trên trình duyệt khác, làm sao ngăn người đó đặt đơn tiếp và đẩy về màn Login ngay lập tức?**
+    - Hệ thống dùng **3 lớp phòng thủ**: (1) `order-service`, `payment-service`, `restaurant-service`, `delivery-service` kiểm tra trực tiếp `GET /api/v1/auth/verify` tới `auth-service` (fail-closed `503` trên các thao tác ghi như tạo đơn/thanh toán, trả ngay `403 ACCOUNT_DELETED`/`ACCOUNT_LOCKED`); (2) `auth-service` phát sự kiện SSE `session.revoked` qua [`sessionHub.js`](../services/auth-service/src/utils/sessionHub.js) (`/api/v1/auth/session/stream`); (3) `AuthContext.jsx` & `client.js` xóa token/giỏ hàng, lưu lý do vào `foodfast_auth_notice` và đẩy thẳng về `/login` hiển thị banner thông báo.
+22. **Khi user đăng nhập Google lần đầu chưa từng tạo mật khẩu, hệ thống hướng dẫn họ đặt mật khẩu thế nào?**
+    - Khi đăng nhập Google lần đầu (`!user.googlePasswordPromptSent && !user.hasPassword`), `authController` gọi Internal API của `restaurant-service` tạo duy nhất 1 thông báo `SYSTEM` vào chuông gợi ý thiết lập mật khẩu; ở [`ProfilePage.jsx`](../frontend/src/pages/ProfilePage.jsx) / `UserProfileModal.jsx`, nếu `hasPassword === false`, UI hiển thị hướng dẫn nhập mật khẩu bất kỳ vào ô *"Mật khẩu hiện tại"* rồi tạo mật khẩu mới bên dưới.
