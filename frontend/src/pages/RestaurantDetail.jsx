@@ -281,7 +281,8 @@ export default function RestaurantDetail() {
 
   const handleDecrement = (item) => {
     const itemId = item._id || item.menuItemId || item.name;
-    const variants = getDishVariants(itemId, item.name);
+    const storeId = restaurant?._id || id;
+    const variants = getDishVariants(itemId, item.name, storeId);
     if (!variants || variants.length === 0) return;
 
     if (variants.length === 1) {
@@ -791,7 +792,7 @@ export default function RestaurantDetail() {
               {paginatedMenuItems.map((item, idx) => {
               const itemId = item._id || item.menuItemId || `${item.name}-${idx}`;
               const isAdded = addedItemIds.includes(itemId);
-              const dishQty = getDishTotalQuantity(itemId, item.name);
+              const dishQty = getDishTotalQuantity(itemId, item.name, restaurant?._id || id);
 
               return (
                 <div
@@ -1550,7 +1551,8 @@ export default function RestaurantDetail() {
           updatingDishVariants
             ? getDishVariants(
                 updatingDishVariants.dish._id || updatingDishVariants.dish.menuItemId || updatingDishVariants.dish.name,
-                updatingDishVariants.dish.name
+                updatingDishVariants.dish.name,
+                restaurant?._id || id
               )
             : []
         }
@@ -1561,7 +1563,8 @@ export default function RestaurantDetail() {
             if (updatingDishVariants) {
               const remaining = getDishVariants(
                 updatingDishVariants.dish._id || updatingDishVariants.dish.menuItemId || updatingDishVariants.dish.name,
-                updatingDishVariants.dish.name
+                updatingDishVariants.dish.name,
+                restaurant?._id || id
               );
               if (remaining.length === 0) setUpdatingDishVariants(null);
             }

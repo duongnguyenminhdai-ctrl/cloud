@@ -59,7 +59,18 @@ export default function OrdersPage({ initialTab }) {
       return [];
     }
   });
-  const { cartItems, currentRestaurant, updateQuantity, removeFromCart, clearCart, subtotal, totalItems } = useCart();
+  const {
+    cartItems,
+    cartGroups,
+    currentRestaurant,
+    updateQuantity,
+    updateVariantQuantity,
+    removeFromCart,
+    clearRestaurantCart,
+    clearCart,
+    subtotal,
+    totalItems
+  } = useCart();
 
   // Định danh tài khoản người dùng đang đăng nhập
   const currentUserId = user?.id || user?.userId || user?._id;
@@ -1700,105 +1711,134 @@ export default function OrdersPage({ initialTab }) {
               </div>
             ) : (
               <div className="space-y-4">
-                {/* Thông tin Quán đang chọn món */}
-                {currentRestaurant && (
-                  <div className="p-3 bg-orange-50/80 dark:bg-orange-950/40 rounded-2xl border border-orange-200/80 dark:border-orange-900/60 flex items-center justify-between">
+                {/* Banner tổng quan khi giỏ có nhiều quán */}
+                {cartGroups.length > 1 && (
+                  <div className="p-3 bg-orange-50/80 dark:bg-orange-950/40 rounded-2xl border border-orange-200/80 dark:border-orange-900/60 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <UtensilsCrossed className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
+                      <ShoppingBag className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
                       <span className="text-xs font-bold text-gray-900 dark:text-[#ede6d8] truncate">
-                        {currentRestaurant.name}
+                        Đang chọn {cartGroups.length} quán ({totalItems} món)
                       </span>
                     </div>
                     <button
                       onClick={clearCart}
                       className="text-xs text-red-600 dark:text-red-400 hover:underline shrink-0 font-semibold cursor-pointer"
                     >
-                      Xóa giỏ
+                      Xóa tất cả
                     </button>
                   </div>
                 )}
 
-                {/* Danh sách các món trong giỏ */}
-                <div className="divide-y divide-gray-100 dark:divide-stone-800 bg-white dark:bg-[#1f1b18] rounded-2xl border border-gray-100 dark:border-[rgba(240,234,224,0.1)] shadow-sm p-3 space-y-3 transition-colors">
-                  {paginatedCartItems.items.map((item) => {
-                    const itemKey = item.cartItemId || item.menuItemId || item._id;
-                    const optionTexts = formatCartItemOptionsList(item);
-
-                    return (
-                      <div key={itemKey} className="pt-3 first:pt-0 flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                          {item.image && (
-                            <img
-                              src={item.image}
-                              alt={item.name}
-                              className="w-12 h-12 rounded-lg object-cover shrink-0 mt-0.5 border border-gray-100 dark:border-stone-800"
-                            />
-                          )}
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <p className="text-xs sm:text-sm font-bold text-gray-900 dark:text-[#ede6d8] leading-snug">{item.name}</p>
-                            {optionTexts.length > 0 && (
-                              <p className="text-[11px] text-gray-500 dark:text-stone-400 line-clamp-2">
-                                {optionTexts.join(' • ')}
-                              </p>
-                            )}
-                            {item.note && (
-                              <p className="text-[11px] text-amber-700 dark:text-amber-400 italic">
-                                Ghi chú: {item.note}
-                              </p>
-                            )}
-                            <p className="text-xs text-[#EE4D2D] font-extrabold pt-0.5">
-                              {(item.price || 0).toLocaleString('vi-VN')} đ
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* Bộ đếm số lượng */}
-                        <div className="flex items-center gap-2 shrink-0 pt-1">
-                          <button
-                            onClick={() => updateQuantity(itemKey, item.quantity - 1)}
-                            className="w-6 h-6 rounded-lg bg-gray-100 dark:bg-stone-800 hover:bg-gray-200 dark:hover:bg-stone-700 flex items-center justify-center text-gray-700 dark:text-[#ede6d8] cursor-pointer"
-                          >
-                            <Minus className="w-3 h-3" />
-                          </button>
-                          <span className="text-xs font-bold text-gray-900 dark:text-[#ede6d8] w-5 text-center">
-                            {item.quantity}
+                {/* Danh sách nhóm món theo từng quán */}
+                <div className="space-y-4">
+                  {cartGroups.map((group) => (
+                    <div
+                      key={group.restaurantId}
+                      className="bg-white dark:bg-[#1f1b18] rounded-2xl border border-gray-100 dark:border-[rgba(240,234,224,0.1)] shadow-sm overflow-hidden transition-colors"
+                    >
+                      <div className="px-3.5 py-2.5 bg-orange-50/60 dark:bg-orange-950/30 border-b border-orange-100 dark:border-stone-800 flex items-center justify-between gap-2">
+                        <Link
+                          to={`/restaurants/${group.restaurantId}`}
+                          className="flex items-center gap-2 min-w-0 flex-1 hover:opacity-80"
+                        >
+                          <UtensilsCrossed className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
+                          <span className="text-xs sm:text-sm font-bold text-gray-900 dark:text-[#ede6d8] truncate">
+                            {group.restaurant.name}
                           </span>
-                          <button
-                            onClick={() => updateQuantity(itemKey, item.quantity + 1)}
-                            className="w-6 h-6 rounded-lg bg-orange-100 dark:bg-orange-950/60 hover:bg-orange-200 dark:hover:bg-orange-900/80 flex items-center justify-center text-orange-700 dark:text-orange-400 cursor-pointer"
-                          >
-                            <Plus className="w-3 h-3" />
-                          </button>
-                        </div>
+                        </Link>
+                        <button
+                          onClick={() => clearRestaurantCart(group.restaurantId)}
+                          className="text-xs text-red-600 dark:text-red-400 hover:underline shrink-0 font-semibold cursor-pointer"
+                        >
+                          Xóa quán
+                        </button>
                       </div>
-                    );
-                  })}
-                  <Pagination
-                    currentPage={paginatedCartItems.page}
-                    totalPages={paginatedCartItems.totalPages}
-                    totalItems={paginatedCartItems.totalItems}
-                    pageSize={paginatedCartItems.pageSize}
-                    itemLabel="món trong giỏ"
-                    theme="light"
-                    onPageChange={(p) => setCartPage(p)}
-                    className="pt-3"
-                  />
+
+                      <div className="divide-y divide-gray-100 dark:divide-stone-800 p-3 space-y-3">
+                        {group.items.map((item) => {
+                          const itemKey = item.cartItemId || item.menuItemId || item._id;
+                          const optionTexts = formatCartItemOptionsList(item);
+                          const qty = Number(item.quantity) || 1;
+
+                          return (
+                            <div key={itemKey} className="pt-3 first:pt-0 flex items-start justify-between gap-3">
+                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                {item.image && (
+                                  <img
+                                    src={item.image}
+                                    alt={item.name}
+                                    className="w-12 h-12 rounded-lg object-cover shrink-0 mt-0.5 border border-gray-100 dark:border-stone-800"
+                                  />
+                                )}
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <p className="text-xs sm:text-sm font-bold text-gray-900 dark:text-[#ede6d8] leading-snug">{item.name}</p>
+                                  {optionTexts.length > 0 && (
+                                    <p className="text-[11px] text-gray-500 dark:text-stone-400 line-clamp-2">
+                                      {optionTexts.join(' • ')}
+                                    </p>
+                                  )}
+                                  {item.note && (
+                                    <p className="text-[11px] text-amber-700 dark:text-amber-400 italic">
+                                      Ghi chú: {item.note}
+                                    </p>
+                                  )}
+                                  <p className="text-xs text-[#EE4D2D] font-extrabold pt-0.5">
+                                    {(item.price || 0).toLocaleString('vi-VN')} đ
+                                  </p>
+                                </div>
+                              </div>
+
+                              {/* Bộ đếm số lượng */}
+                              <div className="flex items-center gap-2 shrink-0 pt-1">
+                                <button
+                                  onClick={() => updateVariantQuantity(itemKey, -1)}
+                                  className="w-6 h-6 rounded-lg bg-gray-100 dark:bg-stone-800 hover:bg-gray-200 dark:hover:bg-stone-700 flex items-center justify-center text-gray-700 dark:text-[#ede6d8] cursor-pointer"
+                                >
+                                  <Minus className="w-3 h-3" />
+                                </button>
+                                <span className="text-xs font-bold text-gray-900 dark:text-[#ede6d8] w-5 text-center">
+                                  {qty}
+                                </span>
+                                <button
+                                  onClick={() => updateVariantQuantity(itemKey, 1)}
+                                  className="w-6 h-6 rounded-lg bg-orange-100 dark:bg-orange-950/60 hover:bg-orange-200 dark:hover:bg-orange-900/80 flex items-center justify-center text-orange-700 dark:text-orange-400 cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {cartGroups.length > 1 && (
+                        <div className="px-3.5 py-2.5 bg-gray-50/70 dark:bg-[#191512] border-t border-gray-100 dark:border-stone-800 flex items-center justify-between gap-2">
+                          <span className="text-xs text-gray-600 dark:text-stone-400">
+                            Tạm tính ({group.totalItems} món):{' '}
+                            <strong className="text-gray-900 dark:text-[#ede6d8]">{group.subtotal.toLocaleString('vi-VN')} đ</strong>
+                          </span>
+                          <Link
+                            to={`/checkout?store=${encodeURIComponent(group.restaurantId)}`}
+                            className="text-xs font-bold text-[#EE4D2D] hover:underline shrink-0"
+                          >
+                            Đặt riêng quán này →
+                          </Link>
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
 
                 {/* Tổng tiền & Nút Đặt hàng */}
                 <div className="p-4 bg-white dark:bg-[#1f1b18] rounded-2xl border border-gray-100 dark:border-[rgba(240,234,224,0.1)] shadow-sm space-y-3">
                   <div className="flex items-center justify-between text-xs text-gray-600 dark:text-stone-400">
-                    <span>Tạm tính ({totalItems} món):</span>
+                    <span>Tạm tính ({totalItems} món{cartGroups.length > 1 ? ` • ${cartGroups.length} quán` : ''}):</span>
                     <span className="font-bold text-gray-900 dark:text-[#ede6d8]">{subtotal.toLocaleString('vi-VN')} đ</span>
                   </div>
-                  <div className="flex items-center justify-between text-xs text-gray-600 dark:text-stone-400">
+                  <div className="flex items-center justify-between text-xs text-gray-500 dark:text-stone-400">
                     <span>Phí giao hàng:</span>
-                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">15.000 đ</span>
-                  </div>
-                  <div className="pt-2 border-t border-gray-100 dark:border-stone-800 flex items-center justify-between">
-                    <span className="text-sm font-bold text-gray-900 dark:text-[#ede6d8]">Tổng thanh toán:</span>
-                    <span className="text-base sm:text-lg font-extrabold text-[#EE4D2D]">
-                      {(subtotal + 15000).toLocaleString('vi-VN')} đ
+                    <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                      {cartGroups.length > 1 ? 'Tính theo từng quán tại Thanh toán' : 'Tính theo khoảng cách tại Thanh toán'}
                     </span>
                   </div>
 
@@ -1806,7 +1846,7 @@ export default function OrdersPage({ initialTab }) {
                     to="/checkout"
                     className="w-full py-3 rounded-xl bg-[#EE4D2D] hover:bg-[#d73f21] text-white font-extrabold text-sm text-center block shadow-lg shadow-red-500/25 transition-all"
                   >
-                    Tiến hành thanh toán
+                    {cartGroups.length > 1 ? `Thanh toán tất cả (${cartGroups.length} quán)` : 'Tiến hành thanh toán'}
                   </Link>
                 </div>
               </div>

@@ -1,64 +1,70 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
-import { X, Plus, Minus, ShoppingBag, Trash2 } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { X, Plus, Minus, ShoppingBag, Store, Trash2, ArrowRight } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { formatCartItemOptionsList } from '../utils/dishCustomization';
-import { getDishImageByName } from '../utils/menuImageSync';
 
 export default function CartDrawerModal({ isOpen, onClose }) {
   const navigate = useNavigate();
   const {
     cartItems,
-    currentRestaurant,
-    totalItems,
+    cartGroups,
     totalPrice,
+    totalItems,
     updateVariantQuantity,
-    clearCart
+    clearRestaurantCart,
+    clearCart,
   } = useCart();
 
   if (!isOpen) return null;
 
   const handleClearAll = () => {
     if (cartItems.length === 0) return;
-    if (window.confirm('Bạn có chắc muốn xóa tất cả món trong giỏ hàng?')) {
+    if (window.confirm('Bạn có chắc muốn xóa toàn bộ món khỏi giỏ hàng không?')) {
       clearCart();
       onClose();
     }
   };
 
-  const handleProceedCheckout = () => {
+  const handleCheckoutAll = () => {
     onClose();
     navigate('/checkout');
   };
 
-  return (
+  const handleCheckoutStore = (restaurantId) => {
+    onClose();
+    navigate(`/checkout?store=${encodeURIComponent(restaurantId)}`);
+  };
+
+  const modalContent = (
     <div
-      className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs animate-fadeIn"
-      onClick={onClose}
+      className="fixed inset-0 z-[99998] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-[2px] animate-fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div
-        className="w-full max-w-lg bg-white dark:bg-[#1e1b18] text-[#2b2721] dark:text-[#ede6d8] rounded-t-3xl sm:rounded-3xl max-h-[88vh] flex flex-col shadow-2xl border border-gray-100 dark:border-[rgba(240,234,224,0.12)] overflow-hidden animate-slideUp"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header theo mẫu Shopee: Xóa tất cả | Giỏ hàng | X */}
-        <div className="flex items-center justify-between px-4 py-3.5 border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)]">
+      <div className="relative w-full sm:max-w-lg bg-white dark:bg-[#1b1815] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-gray-100 dark:border-stone-800 flex flex-col max-h-[88vh] sm:max-h-[85vh] overflow-hidden animate-slide-up">
+        {/* Header Drawer chuẩn ShopeeFood / FoodFast */}
+        <div className="shrink-0 px-4 py-3.5 border-b border-gray-100 dark:border-stone-800 flex items-center justify-between bg-white dark:bg-[#1b1815]">
           <button
             type="button"
             onClick={handleClearAll}
             disabled={cartItems.length === 0}
-            className="text-xs font-bold text-[#EE4D2D] hover:underline disabled:opacity-30 cursor-pointer flex items-center gap-1"
+            className="text-xs font-bold text-[#EE4D2D] hover:text-[#d93d1e] disabled:opacity-40 cursor-pointer px-1.5 py-1 rounded-lg hover:bg-orange-50 dark:hover:bg-orange-950/30 transition-colors"
           >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Xóa tất cả</span>
+            Xóa tất cả
           </button>
 
-          <div className="text-center">
-            <h3 className="font-extrabold text-sm sm:text-base text-gray-900 dark:text-[#ede6d8]">
-              Giỏ hàng
+          <div className="text-center min-w-0 px-2">
+            <h3 className="font-bold text-base text-gray-900 dark:text-[#ede6d8]">
+              Giỏ hàng {totalItems > 0 ? `(${totalItems})` : ''}
             </h3>
-            {currentRestaurant?.name && (
-              <p className="text-[11px] text-gray-400 dark:text-[#ede6d8]/50 truncate max-w-[190px]">
-                {currentRestaurant.name}
+            {cartGroups.length > 0 && (
+              <p className="text-[11px] text-gray-500 dark:text-stone-400 truncate max-w-[230px] mx-auto">
+                {cartGroups.length === 1
+                  ? cartGroups[0].restaurant.name
+                  : `Đang chọn ${cartGroups.length} quán cùng lúc`}
               </p>
             )}
           </div>
@@ -66,132 +72,165 @@ export default function CartDrawerModal({ isOpen, onClose }) {
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-[#342b23] text-gray-500 dark:text-[#ede6d8]/70 cursor-pointer"
-            title="Đóng"
+            aria-label="Đóng giỏ hàng"
+            className="w-8 h-8 rounded-full bg-gray-100 dark:bg-stone-800 text-gray-500 dark:text-stone-300 hover:bg-gray-200 dark:hover:bg-stone-700 flex items-center justify-center cursor-pointer transition-colors"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Danh sách các món đã chọn kèm chi tiết Topping */}
-        <div className="flex-1 overflow-y-auto px-4 py-3 divide-y divide-gray-100 dark:divide-[rgba(240,234,224,0.08)]">
-          {cartItems.length === 0 ? (
-            <div className="py-12 text-center space-y-2">
-              <ShoppingBag className="w-10 h-10 text-gray-300 dark:text-stone-600 mx-auto" />
-              <p className="text-sm font-bold text-gray-700 dark:text-[#ede6d8]">Giỏ hàng đang trống</p>
-              <p className="text-xs text-gray-400 dark:text-[#ede6d8]/50">
-                Hãy chọn món ăn và topping yêu thích từ thực đơn của quán nhé!
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4 bg-gray-50/50 dark:bg-[#161311]">
+          {cartGroups.length === 0 ? (
+            <div className="py-12 text-center space-y-3">
+              <div className="w-16 h-16 rounded-full bg-orange-50 dark:bg-orange-950/30 text-orange-500 mx-auto flex items-center justify-center">
+                <ShoppingBag className="w-8 h-8" />
+              </div>
+              <p className="text-sm font-bold text-gray-700 dark:text-[#ede6d8]">Giỏ hàng của bạn đang trống</p>
+              <p className="text-xs text-gray-500 dark:text-stone-400">
+                Bạn có thể thêm món từ nhiều quán cùng lúc để đặt đơn tiện lợi hơn!
               </p>
             </div>
           ) : (
-            cartItems.map((item, idx) => {
-              const keyId = item.cartItemId || item.menuItemId || item._id || `${item.name}_${idx}`;
-              const qty = Number(item.quantity) || 1;
-              const unitPrice = Number(item.price) || 0;
-              const basePrice = Number(item.basePrice ?? item.price) || 0;
-              const optionLines = formatCartItemOptionsList(item);
-              const imgUrl = item.image || item.imageUrl || getDishImageByName(item.name);
-
-              return (
-                <div key={keyId} className="py-3.5 first:pt-1 flex items-start gap-3">
-                  <img
-                    src={imgUrl}
-                    alt={item.name}
-                    onError={(e) => {
-                      e.currentTarget.onerror = null;
-                      e.currentTarget.src = getDishImageByName(item.name);
-                    }}
-                    className="w-16 h-16 rounded-xl object-cover shrink-0 border border-gray-100 dark:border-[rgba(240,234,224,0.12)]"
-                  />
-
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <h4 className="font-bold text-sm text-gray-900 dark:text-[#ede6d8] leading-snug">
-                      {item.name}
-                    </h4>
-
-                    {optionLines.length > 0 && (
-                      <div className="flex flex-wrap gap-1 pt-0.5">
-                        {optionLines.map((optText, oIdx) => (
-                          <span
-                            key={oIdx}
-                            className="inline-block text-[11px] px-2 py-0.5 rounded-md bg-orange-50/90 dark:bg-orange-950/40 text-orange-800 dark:text-orange-200 border border-orange-200/70 dark:border-orange-800/40 font-medium"
-                          >
-                            {optText}
-                          </span>
-                        ))}
+            <>
+              {cartGroups.map((group) => (
+                <div
+                  key={group.restaurantId}
+                  className="bg-white dark:bg-[#1f1b18] rounded-2xl border border-gray-100 dark:border-stone-800 shadow-xs overflow-hidden"
+                >
+                  {/* Header từng quán */}
+                  <div className="px-3.5 py-2.5 bg-orange-50/60 dark:bg-orange-950/20 border-b border-orange-100/80 dark:border-stone-800 flex items-center justify-between gap-2">
+                    <Link
+                      to={`/restaurants/${group.restaurantId}`}
+                      onClick={onClose}
+                      className="flex items-center gap-2 min-w-0 flex-1 group"
+                    >
+                      <div className="w-6 h-6 rounded-lg bg-orange-500/15 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+                        <Store className="w-3.5 h-3.5" />
                       </div>
-                    )}
+                      <span className="text-xs sm:text-sm font-extrabold text-gray-900 dark:text-[#ede6d8] truncate group-hover:text-orange-600 dark:group-hover:text-orange-400 transition-colors">
+                        {group.restaurant.name}
+                      </span>
+                    </Link>
 
-                    {item.note && (
-                      <p className="text-[11px] text-gray-500 dark:text-[#ede6d8]/60 italic">
-                        Ghi chú: {item.note}
-                      </p>
-                    )}
-
-                    <div className="flex items-center justify-between gap-2 pt-1.5">
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="font-black text-sm text-[#EE4D2D]">
-                          {(unitPrice * qty).toLocaleString('vi-VN')}đ
-                        </span>
-                        {unitPrice !== basePrice && basePrice > 0 && (
-                          <span className="text-[11px] text-gray-400">
-                            ({unitPrice.toLocaleString('vi-VN')}đ/phần)
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => updateVariantQuantity(keyId, -1)}
-                          className="w-7 h-7 rounded-md border border-gray-300 dark:border-stone-600 text-gray-700 dark:text-[#ede6d8] hover:border-[#EE4D2D] hover:text-[#EE4D2D] flex items-center justify-center cursor-pointer transition-colors"
-                          title={qty === 1 ? 'Xóa khỏi giỏ' : 'Giảm số lượng'}
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="w-5 text-center text-xs font-extrabold text-gray-900 dark:text-[#ede6d8]">
-                          {qty}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => updateVariantQuantity(keyId, 1)}
-                          className="w-7 h-7 rounded-md bg-[#EE4D2D] hover:bg-[#d73211] text-white flex items-center justify-center cursor-pointer transition-colors"
-                          title="Tăng số lượng"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => clearRestaurantCart(group.restaurantId)}
+                      title="Xóa tất cả món của quán này"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-500 hover:text-red-600 dark:text-stone-400 dark:hover:text-red-400 px-2 py-1 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Xóa quán</span>
+                    </button>
                   </div>
+
+                  {/* Danh sách món của quán */}
+                  <div className="px-3.5 divide-y divide-gray-100 dark:divide-stone-800">
+                    {group.items.map((item) => {
+                      const itemKey = item.cartItemId || item._id;
+                      const optionTexts = formatCartItemOptionsList(item);
+                      const qty = Number(item.quantity) || 1;
+
+                      return (
+                        <div key={itemKey} className="py-3 flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            {item.image && (
+                              <img
+                                src={item.image}
+                                alt={item.name}
+                                className="w-12 h-12 rounded-xl object-cover shrink-0 border border-gray-100 dark:border-stone-800"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <p className="text-xs sm:text-sm font-bold text-gray-900 dark:text-[#ede6d8] leading-snug">
+                                {item.name}
+                              </p>
+                              {optionTexts.length > 0 && (
+                                <p className="text-[11px] text-gray-500 dark:text-stone-400 line-clamp-2">
+                                  {optionTexts.join(' • ')}
+                                </p>
+                              )}
+                              {item.note && (
+                                <p className="text-[11px] text-amber-700 dark:text-amber-400 italic">
+                                  Ghi chú: {item.note}
+                                </p>
+                              )}
+                              <p className="text-xs sm:text-sm font-extrabold text-[#EE4D2D] pt-0.5">
+                                {((Number(item.price) || 0) * qty).toLocaleString('vi-VN')}đ
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Bộ đếm số lượng */}
+                          <div className="flex items-center gap-2 shrink-0 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => updateVariantQuantity(itemKey, -1)}
+                              className="w-7 h-7 rounded-lg border border-gray-200 dark:border-stone-700 bg-white dark:bg-stone-800 hover:bg-gray-100 dark:hover:bg-stone-700 flex items-center justify-center text-gray-700 dark:text-[#ede6d8] cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="text-xs font-extrabold text-gray-900 dark:text-[#ede6d8] w-5 text-center">
+                              {qty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateVariantQuantity(itemKey, 1)}
+                              className="w-7 h-7 rounded-lg bg-[#EE4D2D] hover:bg-[#d93d1e] text-white flex items-center justify-center cursor-pointer shadow-xs"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Footer riêng của từng quán khi giỏ có nhiều quán */}
+                  {cartGroups.length > 1 && (
+                    <div className="px-3.5 py-2.5 bg-gray-50/70 dark:bg-[#191512] border-t border-gray-100 dark:border-stone-800 flex items-center justify-between gap-2">
+                      <div className="text-xs text-gray-600 dark:text-stone-400">
+                        Tạm tính ({group.totalItems} món):{' '}
+                        <span className="font-extrabold text-gray-900 dark:text-[#ede6d8]">
+                          {group.subtotal.toLocaleString('vi-VN')}đ
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCheckoutStore(group.restaurantId)}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#EE4D2D] hover:text-[#d93d1e] bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-950/60 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <span>Đặt riêng quán này</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
                 </div>
-              );
-            })
+              ))}
+
+              <p className="text-[11px] text-gray-500 dark:text-stone-400 leading-relaxed px-1">
+                Giá món đã bao gồm thuế, nhưng chưa bao gồm phí giao hàng và các phí khác.{' '}
+                {cartGroups.length > 1 && 'Mỗi quán sẽ được tạo thành 1 đơn hàng riêng biệt để bếp chế biến và tài xế giao song song.'}
+              </p>
+            </>
           )}
         </div>
 
+        {/* Footer Sticky */}
         {cartItems.length > 0 && (
-          <div className="px-4 py-2 bg-gray-50 dark:bg-[#25201a] border-t border-gray-100 dark:border-[rgba(240,234,224,0.08)]">
-            <p className="text-[11px] text-gray-400 dark:text-[#ede6d8]/50">
-              Giá món đã bao gồm thuế, nhưng chưa bao gồm phí giao hàng và các phí khác.
-            </p>
-          </div>
-        )}
-
-        {/* Footer bar theo mẫu ShopeeFood: Icon giỏ + Tổng tiền + Nút Tiếp tục */}
-        {cartItems.length > 0 && (
-          <div className="p-3.5 sm:p-4 border-t border-gray-100 dark:border-[rgba(240,234,224,0.1)] bg-white dark:bg-[#1e1b18] flex items-center justify-between gap-3">
+          <div className="shrink-0 px-4 py-3.5 border-t border-gray-100 dark:border-stone-800 bg-white dark:bg-[#1b1815] flex items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="relative p-2 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-[#EE4D2D] shrink-0">
+              <div className="relative w-10 h-10 rounded-xl bg-orange-50 dark:bg-orange-950/40 flex items-center justify-center text-[#EE4D2D] shrink-0">
                 <ShoppingBag className="w-5 h-5" />
-                <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 bg-[#EE4D2D] text-white text-[11px] font-bold rounded-full flex items-center justify-center">
+                <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-[#EE4D2D] text-white text-[10px] font-extrabold flex items-center justify-center border-2 border-white dark:border-[#1b1815]">
                   {totalItems}
                 </span>
               </div>
               <div className="min-w-0">
-                <p className="text-[11px] text-gray-400 dark:text-[#ede6d8]/55 truncate">
-                  Tổng ({totalItems} món)
+                <p className="text-[11px] text-gray-500 dark:text-stone-400 truncate">
+                  {cartGroups.length > 1 ? `Tổng ${cartGroups.length} quán` : 'Tạm tính'}
                 </p>
-                <p className="text-base sm:text-lg font-black text-[#EE4D2D] truncate">
+                <p className="text-base sm:text-lg font-extrabold text-[#EE4D2D] leading-tight">
                   {totalPrice.toLocaleString('vi-VN')}đ
                 </p>
               </div>
@@ -199,14 +238,16 @@ export default function CartDrawerModal({ isOpen, onClose }) {
 
             <button
               type="button"
-              onClick={handleProceedCheckout}
-              className="px-6 py-3 rounded-xl bg-[#EE4D2D] hover:bg-[#d73211] text-white font-extrabold text-sm shadow-lg shadow-orange-500/25 cursor-pointer transition-all shrink-0"
+              onClick={handleCheckoutAll}
+              className="px-5 py-2.5 rounded-xl bg-[#EE4D2D] hover:bg-[#d93d1e] text-white font-bold text-sm shadow-md shadow-orange-500/20 active:scale-[0.98] transition-all cursor-pointer shrink-0"
             >
-              Tiếp tục
+              {cartGroups.length > 1 ? `Đặt ${cartGroups.length} quán` : 'Tiếp tục'}
             </button>
           </div>
         )}
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }
