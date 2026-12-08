@@ -11,6 +11,16 @@ const COMPETITOR_PATTERNS = [
 const GOOGLE_ENDPOINT_ALLOWLIST_RE =
   /^https:\/\/(?:generativelanguage|(?:[a-z0-9-]+-)?aiplatform)\.googleapis\.com\//i;
 
+const vertexDisabledKeys = new Map();
+const VERTEX_DISABLED_TTL_MS = 30 * 60 * 1000;
+
+function isVertexApiDisabledError(resp, data) {
+  if (!resp || (resp.status !== 403 && resp.status !== 400)) return false;
+  const msg = String(data?.error?.message || '');
+  if (/has not been used in project|is disabled|SERVICE_DISABLED/i.test(msg)) return true;
+  return Array.isArray(data?.error?.details) && data.error.details.some((d) => d?.reason === 'SERVICE_DISABLED');
+}
+
 /**
  * Hậu kiểm đầu ra: tuyệt đối không để lọt tên nền tảng đối thủ bên thứ ba.
  */
@@ -226,9 +236,11 @@ async function executeGeminiChat({
       ).filter(Boolean)
     )
   );
-  const providerOrder = isVertexExpressKey
-    ? ['vertex-v1', 'vertex-us-central1', 'vertex-v1beta1', 'studio']
-    : ['studio'];
+  const vertexTemporarilyDisabled = isVertexExpressKey && (vertexDisabledKeys.get(apiKey) || 0) > Date.now();
+  const providerOrder =
+    isVertexExpressKey && !vertexTemporarilyDisabled
+      ? ['vertex-v1', 'vertex-us-central1', 'vertex-v1beta1', 'studio']
+      : ['studio'];
 
   const requestPayload = JSON.stringify({
     systemInstruction: {
@@ -298,6 +310,15 @@ async function executeGeminiChat({
       if ((upstreamStatus === 404 || upstreamStatus === 503) && idx < candidateModels.length - 1) {
         continue;
       }
+      if (activeProvider.startsWith('vertex-') && isVertexApiDisabledError(geminiResp, geminiData)) {
+        if (vertexDisabledKeys.size > 50) vertexDisabledKeys.clear();
+        vertexDisabledKeys.set(apiKey, Date.now() + VERTEX_DISABLED_TTL_MS);
+        const studioIdx = providerOrder.indexOf('studio');
+        if (studioIdx > pIdx) {
+          pIdx = studioIdx - 1;
+          continue outerLoop;
+        }
+      }
       if (
         isVertexExpressKey &&
         pIdx < providerOrder.length - 1 &&
@@ -310,7 +331,7 @@ async function executeGeminiChat({
   }
 
   // Nếu mọi model tĩnh đều trả 404 trên AI Studio -> tự động hỏi ListModels lấy model hợp lệ của key đó
-  if (geminiResp && geminiResp.status === 404 && !isVertexExpressKey) {
+  if (geminiResp && geminiResp.status === 404 && (!isVertexExpressKey || activeProvider === 'studio')) {
     const discoveredModel = await discoverStudioModel(apiKey, { useProxy, proxyUrl, proxySecret });
     if (discoveredModel && !candidateModels.includes(discoveredModel)) {
       activeModel = discoveredModel;

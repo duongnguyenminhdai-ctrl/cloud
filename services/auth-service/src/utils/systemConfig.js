@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const SystemConfig = require('../models/SystemConfig');
+const { isFirebaseAdminConfigured } = require('./firebaseAdmin');
 
 const CACHE_TTL_MS = 5000;
 let cachedConfig = {
@@ -22,6 +23,10 @@ function clearConfigCache() {
  * @returns {Promise<boolean>}
  */
 async function getPhoneVerificationSetting() {
+  if (!isFirebaseAdminConfigured()) {
+    return false;
+  }
+
   const now = Date.now();
   if (
     cachedConfig.REQUIRE_PHONE_VERIFICATION !== null &&

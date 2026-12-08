@@ -12,6 +12,7 @@ permissions:
 env:
   AWS_REGION: ap-southeast-1
   FOUNDATION_STACK: foodfast-aws
+  SERVICES_STACK: foodfast-aws-services
   ECS_CLUSTER: foodfast-aws-cluster
   NODE_ENV: test
   JWT_SECRET: ci_test_jwt_secret_foodfast_123
@@ -97,23 +98,82 @@ jobs:
             docker push "$IMG"
           done
 
-          # 3. Register new Task Definition revisions & rolling-update all 6 ECS services
+          # 3. Sync env/secrets from aws/02-ecs-services.yaml & rolling-update all 6 ECS services
+          STACK_PARAMS_JSON=$(aws cloudformation describe-stacks \
+            --stack-name "$SERVICES_STACK" \
+            --query "Stacks[0].Parameters" \
+            --output json)
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query "Account" --output text)
+
           for svc in frontend auth-service restaurant-service order-service payment-service delivery-service; do
             IMG="$ECR_REGISTRY/$FOUNDATION_STACK-$svc:$IMAGE_TAG"
-            echo "=== Updating ECS service: $svc -> $IMG ==="
+            echo "=== Updating ECS service: $svc -> $IMG (synced with aws/02-ecs-services.yaml) ==="
             CURRENT_TD_ARN=$(aws ecs describe-services \
               --cluster "$ECS_CLUSTER" \
               --services "$svc" \
               --query "services[0].taskDefinition" \
               --output text)
 
-            NEW_TD_JSON=$(aws ecs describe-task-definition \
+            CURRENT_TD_JSON=$(aws ecs describe-task-definition \
               --task-definition "$CURRENT_TD_ARN" \
               --query "taskDefinition" \
-              --output json | jq --arg IMG "$IMG" '
-                .containerDefinitions[0].image = $IMG
-                | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)
-              ')
+              --output json)
+
+            NEW_TD_JSON=$(python3 - "$svc" "$IMG" "$AWS_REGION" "$AWS_ACCOUNT_ID" "$STACK_PARAMS_JSON" "$CURRENT_TD_JSON" <<'PY'
+          import json, re, sys, yaml
+
+          svc, img, region, account_id, params_raw, td_raw = sys.argv[1:7]
+          params = {p["ParameterKey"]: p["ParameterValue"] for p in json.loads(params_raw)}
+          params.update({"AWS::Region": region, "AWS::AccountId": account_id})
+
+          class CfnLoader(yaml.SafeLoader):
+              pass
+
+          def cfn_ref(loader, node):
+              return {"Ref": loader.construct_scalar(node)}
+
+          def cfn_sub(loader, node):
+              return {"Fn::Sub": loader.construct_scalar(node)}
+
+          def cfn_any(loader, tag_suffix, node):
+              if isinstance(node, yaml.ScalarNode):
+                  return loader.construct_scalar(node)
+              if isinstance(node, yaml.SequenceNode):
+                  return loader.construct_sequence(node)
+              return loader.construct_mapping(node)
+
+          CfnLoader.add_constructor("!Ref", cfn_ref)
+          CfnLoader.add_constructor("!Sub", cfn_sub)
+          CfnLoader.add_multi_constructor("!", cfn_any)
+
+          with open("aws/02-ecs-services.yaml", "r", encoding="utf-8") as f:
+              tpl = yaml.load(f, Loader=CfnLoader)
+
+          def resolve(val):
+              if isinstance(val, dict):
+                  if "Ref" in val:
+                      return str(params.get(val["Ref"], ""))
+                  if "Fn::Sub" in val:
+                      return re.sub(r"\$\{([^}]+)\}", lambda m: str(params.get(m.group(1), "")), val["Fn::Sub"])
+              return str(val)
+
+          td = json.loads(td_raw)
+          for res in tpl.get("Resources", {}).values():
+              if res.get("Type") == "AWS::ECS::TaskDefinition":
+                  cdefs = res.get("Properties", {}).get("ContainerDefinitions", [])
+                  if cdefs and cdefs[0].get("Name") == svc:
+                      env_list = [{"name": e["Name"], "value": resolve(e["Value"])} for e in cdefs[0].get("Environment", [])]
+                      sec_list = [{"name": s["Name"], "valueFrom": resolve(s["ValueFrom"])} for s in cdefs[0].get("Secrets", [])]
+                      td["containerDefinitions"][0]["environment"] = env_list
+                      td["containerDefinitions"][0]["secrets"] = sec_list
+                      break
+
+          td["containerDefinitions"][0]["image"] = img
+          for k in ("taskDefinitionArn", "revision", "status", "requiresAttributes", "compatibilities", "registeredAt", "registeredBy"):
+              td.pop(k, None)
+          print(json.dumps(td))
+          PY
+            )
 
             NEW_TD_ARN=$(aws ecs register-task-definition \
               --cli-input-json "$NEW_TD_JSON" \

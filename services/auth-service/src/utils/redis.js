@@ -3,6 +3,17 @@ const { createClient } = require('redis');
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const isTLS = REDIS_URL.startsWith('rediss://');
 
+function maskRedisUrl(url) {
+  const raw = String(url || '');
+  try {
+    const u = new URL(raw);
+    if (u.password) u.password = '******';
+    return u.toString();
+  } catch {
+    return raw.replace(/:([^:@]+)@/, ':******@');
+  }
+}
+
 const clientOptions = {
   url: REDIS_URL,
   socket: {
@@ -17,11 +28,11 @@ if (isTLS) {
 const client = createClient(clientOptions);
 
 client.on('error', (err) => {
-  console.warn(`[Auth Redis] ⚠️ Cảnh báo kết nối Redis: ${err.message}. Tự động fallback sang Memory Cache.`);
+  console.warn(`[Auth Redis] ⚠️ Cảnh báo kết nối Redis (${maskRedisUrl(REDIS_URL)}): ${err.message}. Tự động fallback sang Memory Cache.`);
 });
 
 client.on('connect', () => {
-  console.log(`[Auth Redis] 🔌 Đang kết nối tới Redis: ${REDIS_URL}...`);
+  console.log(`[Auth Redis] 🔌 Đang kết nối tới ${isTLS ? 'Upstash Redis (TLS)' : 'Redis'}: ${maskRedisUrl(REDIS_URL)}...`);
 });
 
 client.on('ready', () => {
@@ -41,7 +52,9 @@ async function connectRedis() {
   }
 }
 
-connectRedis().catch(() => {});
+if (process.env.NODE_ENV !== 'test') {
+  connectRedis().catch(() => {});
+}
 
 // Bộ nhớ đệm Memory Fallback phòng khi Redis gặp sự cố
 const memoryCache = new Map();
@@ -220,6 +233,7 @@ async function consumeOAuthTemp(prefix, id) {
 module.exports = {
   client,
   connectRedis,
+  maskRedisUrl,
   checkAndSetRateLimit,
   saveOTP,
   getOTP,

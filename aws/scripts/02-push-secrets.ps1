@@ -55,7 +55,8 @@ $optionalKeys = @(
   "EMAIL_APP_PASS",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
-  "FIREBASE_SERVICE_ACCOUNT_JSON"
+  "FIREBASE_SERVICE_ACCOUNT_JSON",
+  "GEMINI_API_KEY"
 )
 
 foreach ($key in $requiredKeys) {

@@ -229,6 +229,10 @@ Resources:
               Value: !Ref AppUrl
             - Name: GOOGLE_CALLBACK_URL
               Value: !Sub '${AppUrl}/api/v1/auth/google/callback'
+            - Name: RESTAURANT_SERVICE_URL
+              Value: http://restaurant-service:3001
+            - Name: ORDER_SERVICE_URL
+              Value: http://order-service:3002
           Secrets:
             - Name: MONGO_URI
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_AUTH'
@@ -364,6 +368,8 @@ Resources:
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/CLOUDINARY_API_KEY'
             - Name: CLOUDINARY_API_SECRET
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/CLOUDINARY_API_SECRET'
+            - Name: GEMINI_API_KEY
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/GEMINI_API_KEY'
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -535,6 +541,10 @@ Resources:
               Value: Asia/Ho_Chi_Minh
             - Name: PORT
               Value: '3003'
+            - Name: AUTH_SERVICE_URL
+              Value: http://auth-service:3005
+            - Name: RESTAURANT_SERVICE_URL
+              Value: http://restaurant-service:3001
             - Name: ORDER_SERVICE_URL
               Value: http://order-service:3002
             - Name: FRONTEND_URL
@@ -637,8 +647,14 @@ Resources:
               Value: Asia/Ho_Chi_Minh
             - Name: PORT
               Value: '3004'
+            - Name: AUTH_SERVICE_URL
+              Value: http://auth-service:3005
+            - Name: RESTAURANT_SERVICE_URL
+              Value: http://restaurant-service:3001
+            - Name: ORDER_SERVICE_URL
+              Value: http://order-service:3002
             - Name: ENABLE_DELIVERY_SIMULATION
-              Value: 'true'
+              Value: 'false'
           Secrets:
             - Name: MONGO_URI
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_DELIVERY'

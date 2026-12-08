@@ -50,6 +50,7 @@ export default function OrderTracking() {
   const [payment, setPayment] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [needsLogin, setNeedsLogin] = useState(false);
   const [retryLoading, setRetryLoading] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelReason, setCancelReason] = useState(CUSTOMER_CANCEL_REASONS[0]);
@@ -119,11 +120,19 @@ export default function OrderTracking() {
         }
       } catch (e) {}
 
+      setError(null);
+      setNeedsLogin(false);
       setLastUpdated(new Date());
     } catch (err) {
       console.error('Lỗi khi polling trạng thái đơn:', err);
+      const status = err?.response?.status;
       if (showLoading) {
-        setError('Không thể tìm thấy thông tin đơn hàng này.');
+        if (status === 401 || (!localStorage.getItem('token') && status === 403)) {
+          setNeedsLogin(true);
+          setError('Vui lòng đăng nhập tài khoản đã đặt hàng để xem tiến trình đơn hàng này.');
+        } else {
+          setError('Không thể tìm thấy thông tin đơn hàng này.');
+        }
       }
     } finally {
       if (showLoading) setLoading(false);
@@ -268,13 +277,23 @@ export default function OrderTracking() {
     return (
       <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
         <AlertCircle className="w-12 h-12 text-red-500 mx-auto" />
-        <h2 className="text-xl font-bold text-gray-900">{error || 'Không tìm thấy đơn hàng'}</h2>
-        <Link
-          to="/"
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-orange-600 bg-orange-50 rounded-xl hover:bg-orange-100 transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" /> Về trang chủ
-        </Link>
+        <h2 className="text-xl font-bold text-gray-900 dark:text-[#ede6d8]">{error || 'Không tìm thấy đơn hàng'}</h2>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          {needsLogin && (
+            <Link
+              to="/login"
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#EE4D2D] rounded-xl hover:bg-[#d84325] transition-colors"
+            >
+              Đăng nhập ngay
+            </Link>
+          )}
+          <Link
+            to="/"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-orange-600 bg-orange-50 rounded-xl hover:bg-orange-100 transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" /> Về trang chủ
+          </Link>
+        </div>
       </div>
     );
   }

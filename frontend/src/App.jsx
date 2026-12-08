@@ -1,4 +1,4 @@
-import React, { useEffect, Suspense, lazy } from 'react';
+import React, { useEffect, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider } from './context/AuthContext';
@@ -7,24 +7,28 @@ import { LocationProvider } from './context/LocationContext';
 import Navbar from './components/Navbar';
 import BottomNavigation from './components/BottomNavigation';
 import FoodFastAssistant from './components/FoodFastAssistant';
+import { RouteErrorBoundary, lazyWithRetry } from './components/RouteErrorBoundary';
+import { installVitePreloadErrorHandler } from './utils/chunkLoadRecovery';
 import Home from './pages/Home';
 import IntroPage from './pages/IntroPage';
 
-// Lazy-load các trang thứ cấp & quản trị nặng để tối ưu tốc độ tải lần đầu (Code-Splitting)
-const RestaurantDetail = lazy(() => import('./pages/RestaurantDetail'));
-const Login = lazy(() => import('./pages/Login'));
-const Register = lazy(() => import('./pages/Register'));
-const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
-const Checkout = lazy(() => import('./pages/Checkout'));
-const OrderTracking = lazy(() => import('./pages/OrderTracking'));
-const OrdersPage = lazy(() => import('./pages/OrdersPage'));
-const ProfilePage = lazy(() => import('./pages/ProfilePage'));
-const MerchantRegister = lazy(() => import('./pages/MerchantRegister'));
-const MerchantStatus = lazy(() => import('./pages/MerchantStatus'));
-const MerchantDashboard = lazy(() => import('./pages/MerchantDashboard'));
-const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
-const AdminLogin = lazy(() => import('./pages/AdminLogin'));
-const GroupOrderPage = lazy(() => import('./pages/GroupOrderPage'));
+installVitePreloadErrorHandler();
+
+// Lazy-load các trang thứ cấp & quản trị nặng kèm tự phục hồi khi rolling deploy đổi chunk hash
+const RestaurantDetail = lazyWithRetry(() => import('./pages/RestaurantDetail'));
+const Login = lazyWithRetry(() => import('./pages/Login'));
+const Register = lazyWithRetry(() => import('./pages/Register'));
+const ForgotPassword = lazyWithRetry(() => import('./pages/ForgotPassword'));
+const Checkout = lazyWithRetry(() => import('./pages/Checkout'));
+const OrderTracking = lazyWithRetry(() => import('./pages/OrderTracking'));
+const OrdersPage = lazyWithRetry(() => import('./pages/OrdersPage'));
+const ProfilePage = lazyWithRetry(() => import('./pages/ProfilePage'));
+const MerchantRegister = lazyWithRetry(() => import('./pages/MerchantRegister'));
+const MerchantStatus = lazyWithRetry(() => import('./pages/MerchantStatus'));
+const MerchantDashboard = lazyWithRetry(() => import('./pages/MerchantDashboard'));
+const AdminDashboard = lazyWithRetry(() => import('./pages/AdminDashboard'));
+const AdminLogin = lazyWithRetry(() => import('./pages/AdminLogin'));
+const GroupOrderPage = lazyWithRetry(() => import('./pages/GroupOrderPage'));
 
 const INTRO_BYPASS_PREFIXES = [
   '/intro',
@@ -136,6 +140,7 @@ function AppContent() {
 
         {!isIntro && <Navbar />}
         <main className={`flex-1 flex flex-col w-full max-w-full min-w-0 overflow-x-hidden ${!isAuthPage && !isIntro ? 'relative z-10 pb-16 md:pb-0' : ''}`}>
+          <RouteErrorBoundary resetKey={location.pathname}>
           <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
             {/* Trang Intro mở đầu */}
@@ -171,6 +176,7 @@ function AppContent() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
           </Suspense>
+          </RouteErrorBoundary>
         </main>
 
         {/* Footer Sổ Tay Ký Họa FoodFast đồng bộ toàn hệ thống */}

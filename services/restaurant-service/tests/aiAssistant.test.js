@@ -471,4 +471,53 @@ describe('FoodFast Gemini AI Assistant (POST /api/v1/restaurants/ai/chat)', () =
     expect(state.body.data.reply).toContain('Phở Hà Nội');
     expect(state.body.data.provider).toContain('vercel-');
   });
+
+  test('Khi khóa AQ. bị 403 Agent Platform API disabled trên Vertex, bỏ qua ngay các endpoint Vertex còn lại và ghi nhớ dùng thẳng AI Studio cho các lần gọi sau', async () => {
+    process.env.GEMINI_API_KEY = 'AQ.studioOnlyExpressKey999';
+    global.fetch = jest.fn().mockImplementation((url) => {
+      if (String(url).includes('aiplatform.googleapis.com')) {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          json: async () => ({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              message: 'Agent Platform API has not been used in project 526069035919 before or it is disabled.'
+            }
+          })
+        });
+      }
+      if (String(url).startsWith('https://generativelanguage.googleapis.com/')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{ content: { parts: [{ text: 'Phản hồi nhanh từ AI Studio cho khóa AQ.!' }] } }]
+          })
+        });
+      }
+      return Promise.reject(new Error('Unexpected URL: ' + url));
+    });
+
+    // Lần gọi 1: chỉ thử vertex-v1 đúng 1 lần, thấy SERVICE_DISABLED thì nhảy thẳng sang studio (tổng 2 lệnh fetch thay vì 4)
+    const res1 = await request(app)
+      .post('/api/v1/restaurants/ai/chat')
+      .send({ message: 'Gợi ý món trưa' });
+
+    expect(res1.status).toBe(200);
+    expect(res1.body.data.provider).toBe('studio');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+
+    // Lần gọi 2 với cùng key AQ.: đi thẳng tới AI Studio chỉ trong 1 lệnh fetch duy nhất (0 lần gọi Vertex bị 403)
+    global.fetch.mockClear();
+    const res2 = await request(app)
+      .post('/api/v1/restaurants/ai/chat')
+      .send({ message: 'Gợi ý món tối' });
+
+    expect(res2.status).toBe(200);
+    expect(res2.body.data.provider).toBe('studio');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch.mock.calls[0][0]).toContain('https://generativelanguage.googleapis.com/');
+  });
 });

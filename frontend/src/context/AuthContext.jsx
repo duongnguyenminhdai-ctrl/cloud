@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { authApi, dispatchSessionRevokedIfNeeded, SESSION_REVOCATION_CODES } from '../api/client';
+import { shouldForceLogoutOnVerifyError } from '../utils/chunkLoadRecovery';
 import { subscribeRealtimeStream } from '../utils/realtimeSync';
 
 const AuthContext = createContext(null);
@@ -129,14 +130,13 @@ export const AuthProvider = ({ children }) => {
         } catch (err) {
           const status = err?.response?.status;
           const data = err?.response?.data || {};
-          if (status === 401 || (status === 403 && SESSION_REVOCATION_CODES.has(data.code))) {
+          if (shouldForceLogoutOnVerifyError({ status, code: data?.code })) {
             forceLogout({
               message: data?.message,
               code: data?.code,
             });
-          } else if (!forcedLogoutRef.current) {
-            console.warn('[AuthContext] Token không hợp lệ hoặc hết hạn, tiến hành đăng xuất.');
-            logout();
+          } else {
+            console.warn('[AuthContext] Tạm giữ phiên đăng nhập cục bộ do lỗi kết nối/máy chủ tạm thời khi verify:', status || err?.message);
           }
         }
       }

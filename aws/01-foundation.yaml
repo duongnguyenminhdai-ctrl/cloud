@@ -36,6 +36,7 @@ Conditions:
   HasHttps: !And
     - !Not [!Equals [!Ref CustomDomainName, '']]
     - !Not [!Equals [!Ref AcmCertificateArn, '']]
+  HasNoHttps: !Not [!Condition HasHttps]
 
 Resources:
   # ============================================================================
@@ -292,6 +293,12 @@ Resources:
       TargetGroupAttributes:
         - Key: deregistration_delay.timeout_seconds
           Value: '15'
+        - Key: stickiness.enabled
+          Value: 'true'
+        - Key: stickiness.type
+          Value: lb_cookie
+        - Key: stickiness.lb_cookie.duration_seconds
+          Value: '300'
 
   AuthTargetGroup:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
@@ -547,6 +554,7 @@ Resources:
 
   AuthListenerRule:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoHttps
     Properties:
       ListenerArn: !Ref AlbHttpListener
       Priority: 10
@@ -561,6 +569,7 @@ Resources:
 
   RestaurantListenerRulePrimary:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoHttps
     Properties:
       ListenerArn: !Ref AlbHttpListener
       Priority: 20
@@ -578,6 +587,7 @@ Resources:
 
   RestaurantListenerRuleSecondary:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoHttps
     Properties:
       ListenerArn: !Ref AlbHttpListener
       Priority: 25
@@ -594,6 +604,7 @@ Resources:
 
   OrderListenerRule:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoHttps
     Properties:
       ListenerArn: !Ref AlbHttpListener
       Priority: 30
@@ -607,6 +618,7 @@ Resources:
 
   PaymentListenerRule:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoHttps
     Properties:
       ListenerArn: !Ref AlbHttpListener
       Priority: 40
@@ -620,6 +632,7 @@ Resources:
 
   DeliveryListenerRule:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoHttps
     Properties:
       ListenerArn: !Ref AlbHttpListener
       Priority: 50

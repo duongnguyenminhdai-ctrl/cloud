@@ -2017,6 +2017,13 @@ exports.updateAdminPhoneVerificationConfig = async (req, res) => {
       });
     }
 
+    if (targetValue === true && !isFirebaseAdminConfigured()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Máy chủ chưa cấu hình Firebase Admin SDK nên không thể bật bắt buộc xác thực SMS OTP.'
+      });
+    }
+
     const updated = await setPhoneVerificationSetting(targetValue, req.user?.userId || null);
     return res.status(200).json({
       success: true,

@@ -1,6 +1,13 @@
 let firebaseApp = null;
 let initAttempted = false;
 
+const FIREBASE_PLACEHOLDERS = new Set(['', 'not-configured', 'none', 'false', 'null', 'undefined']);
+
+function resetFirebaseAdminStateForTests() {
+  firebaseApp = null;
+  initAttempted = false;
+}
+
 /**
  * Khởi tạo Firebase Admin SDK (singleton, hỗ trợ modular firebase-admin v14+) từ biến môi trường:
  *  - FIREBASE_SERVICE_ACCOUNT_JSON: Chuỗi JSON Service Account từ Firebase Console
@@ -29,8 +36,9 @@ function ensureFirebaseAdminInitialized() {
   try {
     let serviceAccount = null;
 
-    if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
-      serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+    const rawJson = String(process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+    if (rawJson && !FIREBASE_PLACEHOLDERS.has(rawJson.toLowerCase())) {
+      serviceAccount = JSON.parse(rawJson);
       if (serviceAccount && typeof serviceAccount.private_key === 'string') {
         serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, '\n');
       }
@@ -146,6 +154,7 @@ module.exports = {
   ensureFirebaseAdminInitialized,
   isFirebaseAdminConfigured,
   normalizeVietnamPhone,
-  verifyFirebasePhoneToken
+  verifyFirebasePhoneToken,
+  resetFirebaseAdminStateForTests
 };
 
