@@ -23,6 +23,19 @@ Parameters:
     Default: foodfast
     AllowedPattern: '^[a-zA-Z0-9_-]+$'
     Description: SSM Parameter Store prefix (without leading slash) where service secrets are stored.
+  CustomDomainName:
+    Type: String
+    Default: ''
+    Description: Optional custom domain (e.g. lmh.id.vn) pointed to ALB.
+  AcmCertificateArn:
+    Type: String
+    Default: ''
+    Description: Optional ACM SSL Certificate ARN in the same region to enable HTTPS listener (port 443).
+
+Conditions:
+  HasHttps: !And
+    - !Not [!Equals [!Ref CustomDomainName, '']]
+    - !Not [!Equals [!Ref AcmCertificateArn, '']]
 
 Resources:
   # ============================================================================
@@ -125,6 +138,11 @@ Resources:
           ToPort: 80
           CidrIp: 0.0.0.0/0
           Description: Allow HTTP traffic to public ALB
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: Allow HTTPS traffic to public ALB
       SecurityGroupEgress:
         - IpProtocol: -1
           CidrIp: 0.0.0.0/0
@@ -374,9 +392,142 @@ Resources:
       LoadBalancerArn: !Ref ApplicationLoadBalancer
       Port: 80
       Protocol: HTTP
+      DefaultActions: !If
+        - HasHttps
+        - - Type: redirect
+            RedirectConfig:
+              Protocol: HTTPS
+              Port: '443'
+              Host: '#{host}'
+              Path: '/#{path}'
+              Query: '#{query}'
+              StatusCode: HTTP_301
+        - - Type: forward
+            TargetGroupArn: !Ref FrontendTargetGroup
+
+  AlbHttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: HasHttps
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates:
+        - CertificateArn: !Ref AcmCertificateArn
       DefaultActions:
         - Type: forward
           TargetGroupArn: !Ref FrontendTargetGroup
+
+  HttpsHealthRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasHttps
+    Properties:
+      ListenerArn: !Ref AlbHttpsListener
+      Priority: 5
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /health
+      Actions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: '200'
+            ContentType: application/json
+            MessageBody: '{"status":"UP","gateway":"aws-alb"}'
+
+  HttpsAuthListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasHttps
+    Properties:
+      ListenerArn: !Ref AlbHttpsListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/auth
+            - /api/v1/auth/*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AuthTargetGroup
+
+  HttpsRestaurantListenerRulePrimary:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasHttps
+    Properties:
+      ListenerArn: !Ref AlbHttpsListener
+      Priority: 20
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/restaurants*
+            - /api/v1/stores*
+            - /api/v1/vouchers*
+            - /api/v1/admin/vouchers*
+            - /api/v1/reviews*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref RestaurantTargetGroup
+
+  HttpsRestaurantListenerRuleSecondary:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasHttps
+    Properties:
+      ListenerArn: !Ref AlbHttpsListener
+      Priority: 25
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/notifications*
+            - /api/v1/customer-notifications*
+            - /api/v1/upload*
+            - /api/v1/users*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref RestaurantTargetGroup
+
+  HttpsOrderListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasHttps
+    Properties:
+      ListenerArn: !Ref AlbHttpsListener
+      Priority: 30
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/orders*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref OrderTargetGroup
+
+  HttpsPaymentListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasHttps
+    Properties:
+      ListenerArn: !Ref AlbHttpsListener
+      Priority: 40
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/payments*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref PaymentTargetGroup
+
+  HttpsDeliveryListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasHttps
+    Properties:
+      ListenerArn: !Ref AlbHttpsListener
+      Priority: 50
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/deliveries*
+            - /socket.io*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref DeliveryTargetGroup
 
   HealthRule:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
@@ -593,7 +744,10 @@ Resources:
 Outputs:
   AppUrl:
     Description: Unified FoodFast Web App and API Gateway URL on AWS ALB
-    Value: !Sub 'http://${ApplicationLoadBalancer.DNSName}'
+    Value: !If
+      - HasHttps
+      - !Sub 'https://${CustomDomainName}'
+      - !Sub 'http://${ApplicationLoadBalancer.DNSName}'
   AlbDnsName:
     Description: Direct ALB DNS name (HTTP port 80)
     Value: !GetAtt ApplicationLoadBalancer.DNSName

@@ -2,14 +2,16 @@ param(
   [string]$StackName = "foodfast-aws",
   [string]$Region = "ap-southeast-1",
   [string]$Environment = "prod",
-  [string]$ParameterPrefix = "foodfast"
+  [string]$ParameterPrefix = "foodfast",
+  [string]$CustomDomainName = "",
+  [string]$AcmCertificateArn = ""
 )
 
 $ErrorActionPreference = "Stop"
 $TemplatePath = Join-Path $PSScriptRoot "..\01-foundation.yaml"
 
-Write-Host "=== [1/5] Trien khai Foundation Stack ($StackName) tai region $Region ===" -ForegroundColor Cyan
-Write-Host "Bao gom: VPC (0 NAT Gateway), 5 ECR repos, ALB, S3, CloudFront, ECS Cluster, IAM..." -ForegroundColor Gray
+Write-Host "=== [1/4] Trien khai Foundation Stack ($StackName) tai region $Region ===" -ForegroundColor Cyan
+Write-Host "Bao gom: VPC (0 NAT Gateway), 6 ECR repos, ALB (HTTP/HTTPS), ECS Cluster, IAM..." -ForegroundColor Gray
 
 aws cloudformation deploy `
   --stack-name $StackName `
@@ -18,7 +20,9 @@ aws cloudformation deploy `
   --capabilities CAPABILITY_IAM `
   --parameter-overrides `
     Environment=$Environment `
-    ParameterPrefix=$ParameterPrefix
+    ParameterPrefix=$ParameterPrefix `
+    CustomDomainName=$CustomDomainName `
+    AcmCertificateArn=$AcmCertificateArn
 
 if ($LASTEXITCODE -ne 0) {
   throw "Trien khai Foundation Stack that bai! Kiem tra CloudFormation Events tren AWS Console."

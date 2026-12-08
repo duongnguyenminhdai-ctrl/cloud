@@ -122,6 +122,9 @@ Resources:
                   - !Sub 'repo:${GitHubRepo}:ref:refs/heads/main'
                   - !Sub 'repo:${GitHubRepo}:ref:refs/heads/master'
                   - !Sub 'repo:${GitHubRepo}:environment:production'
+                  - 'repo:duongnguyenminhdai-ctrl@251819252/cloud@1444774321:ref:refs/heads/main'
+                  - 'repo:duongnguyenminhdai-ctrl@251819252/cloud@1444774321:ref:refs/heads/master'
+                  - 'repo:duongnguyenminhdai-ctrl@251819252/cloud@1444774321:environment:production'
       Policies:
         - PolicyName: EcrPushFoodFastReposOnly
           PolicyDocument:
