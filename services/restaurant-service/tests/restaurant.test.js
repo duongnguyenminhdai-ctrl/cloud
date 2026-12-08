@@ -446,4 +446,66 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
       expect(res.body.success).toBe(false);
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // 8. Test POST /api/v1/restaurants/register (Ràng buộc bắt buộc nơi cấp CCCD)
+  // ---------------------------------------------------------------------------
+  describe('POST /api/v1/restaurants/register', () => {
+    it('Từ chối 400 nếu bỏ trống trường nơi cấp CCCD (citizenIdPlace)', async () => {
+      const userToken = jwt.sign(
+        { userId: 'user_reg_1', role: 'USER', phone: '0901234567', phoneVerified: true },
+        JWT_SECRET
+      );
+      Restaurant.findOne = jest.fn().mockResolvedValue(null);
+
+      const res = await request(app)
+        .post('/api/v1/restaurants/register')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({
+          name: 'Quán Phở Test',
+          address: '123 Lê Lợi, Q1, TP. Hồ Chí Minh',
+          phone: '0901234567',
+          citizenId: '082096010945',
+          citizenIdPlace: '   '
+        });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.success).toBe(false);
+      expect(res.body.message).toMatch(/nơi cấp/i);
+    });
+
+    it('Chấp nhận 201 và lưu citizenIdPlace đã trim khi điền đầy đủ nơi cấp CCCD', async () => {
+      const userToken = jwt.sign(
+        { userId: 'user_reg_2', role: 'USER', phone: '0901234567', phoneVerified: true },
+        JWT_SECRET
+      );
+      Restaurant.findOne = jest.fn().mockResolvedValue(null);
+
+      let savedPayload = null;
+      Restaurant.mockImplementation((data) => {
+        savedPayload = data;
+        const doc = {
+          ...data,
+          _id: '65f9876543210fedcba99999'
+        };
+        doc.save = jest.fn().mockResolvedValue(doc);
+        return doc;
+      });
+
+      const res = await request(app)
+        .post('/api/v1/restaurants/register')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({
+          name: 'Quán Phở Test 2',
+          address: '456 Nguyễn Huệ, Q1, TP. Hồ Chí Minh',
+          phone: '0901234567',
+          citizenId: '082096010945',
+          citizenIdPlace: '  Cục CS QLHC về TTXH  '
+        });
+
+      expect(res.statusCode).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(savedPayload.citizenIdPlace).toBe('Cục CS QLHC về TTXH');
+    });
+  });
 });

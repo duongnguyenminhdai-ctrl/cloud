@@ -1038,7 +1038,7 @@ exports.adminGetUsers = async (req, res) => {
       if (typeof User.updateMany === 'function') {
         await User.updateMany(
           {
-            deletedAt: null,
+            $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }],
             isActive: false,
             lockIsPermanent: { $ne: true },
             lockedUntil: { $lte: new Date() }
@@ -1067,9 +1067,10 @@ exports.adminGetUsers = async (req, res) => {
 
     const andConditions = [];
     const notDeletedFilter = { $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }] };
+    const deletedFilter = { deletedAt: { $exists: true, $ne: null } };
 
     if (view === 'deleted') {
-      andConditions.push({ deletedAt: { $ne: null } });
+      andConditions.push(deletedFilter);
     } else if (view === 'locked') {
       andConditions.push(notDeletedFilter, { isActive: false });
     } else if (view === 'active') {
@@ -1109,7 +1110,7 @@ exports.adminGetUsers = async (req, res) => {
       User.countDocuments(query),
       User.countDocuments({ $and: [notDeletedFilter, { isActive: { $ne: false } }] }),
       User.countDocuments({ $and: [notDeletedFilter, { isActive: false }] }),
-      User.countDocuments({ deletedAt: { $ne: null } })
+      User.countDocuments(deletedFilter)
     ]);
 
     // Đối chiếu qua Internal HTTP API sang restaurant-service để đồng bộ chính xác linkedStore & has_store

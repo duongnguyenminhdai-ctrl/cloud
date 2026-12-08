@@ -56,6 +56,7 @@ import {
 } from 'lucide-react';
 import { storeApi, orderApi, reviewApi, uploadApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import Pagination, { paginateList } from '../components/Pagination';
 import PhoneVerificationBox from '../components/PhoneVerificationBox';
 import { VIETNAM_VNPAY_BANKS, findVNPayBank } from '../constants/vietnamBanks';
@@ -83,6 +84,7 @@ const STORE_ROLE_LABELS = {
 
 export default function MerchantDashboard() {
   const { user, isAuthenticated } = useAuth();
+  const { isDark } = useTheme();
   const navigate = useNavigate();
 
   // Dữ liệu cửa hàng & vai trò chủ quán
@@ -2469,7 +2471,7 @@ export default function MerchantDashboard() {
                   totalItems={paginatedOrdersState.totalItems}
                   pageSize={paginatedOrdersState.pageSize}
                   itemLabel="đơn hàng"
-                  theme="dark"
+                  theme={isDark ? 'dark' : 'light'}
                   onPageChange={(p) => setOrderPage(p)}
                   className="mt-4"
                 />
@@ -3687,20 +3689,20 @@ export default function MerchantDashboard() {
       {/* MODAL 2: QUẢN LÝ DANH MỤC MÓN ĂN (THÊM / SỬA / XÓA / SẮP XẾP) */}
       {/* ===================================================================== */}
       {showCategoryOrderModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="font-bold text-white text-base">Quản lý danh mục món ăn</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-[#fffdfa] dark:bg-[#1e1b18] border border-[rgba(43,39,33,0.16)] dark:border-[rgba(240,234,224,0.14)] rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl text-[#2b2721] dark:text-[#ede6d8]">
+            <div className="flex items-center justify-between border-b border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] pb-3">
+              <h3 className="font-bold text-[#2b2721] dark:text-[#ede6d8] text-base">Quản lý danh mục món ăn</h3>
               <button
                 type="button"
                 onClick={() => setShowCategoryOrderModal(false)}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                className="p-1 rounded-lg text-[#2b2721]/60 dark:text-[#ede6d8]/60 hover:text-[#2b2721] dark:hover:text-white hover:bg-[#f2ece1] dark:hover:bg-[#2a241e] cursor-pointer transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#2b2721]/70 dark:text-[#ede6d8]/70 leading-relaxed">
               Thêm mới, đổi tên, xóa hoặc nhấn ↑ / ↓ để sắp xếp nhóm danh mục xuất hiện trước mắt khách hàng.
             </p>
 
@@ -3712,12 +3714,12 @@ export default function MerchantDashboard() {
                 onChange={(e) => setNewCategoryName(e.target.value)}
                 placeholder="Nhập tên danh mục mới (VD: Cơm trưa, Trà sữa...)"
                 maxLength={80}
-                className="flex-1 px-3.5 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-orange-500"
+                className="flex-1 px-3.5 py-2.5 bg-[#fffdfa] dark:bg-[#1a1714] border border-[rgba(43,39,33,0.18)] dark:border-[rgba(240,234,224,0.16)] rounded-xl text-xs text-[#2b2721] dark:text-[#ede6d8] placeholder:text-[#2b2721]/45 dark:placeholder:text-[#ede6d8]/45 focus:outline-none focus:border-orange-500"
               />
               <button
                 type="submit"
                 disabled={!newCategoryName.trim()}
-                className="px-4 py-2.5 bg-orange-600/20 hover:bg-orange-600 text-orange-300 hover:text-white border border-orange-500/40 rounded-xl text-xs font-bold flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+                className="px-4 py-2.5 bg-orange-100 dark:bg-orange-600/25 hover:bg-orange-600 dark:hover:bg-orange-600 text-orange-800 dark:text-orange-200 hover:text-white border border-orange-300 dark:border-orange-500/45 rounded-xl text-xs font-bold flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" /> Thêm
               </button>
@@ -3733,7 +3735,7 @@ export default function MerchantDashboard() {
                 return (
                   <div
                     key={cat.id}
-                    className="p-3 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-between gap-2 text-xs"
+                    className="p-3 rounded-xl bg-[#f8f4ec] dark:bg-[#24201b] border border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] flex items-center justify-between gap-2 text-xs"
                   >
                     {isRenaming ? (
                       <div className="flex items-center gap-1.5 flex-1 min-w-0">
@@ -3752,7 +3754,7 @@ export default function MerchantDashboard() {
                           }}
                           autoFocus
                           maxLength={80}
-                          className="flex-1 px-2.5 py-1.5 bg-slate-900 border border-orange-500 rounded-lg text-white text-xs focus:outline-none"
+                          className="flex-1 px-2.5 py-1.5 bg-[#fffdfa] dark:bg-[#1a1714] border border-orange-500 rounded-lg text-[#2b2721] dark:text-[#ede6d8] text-xs focus:outline-none"
                         />
                         <button
                           type="button"
@@ -3768,7 +3770,7 @@ export default function MerchantDashboard() {
                             setRenamingCatId(null);
                             setRenamingCatName('');
                           }}
-                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-300 cursor-pointer"
+                          className="p-1.5 rounded-lg bg-[#e7decb] dark:bg-[#322b24] hover:bg-[#dcd0b9] dark:hover:bg-[#3e352c] text-[#2b2721] dark:text-[#ede6d8] cursor-pointer"
                           title="Hủy sửa"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -3776,10 +3778,10 @@ export default function MerchantDashboard() {
                       </div>
                     ) : (
                       <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <span className="font-bold text-white truncate">
+                        <span className="font-bold text-[#2b2721] dark:text-[#ede6d8] truncate">
                           {idx + 1}. {cat.name}
                         </span>
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-900 text-slate-400 border border-slate-700 shrink-0">
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#fffdfa] dark:bg-[#1a1714] text-[#2b2721]/75 dark:text-[#ede6d8]/75 border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.14)] shrink-0">
                           {itemCount} món
                         </span>
                       </div>
@@ -3790,7 +3792,7 @@ export default function MerchantDashboard() {
                         <button
                           type="button"
                           onClick={() => handleStartRenameCategory(cat)}
-                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-orange-600 text-slate-200 hover:text-white cursor-pointer transition-colors"
+                          className="p-1.5 rounded-lg bg-[#efe8da] dark:bg-[#302922] hover:bg-orange-600 dark:hover:bg-orange-600 text-[#2b2721] dark:text-[#ede6d8] hover:text-white cursor-pointer transition-colors"
                           title="Đổi tên danh mục"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
@@ -3799,7 +3801,7 @@ export default function MerchantDashboard() {
                           type="button"
                           disabled={idx === 0}
                           onClick={() => handleMoveCategory(idx, -1)}
-                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white cursor-pointer"
+                          className="p-1.5 rounded-lg bg-[#efe8da] dark:bg-[#302922] hover:bg-[#e2d7c2] dark:hover:bg-[#3c342b] disabled:opacity-30 text-[#2b2721] dark:text-[#ede6d8] cursor-pointer transition-colors"
                           title="Đưa lên trên"
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
@@ -3808,7 +3810,7 @@ export default function MerchantDashboard() {
                           type="button"
                           disabled={idx === editingCategories.length - 1}
                           onClick={() => handleMoveCategory(idx, 1)}
-                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white cursor-pointer"
+                          className="p-1.5 rounded-lg bg-[#efe8da] dark:bg-[#302922] hover:bg-[#e2d7c2] dark:hover:bg-[#3c342b] disabled:opacity-30 text-[#2b2721] dark:text-[#ede6d8] cursor-pointer transition-colors"
                           title="Đưa xuống dưới"
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
@@ -3817,7 +3819,7 @@ export default function MerchantDashboard() {
                           type="button"
                           disabled={editingCategories.length <= 1}
                           onClick={() => handleDeleteCategory(cat)}
-                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-rose-600 disabled:opacity-30 text-slate-200 hover:text-white cursor-pointer transition-colors"
+                          className="p-1.5 rounded-lg bg-[#efe8da] dark:bg-[#302922] hover:bg-rose-600 dark:hover:bg-rose-600 disabled:opacity-30 text-[#2b2721] dark:text-[#ede6d8] hover:text-white cursor-pointer transition-colors"
                           title={
                             editingCategories.length <= 1
                               ? 'Cần giữ ít nhất 1 danh mục'
@@ -3835,11 +3837,11 @@ export default function MerchantDashboard() {
               })}
             </div>
 
-            <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
+            <div className="flex items-center gap-2 pt-2 border-t border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)]">
               <button
                 type="button"
                 onClick={() => setShowCategoryOrderModal(false)}
-                className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold border border-slate-700 transition-colors cursor-pointer"
+                className="py-2.5 px-4 bg-[#f2ece1] dark:bg-[#2a241e] hover:bg-[#e7decb] dark:hover:bg-[#352d25] text-[#2b2721] dark:text-[#ede6d8] rounded-xl text-xs font-bold border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.14)] transition-colors cursor-pointer"
               >
                 Đóng
               </button>
@@ -5260,7 +5262,7 @@ export default function MerchantDashboard() {
                   totalItems={paginatedNotifications.totalItems}
                   pageSize={paginatedNotifications.pageSize}
                   itemLabel="thông báo"
-                  theme="dark"
+                  theme={isDark ? 'dark' : 'light'}
                   className="border-t-0 pt-2"
                   onPageChange={(p) => setNotifPage(p)}
                 />

@@ -44,14 +44,14 @@ export default function CartDrawerModal({ isOpen, onClose }) {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full sm:max-w-lg bg-white dark:bg-[#1b1815] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-gray-100 dark:border-stone-800 flex flex-col max-h-[88vh] sm:max-h-[85vh] overflow-hidden animate-slide-up">
-        {/* Header Drawer chuẩn ShopeeFood / FoodFast */}
-        <div className="shrink-0 px-4 py-3.5 border-b border-gray-100 dark:border-stone-800 flex items-center justify-between bg-white dark:bg-[#1b1815]">
+      <div className="relative w-full sm:max-w-lg bg-[#fffdfa] dark:bg-[#1b1815] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] flex flex-col max-h-[88vh] sm:max-h-[85vh] overflow-hidden animate-slide-up">
+        {/* Header Drawer chuẩn FoodFast */}
+        <div className="shrink-0 px-4 py-3.5 border-b border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)] flex items-center justify-between bg-[#fffdfa] dark:bg-[#1b1815]">
           <button
             type="button"
             onClick={handleClearAll}
             disabled={cartItems.length === 0}
-            className="text-xs font-bold text-[#EE4D2D] hover:text-[#d93d1e] disabled:opacity-40 cursor-pointer px-1.5 py-1 rounded-lg hover:bg-orange-50 dark:hover:bg-orange-950/30 transition-colors"
+            className="text-xs font-bold text-[#d93d1e] dark:text-orange-400 hover:text-[#b93216] dark:hover:text-orange-300 disabled:opacity-40 cursor-pointer px-1.5 py-1 rounded-lg hover:bg-orange-50 dark:hover:bg-orange-950/35 transition-colors"
           >
             Xóa tất cả
           </button>
@@ -155,7 +155,7 @@ export default function CartDrawerModal({ isOpen, onClose }) {
                                   Ghi chú: {item.note}
                                 </p>
                               )}
-                              <p className="text-xs sm:text-sm font-extrabold text-[#EE4D2D] pt-0.5">
+                              <p className="text-xs sm:text-sm font-extrabold text-[#d93d1e] dark:text-[#ff7854] pt-0.5">
                                 {((Number(item.price) || 0) * qty).toLocaleString('vi-VN')}đ
                               </p>
                             </div>
@@ -198,7 +198,7 @@ export default function CartDrawerModal({ isOpen, onClose }) {
                       <button
                         type="button"
                         onClick={() => handleCheckoutStore(group.restaurantId)}
-                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#EE4D2D] hover:text-[#d93d1e] bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-950/60 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#c73517] dark:text-orange-300 hover:text-[#a82b12] dark:hover:text-orange-200 bg-orange-50 hover:bg-orange-100 dark:bg-orange-500/20 dark:hover:bg-orange-500/30 border border-orange-200/80 dark:border-orange-500/35 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer"
                       >
                         <span>Đặt riêng quán này</span>
                         <ArrowRight className="w-3 h-3" />
@@ -230,7 +230,7 @@ export default function CartDrawerModal({ isOpen, onClose }) {
                 <p className="text-[11px] text-gray-500 dark:text-stone-400 truncate">
                   {cartGroups.length > 1 ? `Tổng ${cartGroups.length} quán` : 'Tạm tính'}
                 </p>
-                <p className="text-base sm:text-lg font-extrabold text-[#EE4D2D] leading-tight">
+                <p className="text-base sm:text-lg font-extrabold text-[#d93d1e] dark:text-[#ff7854] leading-tight">
                   {totalPrice.toLocaleString('vi-VN')}đ
                 </p>
               </div>

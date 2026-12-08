@@ -1143,8 +1143,8 @@ export default function Checkout() {
                       }}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 border transition-colors cursor-pointer ${
                         isActiveTarget
-                          ? 'bg-orange-600 text-white border-orange-600'
-                          : 'bg-gray-50 dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8]/80 border-gray-200 dark:border-stone-700'
+                          ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                          : 'bg-[#f8f4ec] dark:bg-[#24201b] text-[#2b2721] dark:text-[#ede6d8]/85 border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.14)] hover:border-orange-400 dark:hover:border-orange-500/60'
                       }`}
                     >
                       {g.restaurant.name}{hasV ? ' ✓' : ''}
@@ -1386,17 +1386,17 @@ export default function Checkout() {
               </div>
 
               {/* Box Demo Simulator dành cho Giảng viên / Hội đồng */}
-              <div className="p-3 bg-gradient-to-br from-amber-50/80 to-orange-50/80 dark:from-amber-950/30 dark:to-orange-950/25 rounded-2xl border border-amber-200/60 dark:border-amber-700/40 space-y-2">
-                <div className="flex items-center justify-between text-[11px] font-bold text-amber-900 dark:text-amber-200">
+              <div className="p-3 bg-gradient-to-br from-amber-50/90 to-orange-50/90 dark:from-amber-950/35 dark:to-orange-950/30 rounded-2xl border border-amber-300/70 dark:border-amber-600/40 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-bold text-amber-950 dark:text-amber-200">
                   <span className="flex items-center gap-1">
-                    <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <Zap className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
                     <span>Mô phỏng Demo Hội đồng (Surge Pricing)</span>
                   </span>
                   {(demoHour !== null || demoRain !== null) && (
                     <button
                       type="button"
                       onClick={() => { setDemoHour(null); setDemoRain(null); }}
-                      className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-900 dark:hover:text-amber-100 underline flex items-center gap-0.5 shrink-0 cursor-pointer"
+                      className="text-[10px] text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 underline flex items-center gap-0.5 shrink-0 cursor-pointer"
                     >
                       <RefreshCw className="w-2.5 h-2.5" /> Thực tế
                     </button>
@@ -1409,7 +1409,7 @@ export default function Checkout() {
                     onClick={() => setDemoRain(demoRain === true ? null : true)}
                     className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoRain === true
                         ? 'bg-blue-600 text-white font-bold border-blue-600 shadow-sm'
-                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-blue-400'
+                        : 'bg-white dark:bg-[#24201b] hover:bg-blue-50/70 dark:hover:bg-[#2f2922] text-gray-800 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.16)] hover:border-blue-400'
                       }`}
                   >
                     <CloudRain className="w-3 h-3 shrink-0" />
@@ -1421,7 +1421,7 @@ export default function Checkout() {
                     onClick={() => setDemoRain(demoRain === false ? null : false)}
                     className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoRain === false
                         ? 'bg-emerald-600 text-white font-bold border-emerald-600 shadow-sm'
-                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-emerald-400'
+                        : 'bg-white dark:bg-[#24201b] hover:bg-emerald-50/70 dark:hover:bg-[#2f2922] text-gray-800 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.16)] hover:border-emerald-400'
                       }`}
                   >
                     <Sun className="w-3 h-3 shrink-0" />
@@ -1433,7 +1433,7 @@ export default function Checkout() {
                     onClick={() => setDemoHour(demoHour === 15 ? null : 15)}
                     className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoHour === 15
                         ? 'bg-teal-600 text-white font-bold border-teal-600 shadow-sm'
-                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-teal-400'
+                        : 'bg-white dark:bg-[#24201b] hover:bg-teal-50/70 dark:hover:bg-[#2f2922] text-gray-800 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.16)] hover:border-teal-400'
                       }`}
                   >
                     <Clock className="w-3 h-3 shrink-0" />
@@ -1445,7 +1445,7 @@ export default function Checkout() {
                     onClick={() => setDemoHour(demoHour === 23 ? null : 23)}
                     className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoHour === 23
                         ? 'bg-indigo-600 text-white font-bold border-indigo-600 shadow-sm'
-                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-indigo-400'
+                        : 'bg-white dark:bg-[#24201b] hover:bg-indigo-50/70 dark:hover:bg-[#2f2922] text-gray-800 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.16)] hover:border-indigo-400'
                       }`}
                   >
                     <Moon className="w-3 h-3 shrink-0" />
@@ -1457,7 +1457,7 @@ export default function Checkout() {
                     onClick={() => setDemoHour(demoHour === 12 ? null : 12)}
                     className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoHour === 12
                         ? 'bg-amber-600 text-white font-bold border-amber-600 shadow-sm'
-                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-amber-400'
+                        : 'bg-white dark:bg-[#24201b] hover:bg-amber-50/70 dark:hover:bg-[#2f2922] text-gray-800 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.16)] hover:border-amber-400'
                       }`}
                   >
                     <Sun className="w-3 h-3 shrink-0" />
@@ -1469,7 +1469,7 @@ export default function Checkout() {
                     onClick={() => setDemoHour(demoHour === 19 ? null : 19)}
                     className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoHour === 19
                         ? 'bg-orange-600 text-white font-bold border-orange-600 shadow-sm'
-                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-orange-400'
+                        : 'bg-white dark:bg-[#24201b] hover:bg-orange-50/70 dark:hover:bg-[#2f2922] text-gray-800 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.16)] hover:border-orange-400'
                       }`}
                   >
                     <Sun className="w-3 h-3 shrink-0" />

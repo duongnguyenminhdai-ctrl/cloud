@@ -450,6 +450,10 @@ export default function MerchantRegister() {
         setErrorMsg('Vui lòng nhập số CMND / CCCD / Hộ chiếu.');
         return;
       }
+      if (!formData.citizenIdPlace?.trim()) {
+        setErrorMsg('Vui lòng nhập nơi cấp CMND / CCCD / Hộ chiếu.');
+        return;
+      }
 
       // Kiểm tra ảnh CCCD (Mặt trước & Mặt sau)
       if (!formData.citizenIdFront) {
@@ -523,12 +527,18 @@ export default function MerchantRegister() {
   };
 
   const handleSubmit = async () => {
+    if (!formData.citizenIdPlace?.trim()) {
+      setErrorMsg('Vui lòng nhập nơi cấp CMND / CCCD / Hộ chiếu.');
+      setCurrentStep(2);
+      return;
+    }
     setSubmitting(true);
     setErrorMsg('');
     try {
       const parsedCuisines = parseCuisineTypesInput(cuisineInput);
       const payload = {
         ...formData,
+        citizenIdPlace: formData.citizenIdPlace.trim(),
         cuisineTypes: parsedCuisines.length > 0 ? parsedCuisines : ['Món Việt'],
         city_code: formData.city_code || 'hcm',
         city_name: formData.city_name || formData.city || 'TP. Hồ Chí Minh',
@@ -1061,11 +1071,12 @@ export default function MerchantRegister() {
                   </div>
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1.5">
-                      Nơi cấp
+                      <span className="text-red-500">*</span> Nơi cấp
                     </label>
                     <input
                       type="text"
                       name="citizenIdPlace"
+                      required
                       value={formData.citizenIdPlace}
                       onChange={handleChange}
                       placeholder="Cục CS QLHC về TTXH"

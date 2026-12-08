@@ -181,11 +181,11 @@ function DishCustomizationInner({ dish, storeToppingGroups = [], onClose, onConf
       onClick={onClose}
     >
       <div
-        className="bg-white dark:bg-[#1e1b18] text-[#2b2721] dark:text-[#ede6d8] border border-gray-100 dark:border-[rgba(240,234,224,0.12)] w-full max-w-lg rounded-t-3xl sm:rounded-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-slideUp"
+        className="bg-[#fffdfa] dark:bg-[#1e1b18] text-[#2b2721] dark:text-[#ede6d8] border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] w-full max-w-lg rounded-t-3xl sm:rounded-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-slideUp"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top bar theo mẫu ShopeeFood */}
-        <div className="flex items-center justify-center relative px-4 py-3.5 border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)]">
+        {/* Top bar chuẩn FoodFast */}
+        <div className="flex items-center justify-center relative px-4 py-3.5 border-b border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)]">
           <h3 className="font-extrabold text-sm sm:text-base text-gray-900 dark:text-[#ede6d8]">
             Thêm món mới
           </h3>
@@ -199,8 +199,8 @@ function DishCustomizationInner({ dish, storeToppingGroups = [], onClose, onConf
           </button>
         </div>
 
-        {/* Header món ăn + Bộ chọn số lượng ngay bên phải giống Shopee */}
-        <div className="border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)] p-4 flex gap-3.5 bg-white dark:bg-[#1e1b18]">
+        {/* Header món ăn + Bộ chọn số lượng */}
+        <div className="border-b border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)] p-4 flex gap-3.5 bg-[#fffdfa] dark:bg-[#1e1b18]">
           <img
             src={dishImage}
             alt={dish.name}
@@ -228,17 +228,17 @@ function DishCustomizationInner({ dish, storeToppingGroups = [], onClose, onConf
             </div>
 
             <div className="flex items-center justify-between gap-2 pt-2">
-              <p className="text-base font-black text-[#EE4D2D]">
+              <p className="text-base font-black text-[#d93d1e] dark:text-[#ff7854]">
                 {(Number(dish.price) || 0).toLocaleString('vi-VN')}đ
               </p>
 
-              {/* Bộ đếm số lượng kiểu Shopee */}
+              {/* Bộ đếm số lượng */}
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setQuantity((q) => Math.max(1, q - 1))}
                   disabled={quantity <= 1}
-                  className="w-7 h-7 rounded-md border border-[#EE4D2D]/40 text-[#EE4D2D] flex items-center justify-center hover:bg-orange-50 dark:hover:bg-orange-950/30 disabled:opacity-30 cursor-pointer transition-colors"
+                  className="w-7 h-7 rounded-md border border-[#EE4D2D]/50 dark:border-orange-500/50 text-[#d93d1e] dark:text-orange-400 flex items-center justify-center hover:bg-orange-50 dark:hover:bg-orange-950/40 disabled:opacity-30 cursor-pointer transition-colors"
                 >
                   <Minus className="w-3.5 h-3.5" />
                 </button>
@@ -270,16 +270,16 @@ function DishCustomizationInner({ dish, storeToppingGroups = [], onClose, onConf
 
             return (
               <div key={group.id}>
-                {/* Header nhóm màu xám nhạt giống ShopeeFood */}
-                <div className="px-4 py-2.5 bg-gray-100/80 dark:bg-[#26211c] flex items-center justify-between gap-2">
-                  <span className="text-xs sm:text-sm font-semibold text-gray-600 dark:text-[#ede6d8]/75">
+                {/* Header nhóm tùy chọn */}
+                <div className="px-4 py-2.5 bg-[#f4efe6] dark:bg-[#26211c] flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-semibold text-[#2b2721]/85 dark:text-[#ede6d8]/85">
                     {group.name}{' '}
-                    <span className="font-normal text-gray-500 dark:text-[#ede6d8]/55">
+                    <span className="font-normal text-[#2b2721]/60 dark:text-[#ede6d8]/60">
                       ({ruleLabel})
                     </span>
                   </span>
                   {group.required && (
-                    <span className="text-[10px] text-[#EE4D2D] font-bold bg-orange-50 dark:bg-orange-950/40 px-2 py-0.5 rounded-full border border-[#EE4D2D]/20 shrink-0">
+                    <span className="text-[10px] text-[#c73517] dark:text-orange-300 font-bold bg-orange-100/80 dark:bg-orange-500/20 px-2 py-0.5 rounded-full border border-orange-300/80 dark:border-orange-500/35 shrink-0">
                       Bắt buộc
                     </span>
                   )}
@@ -379,8 +379,8 @@ function DishCustomizationInner({ dish, storeToppingGroups = [], onClose, onConf
           </div>
         )}
 
-        {/* Footer CTA nút toàn chiều ngang giống ShopeeFood */}
-        <div className="border-t border-gray-100 dark:border-[rgba(240,234,224,0.1)] p-3.5 sm:p-4 bg-white dark:bg-[#1e1b18]">
+        {/* Footer CTA nút toàn chiều ngang */}
+        <div className="border-t border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)] p-3.5 sm:p-4 bg-[#fffdfa] dark:bg-[#1e1b18]">
           <button
             type="button"
             onClick={handleAddToCart}

@@ -561,6 +561,14 @@ exports.registerStore = async (req, res) => {
       });
     }
 
+    const normalizedCitizenIdPlace = String(citizenIdPlace || '').trim();
+    if (!normalizedCitizenIdPlace) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng nhập nơi cấp CMND / CCCD / Hộ chiếu.'
+      });
+    }
+
     const newStore = new Restaurant({
       ownerId: userId,
       name: fullStoreName,
@@ -587,7 +595,7 @@ exports.registerStore = async (req, res) => {
       repAltPhone: repAltPhone || '',
       citizenId: citizenId || '',
       citizenIdDate: citizenIdDate || '',
-      citizenIdPlace: citizenIdPlace || '',
+      citizenIdPlace: normalizedCitizenIdPlace,
       citizenIdFront: citizenIdFront || '',
       citizenIdBack: citizenIdBack || '',
       householdName: householdName || '',

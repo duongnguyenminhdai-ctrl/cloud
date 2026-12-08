@@ -184,4 +184,76 @@ describe('FoodFast Gemini AI Assistant (POST /api/v1/restaurants/ai/chat)', () =
       process.env.GEMINI_MODEL = prevModel;
     }
   });
+
+  test('Tự động dùng Vertex AI Express Mode endpoint khi GEMINI_API_KEY bắt đầu bằng AQ.', async () => {
+    process.env.GEMINI_API_KEY = 'AQ.testVertexExpressKey123';
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [{ text: 'Chào bạn, FoodFast sẵn sàng hỗ trợ!' }]
+            }
+          }
+        ]
+      })
+    });
+
+    const res = await request(app)
+      .post('/api/v1/restaurants/ai/chat')
+      .send({ message: 'Xin chào' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.provider).toBe('vertex-v1');
+    expect(global.fetch.mock.calls[0][0]).toContain('https://aiplatform.googleapis.com/v1/publishers/google/models/');
+  });
+
+  test('Tự động gọi ListModels khám phá model khả dụng nếu toàn bộ model tĩnh trả 404', async () => {
+    const prevModel = process.env.GEMINI_MODEL;
+    delete process.env.GEMINI_MODEL;
+
+    global.fetch = jest.fn().mockImplementation((url) => {
+      if (String(url).endsWith('/v1beta/models')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            models: [
+              { name: 'models/gemini-3.6-flash', supportedGenerationMethods: ['generateContent'] }
+            ]
+          })
+        });
+      }
+      if (String(url).includes('gemini-3.6-flash:generateContent')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{ content: { parts: [{ text: 'Đã tự khám phá model gemini-3.6-flash!' }] } }]
+          })
+        });
+      }
+      return Promise.resolve({
+        ok: false,
+        status: 404,
+        json: async () => ({ error: { code: 404, message: 'Not found' } })
+      });
+    });
+
+    try {
+      const res = await request(app)
+        .post('/api/v1/restaurants/ai/chat')
+        .send({ message: 'Phí ship thế nào?' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.model).toBe('gemini-3.6-flash');
+    } finally {
+      if (prevModel === undefined) delete process.env.GEMINI_MODEL;
+      else process.env.GEMINI_MODEL = prevModel;
+    }
+  });
 });

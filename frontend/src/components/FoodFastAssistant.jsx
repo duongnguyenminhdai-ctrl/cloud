@@ -46,7 +46,7 @@ function renderInlineSegments(text, keyPrefix, onNavigate) {
           key={`${keyPrefix}-lnk-${idx}`}
           to={toPath}
           onClick={onNavigate}
-          className="inline-flex items-center gap-0.5 px-2 py-0.5 mx-0.5 rounded-lg bg-orange-100/90 dark:bg-orange-950/60 text-[#d73f21] dark:text-orange-300 font-bold text-[12px] hover:underline align-baseline"
+          className="inline-flex items-center gap-0.5 px-2 py-0.5 mx-0.5 rounded-lg bg-orange-100 dark:bg-orange-500/20 text-[#b83214] dark:text-orange-200 border border-orange-200/80 dark:border-orange-500/35 font-bold text-[12px] hover:underline align-baseline"
         >
           <span>{label}</span>
           <ChevronRight className="w-3 h-3 inline shrink-0" />
@@ -68,7 +68,7 @@ function renderInlineSegments(text, keyPrefix, onNavigate) {
       return (
         <code
           key={`${keyPrefix}-c-${idx}`}
-          className="px-1.5 py-0.5 mx-0.5 rounded bg-amber-100/70 dark:bg-stone-800 font-mono text-[11px] font-bold text-[#9a6a3e] dark:text-amber-300"
+          className="px-1.5 py-0.5 mx-0.5 rounded bg-amber-100/90 dark:bg-[#2d261f] border border-amber-200/70 dark:border-amber-500/25 font-mono text-[11px] font-bold text-[#7c4d21] dark:text-amber-300"
         >
           {part.slice(1, -1)}
         </code>
@@ -187,7 +187,7 @@ export default function FoodFastAssistant() {
             location.pathname === '/checkout' ? 'bottom-20' : 'bottom-20'
           } sm:bottom-6 sm:right-6 z-[9990] group focus:outline-none cursor-pointer`}
         >
-          <div className="relative flex items-center justify-center w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-white dark:bg-[#1e1a16] border-2 border-[#EE4D2D]/35 dark:border-orange-500/40 shadow-[0_8px_24px_rgba(238,77,45,0.28)] group-hover:scale-105 group-active:scale-95 transition-all duration-200">
+          <div className="relative flex items-center justify-center w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-[#fffdfa] dark:bg-[#241e19] border-2 border-[#EE4D2D]/45 dark:border-amber-400/55 ring-1 ring-[#EE4D2D]/15 dark:ring-amber-400/20 shadow-[0_8px_24px_rgba(238,77,45,0.28)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.55)] group-hover:scale-105 group-active:scale-95 transition-all duration-200">
             <img
               src="/foodfast-logo.png"
               alt="FoodFast Assistant"
@@ -203,12 +203,12 @@ export default function FoodFastAssistant() {
       {/* Hộp thoại Trò chuyện Trợ lý FoodFast */}
       {isOpen && (
         <div
-          className="fixed right-3 bottom-20 sm:bottom-6 sm:right-6 z-[9995] w-[calc(100vw-24px)] sm:w-[400px] h-[540px] max-h-[calc(100vh-110px)] sm:max-h-[84vh] rounded-3xl bg-white dark:bg-[#1b1815] border border-gray-200/90 dark:border-stone-800 shadow-[0_20px_60px_rgba(0,0,0,0.22)] flex flex-col overflow-hidden animate-slide-up"
+          className="fixed right-3 bottom-20 sm:bottom-6 sm:right-6 z-[9995] w-[calc(100vw-24px)] sm:w-[400px] h-[540px] max-h-[calc(100vh-110px)] sm:max-h-[84vh] rounded-3xl bg-[#fffdfa] dark:bg-[#1b1815] border border-[rgba(43,39,33,0.16)] dark:border-[rgba(240,234,224,0.14)] shadow-[0_20px_60px_rgba(43,39,33,0.22)] dark:shadow-[0_24px_64px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden animate-slide-up"
           role="dialog"
           aria-label="Trợ lý FoodFast"
         >
           {/* Header */}
-          <div className="shrink-0 px-4 py-3 bg-white dark:bg-[#1f1b18] border-b border-gray-100 dark:border-stone-800 flex items-center justify-between gap-2">
+          <div className="shrink-0 px-4 py-3 bg-[#fffdfa] dark:bg-[#1f1b18] border-b border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-full bg-orange-50 dark:bg-orange-950/40 border border-orange-200/70 dark:border-orange-800/50 flex items-center justify-center shrink-0 overflow-hidden p-0.5">
                 <img
@@ -379,8 +379,8 @@ export default function FoodFastAssistant() {
                       <div
                         className={`max-w-[84%] px-3.5 py-2.5 rounded-2xl rounded-tl-sm border shadow-2xs ${
                           msg.isError
-                            ? 'bg-red-50/90 dark:bg-red-950/30 border-red-200 dark:border-red-800/50'
-                            : 'bg-white dark:bg-[#231e1a] border-gray-100 dark:border-stone-800'
+                            ? 'bg-rose-50 dark:bg-rose-950/45 border-rose-300 dark:border-rose-700/60 text-rose-900 dark:text-rose-100'
+                            : 'bg-white dark:bg-[#231e1a] border-gray-200/80 dark:border-[rgba(240,234,224,0.12)]'
                         }`}
                       >
                         <FormattedAssistantMessage
@@ -427,7 +427,7 @@ export default function FoodFastAssistant() {
               e.preventDefault();
               handleSend();
             }}
-            className="shrink-0 p-3 bg-white dark:bg-[#1f1b18] border-t border-gray-100 dark:border-stone-800 flex items-center gap-2"
+            className="shrink-0 p-3 bg-[#fffdfa] dark:bg-[#1f1b18] border-t border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)] flex items-center gap-2"
           >
             <input
               ref={inputRef}
@@ -436,13 +436,13 @@ export default function FoodFastAssistant() {
               onChange={(e) => setInput(e.target.value)}
               placeholder="Nhắn cho Trợ lý FoodFast..."
               maxLength={1000}
-              className="flex-1 min-w-0 px-4 py-2.5 text-xs sm:text-sm rounded-full border border-orange-200/90 dark:border-stone-700 bg-gray-50/70 dark:bg-[#171411] text-gray-900 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-stone-500 focus:outline-none focus:ring-2 focus:ring-[#EE4D2D]/25 focus:border-[#EE4D2D]"
+              className="flex-1 min-w-0 px-4 py-2.5 text-xs sm:text-sm rounded-full border border-orange-200/90 dark:border-stone-700 bg-white dark:bg-[#171411] text-gray-900 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-stone-500 focus:outline-none focus:ring-2 focus:ring-[#EE4D2D]/25 focus:border-[#EE4D2D]"
             />
             <button
               type="submit"
               disabled={loading || !input.trim()}
               aria-label="Gửi tin nhắn"
-              className="w-9 h-9 rounded-full bg-[#EE4D2D] hover:bg-[#d73f21] disabled:bg-gray-200 dark:disabled:bg-stone-800 disabled:text-gray-400 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+              className="w-9 h-9 rounded-full bg-[#EE4D2D] hover:bg-[#d73f21] disabled:bg-gray-200 dark:disabled:bg-stone-800 disabled:text-gray-400 dark:disabled:text-stone-500 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
             >
               <ArrowUp className="w-4 h-4 stroke-[2.5]" />
             </button>

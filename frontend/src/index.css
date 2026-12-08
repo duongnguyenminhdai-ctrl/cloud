@@ -525,6 +525,36 @@ html:not(.dark) .merchant-sketchbook-theme .text-white {
   color: #2b2721 !important;
 }
 
+/* Giữ chữ trắng sắc nét trên các nút CTA / Badge nền màu đậm trong Light Mode */
+html:not(.dark) .admin-sketchbook-theme .bg-emerald-600.text-white,
+html:not(.dark) .admin-sketchbook-theme .bg-amber-600.text-white,
+html:not(.dark) .admin-sketchbook-theme .bg-rose-600.text-white,
+html:not(.dark) .admin-sketchbook-theme .bg-red-600.text-white,
+html:not(.dark) .admin-sketchbook-theme .bg-blue-600.text-white,
+html:not(.dark) .admin-sketchbook-theme .bg-orange-600.text-white,
+html:not(.dark) .admin-sketchbook-theme .bg-indigo-600.text-white,
+html:not(.dark) .merchant-sketchbook-theme .bg-emerald-600.text-white,
+html:not(.dark) .merchant-sketchbook-theme .bg-amber-600.text-white,
+html:not(.dark) .merchant-sketchbook-theme .bg-rose-600.text-white,
+html:not(.dark) .merchant-sketchbook-theme .bg-red-600.text-white,
+html:not(.dark) .merchant-sketchbook-theme .bg-blue-600.text-white,
+html:not(.dark) .merchant-sketchbook-theme .bg-orange-600.text-white,
+html:not(.dark) .merchant-sketchbook-theme .bg-indigo-600.text-white,
+html:not(.dark) .admin-sketchbook-theme [class*="hover:bg-emerald-600"]:hover,
+html:not(.dark) .admin-sketchbook-theme [class*="hover:bg-rose-600"]:hover,
+html:not(.dark) .admin-sketchbook-theme [class*="hover:bg-red-600"]:hover,
+html:not(.dark) .admin-sketchbook-theme [class*="hover:bg-orange-600"]:hover,
+html:not(.dark) .admin-sketchbook-theme [class*="hover:bg-amber-600"]:hover,
+html:not(.dark) .admin-sketchbook-theme [class*="hover:bg-blue-600"]:hover,
+html:not(.dark) .merchant-sketchbook-theme [class*="hover:bg-emerald-600"]:hover,
+html:not(.dark) .merchant-sketchbook-theme [class*="hover:bg-rose-600"]:hover,
+html:not(.dark) .merchant-sketchbook-theme [class*="hover:bg-red-600"]:hover,
+html:not(.dark) .merchant-sketchbook-theme [class*="hover:bg-orange-600"]:hover,
+html:not(.dark) .merchant-sketchbook-theme [class*="hover:bg-amber-600"]:hover,
+html:not(.dark) .merchant-sketchbook-theme [class*="hover:bg-blue-600"]:hover {
+  color: #ffffff !important;
+}
+
 html:not(.dark) .admin-sketchbook-theme h1,
 html:not(.dark) .admin-sketchbook-theme h2,
 html:not(.dark) .admin-sketchbook-theme h3,
@@ -866,112 +896,146 @@ html.dark .merchant-sketchbook-theme table tbody tr:hover {
 
 /* =============================================================================
    TỐI ƯU HÓA ĐỘ TƯƠNG PHẢN (HIGH CONTRAST) CHO TOÀN BỘ THEME SÁNG TRÊN HỆ THỐNG
-   Triệt tiêu hoàn toàn tình trạng chữ sáng/chói mắt không đọc được trên nền giấy ngà
+   Chỉ áp dụng khi html:not(.dark) để không bao giờ ghi đè sang Dark Mode
    ============================================================================= */
-.admin-sketchbook-theme .text-amber-300,
-.admin-sketchbook-theme .text-amber-400,
-.merchant-sketchbook-theme .text-amber-300,
-.merchant-sketchbook-theme .text-amber-400,
-.text-amber-300 {
+html:not(.dark) .admin-sketchbook-theme .text-amber-200,
+html:not(.dark) .admin-sketchbook-theme .text-amber-300,
+html:not(.dark) .admin-sketchbook-theme .text-amber-400,
+html:not(.dark) .merchant-sketchbook-theme .text-amber-200,
+html:not(.dark) .merchant-sketchbook-theme .text-amber-300,
+html:not(.dark) .merchant-sketchbook-theme .text-amber-400,
+html:not(.dark) .text-amber-300 {
   color: #78350f !important;
 }
 
-.admin-sketchbook-theme .bg-amber-500\/20,
-.merchant-sketchbook-theme .bg-amber-500\/20,
-.bg-amber-500\/20 {
+html:not(.dark) .admin-sketchbook-theme .bg-amber-500\/20,
+html:not(.dark) .admin-sketchbook-theme .bg-amber-600\/20,
+html:not(.dark) .admin-sketchbook-theme .bg-amber-600\/30,
+html:not(.dark) .merchant-sketchbook-theme .bg-amber-500\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-amber-600\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-amber-600\/30,
+html:not(.dark) .bg-amber-500\/20 {
   background-color: #fef3c7 !important;
-  border-color: #fcd34d !important;
+  border-color: #f59e0b !important;
   color: #78350f !important;
 }
 
-.admin-sketchbook-theme .text-blue-300,
-.admin-sketchbook-theme .text-blue-400,
-.merchant-sketchbook-theme .text-blue-300,
-.merchant-sketchbook-theme .text-blue-400,
-.text-blue-300 {
+html:not(.dark) .admin-sketchbook-theme .text-blue-300,
+html:not(.dark) .admin-sketchbook-theme .text-blue-400,
+html:not(.dark) .merchant-sketchbook-theme .text-blue-300,
+html:not(.dark) .merchant-sketchbook-theme .text-blue-400,
+html:not(.dark) .text-blue-300 {
   color: #1e3a8a !important;
 }
 
-.admin-sketchbook-theme .bg-blue-500\/20,
-.merchant-sketchbook-theme .bg-blue-500\/20,
-.bg-blue-500\/20 {
+html:not(.dark) .admin-sketchbook-theme .bg-blue-500\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-blue-500\/20,
+html:not(.dark) .bg-blue-500\/20 {
   background-color: #dbeafe !important;
   border-color: #93c5fd !important;
   color: #1e3a8a !important;
 }
 
-.admin-sketchbook-theme .text-purple-300,
-.admin-sketchbook-theme .text-purple-400,
-.merchant-sketchbook-theme .text-purple-300,
-.merchant-sketchbook-theme .text-purple-400,
-.text-purple-300 {
+html:not(.dark) .admin-sketchbook-theme .text-purple-300,
+html:not(.dark) .admin-sketchbook-theme .text-purple-400,
+html:not(.dark) .merchant-sketchbook-theme .text-purple-300,
+html:not(.dark) .merchant-sketchbook-theme .text-purple-400,
+html:not(.dark) .text-purple-300 {
   color: #581c87 !important;
 }
 
-.admin-sketchbook-theme .bg-purple-500\/20,
-.merchant-sketchbook-theme .bg-purple-500\/20,
-.bg-purple-500\/20 {
+html:not(.dark) .admin-sketchbook-theme .bg-purple-500\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-purple-500\/20,
+html:not(.dark) .bg-purple-500\/20 {
   background-color: #f3e8ff !important;
   border-color: #d8b4fe !important;
   color: #581c87 !important;
 }
 
-.admin-sketchbook-theme .text-emerald-300,
-.admin-sketchbook-theme .text-emerald-400,
-.merchant-sketchbook-theme .text-emerald-300,
-.merchant-sketchbook-theme .text-emerald-400,
-.text-emerald-300,
-.text-emerald-400 {
+html:not(.dark) .admin-sketchbook-theme .text-emerald-200,
+html:not(.dark) .admin-sketchbook-theme .text-emerald-300,
+html:not(.dark) .admin-sketchbook-theme .text-emerald-400,
+html:not(.dark) .merchant-sketchbook-theme .text-emerald-200,
+html:not(.dark) .merchant-sketchbook-theme .text-emerald-300,
+html:not(.dark) .merchant-sketchbook-theme .text-emerald-400,
+html:not(.dark) .text-emerald-300,
+html:not(.dark) .text-emerald-400 {
   color: #065f46 !important;
 }
 
-.admin-sketchbook-theme .bg-emerald-500\/20,
-.merchant-sketchbook-theme .bg-emerald-500\/20,
-.bg-emerald-500\/20 {
+html:not(.dark) .admin-sketchbook-theme .bg-emerald-500\/20,
+html:not(.dark) .admin-sketchbook-theme .bg-emerald-600\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-emerald-500\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-emerald-600\/20,
+html:not(.dark) .bg-emerald-500\/20 {
   background-color: #d1fae5 !important;
-  border-color: #6ee7b7 !important;
+  border-color: #34d399 !important;
   color: #065f46 !important;
 }
 
-.admin-sketchbook-theme .text-red-300,
-.admin-sketchbook-theme .text-red-400,
-.merchant-sketchbook-theme .text-red-300,
-.merchant-sketchbook-theme .text-red-400,
-.text-red-300,
-.text-red-400 {
+html:not(.dark) .admin-sketchbook-theme .text-red-300,
+html:not(.dark) .admin-sketchbook-theme .text-red-400,
+html:not(.dark) .merchant-sketchbook-theme .text-red-300,
+html:not(.dark) .merchant-sketchbook-theme .text-red-400,
+html:not(.dark) .text-red-300,
+html:not(.dark) .text-red-400 {
   color: #991b1b !important;
 }
 
-.admin-sketchbook-theme .bg-red-500\/20,
-.merchant-sketchbook-theme .bg-red-500\/20,
-.bg-red-500\/20 {
+html:not(.dark) .admin-sketchbook-theme .bg-red-500\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-red-500\/20,
+html:not(.dark) .bg-red-500\/20 {
   background-color: #fee2e2 !important;
   border-color: #fca5a5 !important;
   color: #991b1b !important;
 }
 
-.admin-sketchbook-theme .text-orange-300,
-.admin-sketchbook-theme .text-orange-400,
-.merchant-sketchbook-theme .text-orange-300,
-.merchant-sketchbook-theme .text-orange-400,
-.text-orange-300 {
+html:not(.dark) .admin-sketchbook-theme .text-rose-200,
+html:not(.dark) .admin-sketchbook-theme .text-rose-300,
+html:not(.dark) .admin-sketchbook-theme .text-rose-400,
+html:not(.dark) .merchant-sketchbook-theme .text-rose-200,
+html:not(.dark) .merchant-sketchbook-theme .text-rose-300,
+html:not(.dark) .merchant-sketchbook-theme .text-rose-400,
+html:not(.dark) .text-rose-300 {
+  color: #9f1239 !important;
+}
+
+html:not(.dark) .admin-sketchbook-theme .bg-rose-500\/10,
+html:not(.dark) .admin-sketchbook-theme .bg-rose-500\/20,
+html:not(.dark) .admin-sketchbook-theme .bg-rose-600\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-rose-500\/10,
+html:not(.dark) .merchant-sketchbook-theme .bg-rose-500\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-rose-600\/20,
+html:not(.dark) .bg-rose-500\/20 {
+  background-color: #ffe4e6 !important;
+  border-color: #fda4af !important;
+  color: #9f1239 !important;
+}
+
+html:not(.dark) .admin-sketchbook-theme .text-orange-300,
+html:not(.dark) .admin-sketchbook-theme .text-orange-400,
+html:not(.dark) .merchant-sketchbook-theme .text-orange-300,
+html:not(.dark) .merchant-sketchbook-theme .text-orange-400,
+html:not(.dark) .text-orange-300 {
   color: #7c2d12 !important;
 }
 
-.admin-sketchbook-theme .bg-orange-500\/20,
-.merchant-sketchbook-theme .bg-orange-500\/20,
-.bg-orange-500\/20,
-.admin-sketchbook-theme .bg-gradient-to-r.from-orange-500\/30.to-amber-500\/30 {
+html:not(.dark) .admin-sketchbook-theme .bg-orange-500\/20,
+html:not(.dark) .admin-sketchbook-theme .bg-orange-600\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-orange-500\/20,
+html:not(.dark) .merchant-sketchbook-theme .bg-orange-600\/20,
+html:not(.dark) .bg-orange-500\/20,
+html:not(.dark) .admin-sketchbook-theme .bg-gradient-to-r.from-orange-500\/30.to-amber-500\/30 {
   background: #ffedd5 !important;
   border-color: #fdba74 !important;
   color: #7c2d12 !important;
 }
 
-/* Đảm bảo text phụ trong bảng luôn có độ tương phản cao, dễ đọc */
-.admin-sketchbook-theme td .text-slate-400,
-.merchant-sketchbook-theme td .text-slate-400,
-.admin-sketchbook-theme td .text-slate-300,
-.merchant-sketchbook-theme td .text-slate-300 {
+/* Đảm bảo text phụ trong bảng luôn có độ tương phản cao, dễ đọc trong Light Mode */
+html:not(.dark) .admin-sketchbook-theme td .text-slate-400,
+html:not(.dark) .merchant-sketchbook-theme td .text-slate-400,
+html:not(.dark) .admin-sketchbook-theme td .text-slate-300,
+html:not(.dark) .merchant-sketchbook-theme td .text-slate-300 {
   color: #4a433a !important;
 }
 
@@ -1136,6 +1200,56 @@ html.dark body,
 }
 
 /* Badge tương phản cao chuẩn cho Dark Mode */
+.dark .admin-sketchbook-theme .text-amber-300,
+.dark .admin-sketchbook-theme .text-amber-400,
+.dark .merchant-sketchbook-theme .text-amber-300,
+.dark .merchant-sketchbook-theme .text-amber-400,
+.dark .text-amber-300 {
+  color: #fcd34d !important;
+}
+
+.dark .admin-sketchbook-theme .bg-amber-500\/20,
+.dark .merchant-sketchbook-theme .bg-amber-500\/20,
+.dark .bg-amber-500\/20 {
+  background-color: rgba(245, 158, 11, 0.22) !important;
+  border-color: rgba(252, 211, 77, 0.4) !important;
+  color: #fef3c7 !important;
+}
+
+.dark .admin-sketchbook-theme .text-blue-300,
+.dark .admin-sketchbook-theme .text-blue-400,
+.dark .merchant-sketchbook-theme .text-blue-300,
+.dark .merchant-sketchbook-theme .text-blue-400,
+.dark .text-blue-300 {
+  color: #93c5fd !important;
+}
+
+.dark .admin-sketchbook-theme .bg-blue-500\/20,
+.dark .merchant-sketchbook-theme .bg-blue-500\/20,
+.dark .bg-blue-500\/20 {
+  background-color: rgba(59, 130, 246, 0.22) !important;
+  border-color: rgba(147, 197, 253, 0.4) !important;
+  color: #dbeafe !important;
+}
+
+.dark .admin-sketchbook-theme .text-rose-200,
+.dark .admin-sketchbook-theme .text-rose-300,
+.dark .admin-sketchbook-theme .text-rose-400,
+.dark .merchant-sketchbook-theme .text-rose-200,
+.dark .merchant-sketchbook-theme .text-rose-300,
+.dark .merchant-sketchbook-theme .text-rose-400,
+.dark .text-rose-300 {
+  color: #fda4af !important;
+}
+
+.dark .admin-sketchbook-theme .bg-rose-500\/20,
+.dark .merchant-sketchbook-theme .bg-rose-500\/20,
+.dark .bg-rose-500\/20 {
+  background-color: rgba(244, 63, 94, 0.22) !important;
+  border-color: rgba(253, 164, 175, 0.42) !important;
+  color: #ffe4e6 !important;
+}
+
 .dark .admin-sketchbook-theme .text-purple-300,
 .dark .admin-sketchbook-theme .text-purple-400,
 .dark .merchant-sketchbook-theme .text-purple-300,

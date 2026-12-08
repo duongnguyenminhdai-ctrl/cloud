@@ -1782,7 +1782,7 @@ export default function OrdersPage({ initialTab }) {
                                       Ghi chú: {item.note}
                                     </p>
                                   )}
-                                  <p className="text-xs text-[#EE4D2D] font-extrabold pt-0.5">
+                                  <p className="text-xs text-[#d93d1e] dark:text-[#ff7854] font-extrabold pt-0.5">
                                     {(item.price || 0).toLocaleString('vi-VN')} đ
                                   </p>
                                 </div>
@@ -1819,7 +1819,7 @@ export default function OrdersPage({ initialTab }) {
                           </span>
                           <Link
                             to={`/checkout?store=${encodeURIComponent(group.restaurantId)}`}
-                            className="text-xs font-bold text-[#EE4D2D] hover:underline shrink-0"
+                            className="text-xs font-bold text-[#c73517] dark:text-orange-300 hover:underline shrink-0"
                           >
                             Đặt riêng quán này →
                           </Link>

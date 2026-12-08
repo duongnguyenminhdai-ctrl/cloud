@@ -174,6 +174,71 @@ function sanitizeHistory(history) {
     }));
 }
 
+function buildEndpointForProvider(provider, modelName) {
+  const encodedModel = encodeURIComponent(modelName);
+  if (provider === 'vertex-v1') {
+    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodedModel}:generateContent`;
+  }
+  if (provider === 'vertex-v1beta1') {
+    return `https://aiplatform.googleapis.com/v1beta1/publishers/google/models/${encodedModel}:generateContent`;
+  }
+  return `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent`;
+}
+
+async function callGeminiOnce(endpoint, apiKey, requestPayload) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 22000);
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: requestPayload,
+      signal: controller.signal
+    });
+    const data = await resp.json().catch(() => null);
+    return { resp, data };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function discoverStudioModel(apiKey) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
+      signal: controller.signal
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json().catch(() => null);
+    const models = Array.isArray(data?.models) ? data.models : [];
+    const usable = models
+      .filter(
+        (m) =>
+          typeof m?.name === 'string' &&
+          Array.isArray(m?.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent')
+      )
+      .map((m) => m.name.replace(/^models\//, ''));
+
+    const preferred =
+      usable.find((name) => /gemini.*flash-lite/i.test(name) && !/embedding|tts|image/i.test(name)) ||
+      usable.find((name) => /gemini.*flash/i.test(name) && !/embedding|tts|image/i.test(name)) ||
+      usable.find((name) => /gemini/i.test(name) && !/embedding|tts|image/i.test(name));
+
+    return preferred || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 /**
  * POST /api/v1/restaurants/ai/chat
  * Trợ lý ảo Gemini riêng cho hệ thống FoodFast
@@ -223,10 +288,19 @@ exports.chatWithAssistant = async (req, res) => {
       { role: 'user', parts: [{ text: rawMessage }] }
     ];
 
+    const isVertexExpressKey = apiKey.startsWith('AQ.');
     const primaryModel = String(process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
     const candidateModels = Array.from(
-      new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'].filter(Boolean))
+      new Set(
+        (isVertexExpressKey
+          ? [primaryModel, 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.5-flash-lite']
+          : [primaryModel, 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash']
+        ).filter(Boolean)
+      )
     );
+    const providerOrder = isVertexExpressKey
+      ? ['vertex-v1', 'vertex-v1beta1', 'studio']
+      : ['studio'];
 
     const requestPayload = JSON.stringify({
       systemInstruction: {
@@ -243,52 +317,70 @@ exports.chatWithAssistant = async (req, res) => {
     let geminiResp = null;
     let geminiData = null;
     let activeModel = primaryModel;
+    let activeProvider = providerOrder[0];
 
-    for (let idx = 0; idx < candidateModels.length; idx += 1) {
-      activeModel = candidateModels[idx];
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        activeModel
-      )}:generateContent`;
+    outerLoop: for (let pIdx = 0; pIdx < providerOrder.length; pIdx += 1) {
+      activeProvider = providerOrder[pIdx];
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 22000);
-      try {
-        geminiResp = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey
-          },
-          body: requestPayload,
-          signal: controller.signal
-        });
-        geminiData = await geminiResp.json().catch(() => null);
-      } catch (fetchErr) {
-        const isTimeout = fetchErr.name === 'AbortError';
-        return res.status(504).json({
-          success: false,
-          message: isTimeout
-            ? 'Trợ lý FoodFast đang xử lý hơi lâu, bạn vui lòng bấm gửi lại giúp mình nhé.'
-            : 'Không thể kết nối tới dịch vụ AI lúc này. Vui lòng thử lại sau.'
-        });
-      } finally {
-        clearTimeout(timeoutId);
+      for (let idx = 0; idx < candidateModels.length; idx += 1) {
+        activeModel = candidateModels[idx];
+        const endpoint = buildEndpointForProvider(activeProvider, activeModel);
+
+        try {
+          let result = await callGeminiOnce(endpoint, apiKey, requestPayload);
+          if (result.resp && result.resp.status === 503 && process.env.NODE_ENV !== 'test') {
+            await new Promise((r) => setTimeout(r, 800));
+            result = await callGeminiOnce(endpoint, apiKey, requestPayload);
+          }
+          geminiResp = result.resp;
+          geminiData = result.data;
+        } catch (fetchErr) {
+          const isTimeout = fetchErr.name === 'AbortError';
+          return res.status(504).json({
+            success: false,
+            message: isTimeout
+              ? 'Trợ lý FoodFast đang xử lý hơi lâu, bạn vui lòng bấm gửi lại giúp mình nhé.'
+              : 'Không thể kết nối tới dịch vụ AI lúc này. Vui lòng thử lại sau.'
+          });
+        }
+
+        if (geminiResp && geminiResp.ok) break outerLoop;
+
+        const upstreamStatus = geminiResp?.status || 502;
+        console.warn(
+          `[AI Assistant] Gemini API lỗi HTTP (${activeProvider}/${activeModel}):`,
+          upstreamStatus,
+          geminiData?.error?.message || ''
+        );
+
+        // Nếu model không tồn tại (404) hoặc tạm quá tải (503) -> thử model kế tiếp
+        if ((upstreamStatus === 404 || upstreamStatus === 503) && idx < candidateModels.length - 1) {
+          continue;
+        }
+        // Nếu key AQ. bị từ chối ở provider hiện tại -> chuyển sang provider tiếp theo trong providerOrder
+        if (isVertexExpressKey && pIdx < providerOrder.length - 1 && (upstreamStatus === 400 || upstreamStatus === 401 || upstreamStatus === 403 || upstreamStatus === 404)) {
+          continue outerLoop;
+        }
+        break;
       }
+    }
 
-      if (geminiResp.ok) break;
-
-      const upstreamStatus = geminiResp.status;
-      console.warn(
-        `[AI Assistant] Gemini API lỗi HTTP (${activeModel}):`,
-        upstreamStatus,
-        geminiData?.error?.message || ''
-      );
-
-      // Nếu model cũ trả 404 (ngừng cấp cho key mới) thì tự fallback sang model kế tiếp
-      if (upstreamStatus === 404 && idx < candidateModels.length - 1) {
-        continue;
+    // Nếu mọi model tĩnh đều trả 404 trên AI Studio -> tự động hỏi ListModels lấy model hợp lệ của key đó
+    if (geminiResp && geminiResp.status === 404 && !isVertexExpressKey) {
+      const discoveredModel = await discoverStudioModel(apiKey);
+      if (discoveredModel && !candidateModels.includes(discoveredModel)) {
+        activeModel = discoveredModel;
+        activeProvider = 'studio';
+        try {
+          const result = await callGeminiOnce(
+            buildEndpointForProvider('studio', discoveredModel),
+            apiKey,
+            requestPayload
+          );
+          geminiResp = result.resp;
+          geminiData = result.data;
+        } catch {}
       }
-      break;
     }
 
     if (!geminiResp || !geminiResp.ok) {
@@ -299,6 +391,7 @@ exports.chatWithAssistant = async (req, res) => {
       if (upstreamStatus === 429) {
         return res.status(429).json({
           success: false,
+          errorCode: 'GEMINI_HTTP_429',
           message: 'Trợ lý đang nhận nhiều lượt hỏi cùng lúc, bạn thử lại sau vài giây nhé!'
         });
       }
@@ -310,11 +403,27 @@ exports.chatWithAssistant = async (req, res) => {
       ) {
         return res.status(502).json({
           success: false,
+          errorCode: `GEMINI_HTTP_${upstreamStatus}`,
           message: 'Khóa GEMINI_API_KEY trên máy chủ chưa hợp lệ hoặc chưa bật quyền Gemini API.'
+        });
+      }
+      if (/location is not supported/i.test(errMsg)) {
+        return res.status(502).json({
+          success: false,
+          errorCode: 'GEMINI_REGION_UNSUPPORTED',
+          message: 'Khu vực máy chủ hiện chưa được hỗ trợ gọi trực tiếp Gemini API.'
+        });
+      }
+      if (upstreamStatus === 404) {
+        return res.status(502).json({
+          success: false,
+          errorCode: 'GEMINI_MODEL_404',
+          message: `Model AI (${activeModel}) chưa khả dụng cho API key hiện tại. Vui lòng kiểm tra lại GEMINI_MODEL trên máy chủ.`
         });
       }
       return res.status(502).json({
         success: false,
+        errorCode: `GEMINI_HTTP_${upstreamStatus}`,
         message: 'Trợ lý AI tạm thời bận, bạn vui lòng thử lại sau ít giây nhé.'
       });
     }
@@ -331,7 +440,8 @@ exports.chatWithAssistant = async (req, res) => {
       success: true,
       data: {
         reply: safeReply,
-        model: activeModel
+        model: activeModel,
+        provider: activeProvider
       }
     });
   } catch (error) {

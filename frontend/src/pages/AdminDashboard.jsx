@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   ShieldCheck, Users, Store, Key, LogOut, Search, Filter,
@@ -10,6 +10,7 @@ import {
   Gift, Wallet, Flame, Upload, Image as ImageIcon, Loader2, Package, Zap, Bike
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import { adminApi, uploadApi, rouletteApi, deliveryApi, orderApi } from '../api/client';
 import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
 import { compressReviewImage } from '../utils/imageHelpers';
@@ -37,12 +38,12 @@ const REVIEW_STEPS = [
   { id: 2, title: 'Người đại diện & Pháp lý', shortTitle: '2. Đại diện & Pháp lý', desc: 'CCCD & Giấy phép KD' },
   { id: 3, title: 'Thông tin ngân hàng', shortTitle: '3. Ngân hàng', desc: 'Tài khoản nhận tiền' },
   { id: 4, title: 'Chi tiết quán & Giờ mở', shortTitle: '4. Chi tiết quán', desc: 'Lịch 7 ngày & Ảnh quán' },
-  { id: 5, title: 'Gói tăng trưởng', shortTitle: '5. Gói tăng trưởng', desc: 'Ưu đãi & Tiếp thị' },
-  { id: 6, title: 'Tổng quan & Xét duyệt', shortTitle: '6. Tổng quan & Duyệt', desc: 'Kiểm tra & Quyết định' },
+  { id: 5, title: 'Tổng quan & Xét duyệt', shortTitle: '5. Tổng quan & Duyệt', desc: 'Kiểm tra & Quyết định' },
 ];
 
 export default function AdminDashboard() {
   const { user, isAuthenticated, logout } = useAuth();
+  const { isDark } = useTheme();
   const navigate = useNavigate();
 
   // Active Admin Tabs: 'approvals' | 'stores' | 'users' | 'security'
@@ -80,7 +81,7 @@ export default function AdminDashboard() {
   const [storeSortOrder, setStoreSortOrder] = useState('desc');
   const [storesLoading, setStoresLoading] = useState(false);
 
-  // Modal Chi Tiết / Duyệt Quán (Xem toàn bộ 6 mục như lúc đăng ký)
+  // Modal Chi Tiết / Duyệt Quán (Xem toàn bộ 5 mục như lúc đăng ký)
   const [selectedStore, setSelectedStore] = useState(null);
   const [adminReviewStep, setAdminReviewStep] = useState(1);
   const [previewImage, setPreviewImage] = useState(null);
@@ -690,6 +691,27 @@ export default function AdminDashboard() {
   const [userSortOrder, setUserSortOrder] = useState('desc');
   const [usersLoading, setUsersLoading] = useState(false);
 
+  // Ref lưu filter mới nhất và bộ đếm tuần tự request để triệt tiêu race-condition & stale closure khi đổi tab hoặc polling 5s
+  const usersFetchSeqRef = useRef(0);
+  const usersFilterRef = useRef({
+    page: 1,
+    limit: 5,
+    view: 'active',
+    search: '',
+    role: 'ALL',
+    sortBy: 'createdAt',
+    sortOrder: 'desc'
+  });
+  usersFilterRef.current = {
+    page: userPage,
+    limit: userLimit,
+    view: userViewTab,
+    search: userSearch,
+    role: userRoleFilter,
+    sortBy: userSortBy,
+    sortOrder: userSortOrder
+  };
+
   // Modal Khóa tài khoản (ngày / tháng / năm / vô thời hạn + lý do & comment)
   const [showLockUserModal, setShowLockUserModal] = useState(false);
   const [lockTargetUser, setLockTargetUser] = useState(null);
@@ -745,33 +767,73 @@ export default function AdminDashboard() {
     isActive: true,
   });
 
-  const fetchUsers = async ({ silent = false } = {}) => {
+  const fetchUsers = async ({ silent = false, ...overrides } = {}) => {
+    const seq = ++usersFetchSeqRef.current;
+    const latest = { ...usersFilterRef.current, ...overrides };
     if (!silent) setUsersLoading(true);
     try {
       const params = {
-        page: userPage,
-        limit: userLimit,
-        view: userViewTab,
-        search: userSearch || undefined,
-        role: userRoleFilter !== 'ALL' ? userRoleFilter : undefined,
-        sortBy: userSortBy,
-        sortOrder: userSortOrder,
+        page: latest.page,
+        limit: latest.limit,
+        view: latest.view,
+        search: latest.search?.trim() ? latest.search.trim() : undefined,
+        role: latest.role !== 'ALL' ? latest.role : undefined,
+        sortBy: latest.sortBy,
+        sortOrder: latest.sortOrder,
       };
       const res = await adminApi.getUsers(params);
+      // Bỏ qua response cũ nếu Admin đã bấm đổi tab / đổi bộ lọc mới hơn
+      if (seq !== usersFetchSeqRef.current) return;
       if (res.data?.success) {
-        setUsers(res.data.data);
-        setUserTotal(res.data.pagination.total);
+        const list = Array.isArray(res.data.data) ? res.data.data : [];
+        const total = Number(res.data.pagination?.total ?? list.length) || 0;
+        const totalPages = Math.max(1, Math.ceil(total / Math.max(1, latest.limit)));
+
+        // Nếu vừa xóa/khóa dòng cuối của trang > 1, tự lùi về trang hợp lệ gần nhất
+        if (list.length === 0 && total > 0 && latest.page > totalPages) {
+          setUserPage(totalPages);
+          return;
+        }
+
+        setUsers(list);
+        setUserTotal(total);
         if (res.data.counts) {
-          setUserCounts(res.data.counts);
+          setUserCounts({
+            active: Number(res.data.counts.active) || 0,
+            locked: Number(res.data.counts.locked) || 0,
+            deleted: Number(res.data.counts.deleted) || 0
+          });
         }
       }
     } catch (err) {
+      if (seq !== usersFetchSeqRef.current) return;
       if (!silent) {
         showNotif('error', err.response?.data?.message || err.message || 'Lỗi tải danh sách tài khoản');
       }
     } finally {
-      if (!silent) setUsersLoading(false);
+      if (seq === usersFetchSeqRef.current) {
+        setUsersLoading(false);
+      }
     }
+  };
+
+  const handleSwitchUserViewTab = (nextView) => {
+    if (nextView === userViewTab) {
+      fetchUsers();
+      return;
+    }
+    // Hủy mọi request cũ đang bay & xóa sạch bảng cũ ngay lập tức để không bao giờ nháy nhầm dữ liệu tab khác
+    usersFetchSeqRef.current += 1;
+    usersFilterRef.current = {
+      ...usersFilterRef.current,
+      view: nextView,
+      page: 1
+    };
+    setUsers([]);
+    setUserTotal(0);
+    setUsersLoading(true);
+    setUserViewTab(nextView);
+    setUserPage(1);
   };
 
   useEffect(() => {
@@ -786,8 +848,9 @@ export default function AdminDashboard() {
 
   const handleSearchUsers = (e) => {
     e.preventDefault();
+    usersFilterRef.current = { ...usersFilterRef.current, page: 1, search: userSearch };
     setUserPage(1);
-    fetchUsers();
+    fetchUsers({ page: 1, search: userSearch });
   };
 
   const computeLockPreviewDate = (unit, val) => {
@@ -1089,7 +1152,7 @@ export default function AdminDashboard() {
       }
     });
     return () => unsubscribe();
-  }, [isAuthenticated, user?.role, activeTab, storePage, storeLimit, storeSearch, storeStatusFilter, storeSortBy, storeSortOrder, userPage, userLimit, userSearch, userRoleFilter, userSortBy, userSortOrder, voucherPage, voucherLimit, voucherSearch, voucherIssuerFilter, voucherStatusFilter, voucherCityFilter, voucherSortBy, voucherSortOrder]);
+  }, [isAuthenticated, user?.role, activeTab, storePage, storeLimit, storeSearch, storeStatusFilter, storeSortBy, storeSortOrder, userViewTab, userPage, userLimit, userSearch, userRoleFilter, userSortBy, userSortOrder, voucherPage, voucherLimit, voucherSearch, voucherIssuerFilter, voucherStatusFilter, voucherCityFilter, voucherSortBy, voucherSortOrder]);
 
   const handleSearchVouchers = (e) => {
     e.preventDefault();
@@ -1409,8 +1472,10 @@ export default function AdminDashboard() {
                             <strong className="text-slate-300">{st.bankName || 'N/A'}</strong>
                           </div>
                           <div>
-                            <span className="text-slate-500">Gói:</span>{' '}
-                            <strong className="text-orange-400">{st.growthPackage || 'FREE'}</strong>
+                            <span className="text-slate-500">Danh nghĩa:</span>{' '}
+                            <strong className="text-orange-400">
+                              {st.merchantType === 'ENTERPRISE' ? 'Doanh nghiệp' : st.merchantType === 'HOUSEHOLD' ? 'Hộ kinh doanh' : 'Cá nhân'}
+                            </strong>
                           </div>
                         </div>
                       </div>
@@ -1423,7 +1488,7 @@ export default function AdminDashboard() {
                           }}
                           className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-semibold text-slate-200 transition-colors flex items-center gap-1.5"
                         >
-                          <FileText className="w-3.5 h-3.5 text-orange-400" /> Xem hồ sơ 6 mục
+                          <FileText className="w-3.5 h-3.5 text-orange-400" /> Xem hồ sơ 5 mục
                         </button>
                         <button
                           onClick={() => {
@@ -1458,7 +1523,7 @@ export default function AdminDashboard() {
                 setStorePage(1);
               }}
               itemLabel="hồ sơ"
-              theme="dark"
+              theme={isDark ? 'dark' : 'light'}
               onPageChange={(p) => setStorePage(p)}
               className="mt-4"
             />
@@ -1645,7 +1710,7 @@ export default function AdminDashboard() {
                                 setAdminReviewStep(1);
                               }}
                               className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-700 transition-colors"
-                              title="Xem chi tiết hồ sơ 6 mục"
+                              title="Xem chi tiết hồ sơ 5 mục"
                             >
                               <Eye className="w-4 h-4" />
                             </button>
@@ -1711,7 +1776,7 @@ export default function AdminDashboard() {
                     setStorePage(1);
                   }}
                   itemLabel="quán ăn"
-                  theme="dark"
+                  theme={isDark ? 'dark' : 'light'}
                   onPageChange={(p) => setStorePage(p)}
                 />
               </div>
@@ -1722,23 +1787,56 @@ export default function AdminDashboard() {
         {/* ================================================================= */}
         {/* TAB 3: QUẢN LÝ DANH SÁCH TÀI KHOẢN (USER MANAGEMENT) */}
         {/* ================================================================= */}
-        {activeTab === 'users' && (
-          <div className="space-y-6">
+        {activeTab === 'users' && (() => {
+          // Lọc phòng vệ theo đúng trạng thái thực tế của từng tài khoản để không bao giờ hiển thị nhầm tab
+          const visibleUsers = (users || []).filter((u) => {
+            const isDeleted = Boolean(u.deletedAt);
+            if (userViewTab === 'deleted') return isDeleted;
+            if (userViewTab === 'locked') return !isDeleted && u.isActive === false;
+            return !isDeleted && u.isActive !== false;
+          });
+
+          return (
+          <div className="space-y-5">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div>
-                <h2 className="text-xl font-bold text-white">Quản lý danh sách tài khoản</h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Đang hoạt động: <strong className="text-emerald-400">{userCounts.active}</strong> • Đang bị khóa:{' '}
-                  <strong className="text-amber-400">{userCounts.locked}</strong> • Đã xóa (chờ 7 ngày):{' '}
-                  <strong className="text-rose-400">{userCounts.deleted}</strong>
-                </p>
+                <h2 className="text-xl font-bold text-[#2b2721] dark:text-[#ede6d8]">Quản lý danh sách tài khoản</h2>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#2b2721]/70 dark:text-[#ede6d8]/70 mt-1">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                    Đang hoạt động: <strong className="text-emerald-700 dark:text-emerald-400">{userCounts.active}</strong>
+                  </span>
+                  <span className="opacity-40">•</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-amber-500" />
+                    Đang bị khóa: <strong className="text-amber-700 dark:text-amber-400">{userCounts.locked}</strong>
+                  </span>
+                  <span className="opacity-40">•</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-rose-500" />
+                    Đã xóa (chờ 7 ngày): <strong className="text-rose-700 dark:text-rose-400">{userCounts.deleted}</strong>
+                  </span>
+                </div>
               </div>
-              <button
-                onClick={handleOpenCreateUser}
-                className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold shadow-md shadow-orange-600/20 flex items-center gap-1.5 transition-all"
-              >
-                <Plus className="w-4 h-4" /> Thêm tài khoản mới
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => fetchUsers()}
+                  disabled={usersLoading}
+                  className="px-3.5 py-2 rounded-xl bg-[#fffdfa] dark:bg-[#24201b] hover:bg-[#f2ece1] dark:hover:bg-[#2e2822] text-[#2b2721] dark:text-[#ede6d8] border border-[rgba(43,39,33,0.16)] dark:border-[rgba(240,234,224,0.14)] text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
+                  title="Tải lại danh sách tài khoản"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${usersLoading ? 'animate-spin text-orange-500' : ''}`} />
+                  <span>Làm mới</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenCreateUser}
+                  className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold shadow-md shadow-orange-600/20 flex items-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" /> Thêm tài khoản mới
+                </button>
+              </div>
             </div>
 
             {/* Cấu hình Bảo mật: Bật/Tắt xác minh số điện thoại SMS OTP */}
@@ -1783,7 +1881,7 @@ export default function AdminDashboard() {
                   onClick={handleTogglePhoneVerification}
                   title={phoneVerifConfig.required ? 'Nhấn để tắt xác minh SĐT (chế độ kiểm thử)' : 'Nhấn để bật bắt buộc xác minh SĐT'}
                   aria-label="Chuyển đổi trạng thái xác minh số điện thoại"
-                  className={`relative inline-flex h-7 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-[#9a6a3e]/50 ${phoneVerifConfig.required ? 'bg-[#9a6a3e]' : 'bg-[#d8cfbe]'
+                  className={`relative inline-flex h-7 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-[#9a6a3e]/50 ${phoneVerifConfig.required ? 'bg-[#9a6a3e]' : 'bg-[#d8cfbe] dark:bg-stone-700'
                     } ${togglingPhoneVerif || phoneVerifConfig.loading ? 'opacity-60 cursor-not-allowed' : ''}`}
                 >
                   <span
@@ -1795,7 +1893,7 @@ export default function AdminDashboard() {
                     ) : phoneVerifConfig.required ? (
                       <Check className="w-3.5 h-3.5 text-orange-600" />
                     ) : (
-                      <X className="w-3.5 h-3.5 text-slate-400" />
+                      <X className="w-3.5 h-3.5 text-slate-500" />
                     )}
                   </span>
                 </button>
@@ -1806,54 +1904,75 @@ export default function AdminDashboard() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setUserViewTab('active');
-                  setUserPage(1);
-                }}
+                onClick={() => handleSwitchUserViewTab('active')}
                 className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition cursor-pointer ${
                   userViewTab === 'active'
-                    ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/50 shadow-sm'
-                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-400 dark:border-emerald-500/50 shadow-sm'
+                    : 'bg-[#fffdfa] dark:bg-[#24201b] text-[#2b2721]/75 dark:text-[#ede6d8]/75 border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] hover:border-emerald-400/70 dark:hover:border-emerald-500/40 hover:text-emerald-800 dark:hover:text-emerald-300'
                 }`}
               >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Đang hoạt động ({userCounts.active})</span>
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Đang hoạt động</span>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  userViewTab === 'active'
+                    ? 'bg-emerald-600/15 dark:bg-emerald-400/20 text-emerald-900 dark:text-emerald-200'
+                    : 'bg-[#f2ece1] dark:bg-stone-800 text-[#2b2721]/75 dark:text-[#ede6d8]/75'
+                }`}>
+                  {userCounts.active}
+                </span>
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setUserViewTab('locked');
-                  setUserPage(1);
-                }}
+                onClick={() => handleSwitchUserViewTab('locked')}
                 className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition cursor-pointer ${
                   userViewTab === 'locked'
-                    ? 'bg-amber-600/20 text-amber-300 border-amber-500/50 shadow-sm'
-                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
+                    ? 'bg-amber-50 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300 border-amber-400 dark:border-amber-500/50 shadow-sm'
+                    : 'bg-[#fffdfa] dark:bg-[#24201b] text-[#2b2721]/75 dark:text-[#ede6d8]/75 border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] hover:border-amber-400/70 dark:hover:border-amber-500/40 hover:text-amber-900 dark:hover:text-amber-300'
                 }`}
               >
-                <Lock className="w-3.5 h-3.5" />
-                <span>Tài khoản bị khóa ({userCounts.locked})</span>
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Tài khoản bị khóa</span>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  userViewTab === 'locked'
+                    ? 'bg-amber-600/15 dark:bg-amber-400/20 text-amber-950 dark:text-amber-200'
+                    : 'bg-[#f2ece1] dark:bg-stone-800 text-[#2b2721]/75 dark:text-[#ede6d8]/75'
+                }`}>
+                  {userCounts.locked}
+                </span>
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setUserViewTab('deleted');
-                  setUserPage(1);
-                }}
+                onClick={() => handleSwitchUserViewTab('deleted')}
                 className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition cursor-pointer ${
                   userViewTab === 'deleted'
-                    ? 'bg-rose-600/20 text-rose-300 border-rose-500/50 shadow-sm'
-                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
+                    ? 'bg-rose-50 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200 border-rose-400 dark:border-rose-500/50 shadow-sm'
+                    : 'bg-[#fffdfa] dark:bg-[#24201b] text-[#2b2721]/75 dark:text-[#ede6d8]/75 border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] hover:border-rose-400/70 dark:hover:border-rose-500/40 hover:text-rose-800 dark:hover:text-rose-200'
                 }`}
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Tài khoản đã xóa — Khôi phục 7 ngày ({userCounts.deleted})</span>
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Tài khoản đã xóa — Khôi phục 7 ngày</span>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  userViewTab === 'deleted'
+                    ? 'bg-rose-600/15 dark:bg-rose-400/20 text-rose-900 dark:text-rose-100'
+                    : 'bg-[#f2ece1] dark:bg-stone-800 text-[#2b2721]/75 dark:text-[#ede6d8]/75'
+                }`}>
+                  {userCounts.deleted}
+                </span>
               </button>
             </div>
 
+            {userViewTab === 'locked' && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-500/40 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-2.5 leading-relaxed">
+                <Lock className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Danh sách các tài khoản đang bị tạm khóa hoặc khóa vô thời hạn. Tài khoản khóa có thời hạn sẽ <strong>tự động mở khóa</strong> khi hết hạn, hoặc Admin có thể bấm <strong>Mở khóa</strong> ngay lập tức.
+                </span>
+              </div>
+            )}
+
             {userViewTab === 'deleted' && (
-              <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs flex items-start gap-2.5">
-                <Clock className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/35 border border-rose-300 dark:border-rose-500/40 text-rose-950 dark:text-rose-200 text-xs flex items-start gap-2.5 leading-relaxed">
+                <Clock className="w-4 h-4 text-rose-700 dark:text-rose-400 shrink-0 mt-0.5" />
                 <span>
                   Các tài khoản trong danh sách này được giữ tối đa <strong>7 ngày</strong> để Admin khôi phục nếu lỡ xóa nhầm (kèm cửa hàng liên kết). Quá 7 ngày hệ thống sẽ tự động xóa vĩnh viễn khỏi database.
                 </span>
@@ -1861,21 +1980,21 @@ export default function AdminDashboard() {
             )}
 
             {/* User Search & Filter */}
-            <div className="p-4 rounded-2xl bg-slate-800 border border-slate-700 flex flex-col sm:flex-row items-center gap-3">
+            <div className="p-4 rounded-2xl bg-[#fffdfa]/95 dark:bg-[#1e1b18] border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] shadow-xs flex flex-col sm:flex-row items-center gap-3">
               <form onSubmit={handleSearchUsers} className="flex-1 w-full flex items-center gap-2">
                 <div className="relative flex-1">
-                  <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#2b2721]/45 dark:text-[#ede6d8]/45" />
                   <input
                     type="text"
                     value={userSearch}
                     onChange={(e) => setUserSearch(e.target.value)}
                     placeholder="Tìm theo tên, email, số điện thoại..."
-                    className="w-full pl-10 pr-4 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-orange-500"
+                    className="w-full pl-10 pr-4 py-2 bg-[#fffdfa] dark:bg-[#1a1714] border border-[rgba(43,39,33,0.18)] dark:border-[rgba(240,234,224,0.16)] rounded-xl text-xs text-[#2b2721] dark:text-[#ede6d8] placeholder:text-[#2b2721]/45 dark:placeholder:text-[#ede6d8]/45 focus:outline-none focus:border-orange-500"
                   />
                 </div>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-bold text-slate-200"
+                  className="px-4 py-2 rounded-xl bg-[#f2ece1] dark:bg-[#2a241e] hover:bg-[#e7decb] dark:hover:bg-[#352d25] border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.14)] text-xs font-bold text-[#2b2721] dark:text-[#ede6d8] transition-colors cursor-pointer shrink-0"
                 >
                   Tìm kiếm
                 </button>
@@ -1888,7 +2007,7 @@ export default function AdminDashboard() {
                     setUserRoleFilter(e.target.value);
                     setUserPage(1);
                   }}
-                  className="px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-slate-200 focus:outline-none"
+                  className="px-3 py-2 bg-[#fffdfa] dark:bg-[#1a1714] border border-[rgba(43,39,33,0.18)] dark:border-[rgba(240,234,224,0.16)] rounded-xl text-xs text-[#2b2721] dark:text-[#ede6d8] focus:outline-none"
                 >
                   <option value="ALL">Tất cả vai trò</option>
                   <option value="USER">USER (Người dùng / Chủ quán)</option>
@@ -1902,7 +2021,7 @@ export default function AdminDashboard() {
                     setUserSortBy(f);
                     setUserSortOrder(o);
                   }}
-                  className="px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-slate-200 focus:outline-none"
+                  className="px-3 py-2 bg-[#fffdfa] dark:bg-[#1a1714] border border-[rgba(43,39,33,0.18)] dark:border-[rgba(240,234,224,0.16)] rounded-xl text-xs text-[#2b2721] dark:text-[#ede6d8] focus:outline-none"
                 >
                   <option value="createdAt:desc">Mới tạo nhất</option>
                   <option value="createdAt:asc">Cũ nhất</option>
@@ -1913,30 +2032,72 @@ export default function AdminDashboard() {
             </div>
 
             {/* Users Table */}
-            <div className="rounded-2xl bg-slate-800 border border-slate-700 overflow-hidden shadow-lg">
+            <div className="rounded-2xl bg-[#fffdfa]/95 dark:bg-[#1e1b18] border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] overflow-hidden shadow-md">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-900/60 border-b border-slate-700 text-slate-400 font-bold uppercase tracking-wider">
+                  <thead className="bg-[#f2ece1] dark:bg-[#24201b] border-b border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] text-[#2b2721]/80 dark:text-[#ede6d8]/80 font-bold uppercase tracking-wider">
                     <tr>
-                      <th className="py-3 px-4">Người dùng</th>
-                      <th className="py-3 px-4">Vai trò (Role)</th>
-                      <th className="py-3 px-4">Cửa hàng</th>
-                      <th className="py-3 px-4">Trạng thái</th>
-                      <th className="py-3 px-4 text-right">Thao tác</th>
+                      <th className="py-3.5 px-4">Người dùng</th>
+                      <th className="py-3.5 px-4">Vai trò (Role)</th>
+                      <th className="py-3.5 px-4">Cửa hàng</th>
+                      <th className="py-3.5 px-4">Trạng thái</th>
+                      <th className="py-3.5 px-4 text-right">Thao tác</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-700/60">
-                    {users.length === 0 ? (
+                  <tbody className="divide-y divide-[rgba(43,39,33,0.08)] dark:divide-[rgba(240,234,224,0.08)]">
+                    {usersLoading && visibleUsers.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="py-10 text-center text-slate-400 text-xs">
-                          {userViewTab === 'locked'
-                            ? 'Hiện không có tài khoản nào đang bị khóa.'
-                            : userViewTab === 'deleted'
-                            ? 'Thùng rác trống — chưa có tài khoản nào bị xóa trong 7 ngày qua.'
-                            : 'Không tìm thấy tài khoản phù hợp.'}
+                        <td colSpan={5} className="py-12 text-center text-[#2b2721]/65 dark:text-[#ede6d8]/65 text-xs">
+                          <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-orange-500" />
+                          <span>
+                            {userViewTab === 'deleted'
+                              ? 'Đang tải danh sách tài khoản đã xóa...'
+                              : userViewTab === 'locked'
+                              ? 'Đang tải danh sách tài khoản bị khóa...'
+                              : 'Đang tải danh sách tài khoản...'}
+                          </span>
                         </td>
                       </tr>
-                    ) : users.map((u) => {
+                    ) : visibleUsers.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-12 text-center text-[#2b2721]/65 dark:text-[#ede6d8]/65 text-xs">
+                          <div className="flex flex-col items-center justify-center gap-1.5">
+                            {userViewTab === 'locked' ? (
+                              <>
+                                <Lock className="w-6 h-6 text-amber-600/70 dark:text-amber-400/70 mb-0.5" />
+                                <p className="font-semibold text-[#2b2721] dark:text-[#ede6d8]">Hiện không có tài khoản nào đang bị khóa.</p>
+                                <p className="text-[11px] opacity-75">Khi Admin khóa tài khoản, hồ sơ sẽ xuất hiện tại đây kèm thời hạn mở khóa.</p>
+                              </>
+                            ) : userViewTab === 'deleted' ? (
+                              <>
+                                <Trash2 className="w-6 h-6 text-rose-600/70 dark:text-rose-400/70 mb-0.5" />
+                                <p className="font-semibold text-[#2b2721] dark:text-[#ede6d8]">Thùng rác trống — chưa có tài khoản nào bị xóa trong 7 ngày qua.</p>
+                                <p className="text-[11px] opacity-75">Các tài khoản bị xóa mềm sẽ được lưu tại đây 7 ngày để khôi phục nếu cần.</p>
+                              </>
+                            ) : (
+                              <>
+                                <Users className="w-6 h-6 text-[#2b2721]/40 dark:text-[#ede6d8]/40 mb-0.5" />
+                                <p className="font-semibold text-[#2b2721] dark:text-[#ede6d8]">Không tìm thấy tài khoản phù hợp.</p>
+                                {(userSearch || userRoleFilter !== 'ALL') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setUserSearch('');
+                                      setUserRoleFilter('ALL');
+                                      setUserPage(1);
+                                      fetchUsers({ page: 1, search: '', role: 'ALL' });
+                                    }}
+                                    className="mt-1 px-3 py-1 rounded-lg bg-orange-50 dark:bg-orange-500/20 text-orange-700 dark:text-orange-300 border border-orange-300 dark:border-orange-500/40 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Xóa bộ lọc tìm kiếm
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ) : visibleUsers.map((u) => {
                       const linkedStore =
                         u.linkedStore ||
                         (stores || []).find(
@@ -1946,111 +2107,113 @@ export default function AdminDashboard() {
                         );
                       const storePhone = linkedStore?.phone || linkedStore?.repPhone || '';
                       const displayPhone = u.phone || storePhone || '';
+                      const isDeletedUser = Boolean(u.deletedAt);
+                      const isLockedUser = !isDeletedUser && u.isActive === false;
 
                       return (
-                        <tr key={u._id} className="hover:bg-slate-700/30 transition-colors">
-                          <td className="py-3 px-4">
-                            <div className="font-bold text-white">{u.name}</div>
-                            <div className="text-[11px] text-slate-400">{u.email}</div>
+                        <tr key={u._id} className="hover:bg-[#f2ece1]/55 dark:hover:bg-[#2d261e]/45 transition-colors">
+                          <td className="py-3.5 px-4">
+                            <div className="font-bold text-[#2b2721] dark:text-[#ede6d8]">{u.name}</div>
+                            <div className="text-[11px] text-[#2b2721]/65 dark:text-[#ede6d8]/65">{u.email}</div>
                             {displayPhone ? (
-                              <div className="text-[11px] text-slate-300 flex items-center gap-1.5 mt-0.5 font-mono flex-wrap">
-                                <Phone className="w-3 h-3 text-orange-400 shrink-0" />
+                              <div className="text-[11px] text-[#2b2721]/80 dark:text-[#ede6d8]/80 flex items-center gap-1.5 mt-0.5 font-mono flex-wrap">
+                                <Phone className="w-3 h-3 text-orange-600 dark:text-orange-400 shrink-0" />
                                 <span className="font-semibold">{displayPhone}</span>
                                 {u.phoneVerified && (
-                                  <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-sans font-bold">
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/35 font-sans font-bold">
                                     ✓ SMS
                                   </span>
                                 )}
                                 {!u.phone && storePhone && (
-                                  <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-orange-500/20 text-orange-300 border border-orange-500/30 font-sans">
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-orange-100 dark:bg-orange-500/20 text-orange-800 dark:text-orange-300 border border-orange-300 dark:border-orange-500/35 font-sans">
                                     SĐT Quán liên kết
                                   </span>
                                 )}
                               </div>
                             ) : (
-                              <div className="text-[10px] text-slate-500 italic mt-0.5">Chưa cập nhật SĐT</div>
+                              <div className="text-[10px] text-[#2b2721]/45 dark:text-[#ede6d8]/45 italic mt-0.5">Chưa cập nhật SĐT</div>
                             )}
                           </td>
-                          <td className="py-3 px-4">
+                          <td className="py-3.5 px-4">
                             {u.role === 'ADMIN' ? (
-                              <span className="px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 font-bold border border-red-500/30 text-[10px]">
+                              <span className="px-2.5 py-0.5 rounded-full bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 font-bold border border-rose-300 dark:border-rose-500/40 text-[10px]">
                                 ADMIN
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 font-bold border border-blue-500/30 text-[10px]">
+                              <span className="px-2.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 font-bold border border-blue-300 dark:border-blue-500/40 text-[10px]">
                                 USER
                               </span>
                             )}
                           </td>
-                          <td className="py-3 px-4">
+                          <td className="py-3.5 px-4">
                             {linkedStore ? (
                               <div>
-                                <div className="text-emerald-400 font-bold flex items-center gap-1">
-                                  <Store className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                <div className="text-emerald-700 dark:text-emerald-400 font-bold flex items-center gap-1">
+                                  <Store className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                                   <span className="truncate max-w-[180px]">{linkedStore.name}</span>
                                 </div>
                                 {storePhone && (
-                                  <div className="text-[10px] text-slate-400 font-mono flex items-center gap-1 mt-0.5">
-                                    <Phone className="w-2.5 h-2.5 text-slate-500 shrink-0" /> {storePhone}
+                                  <div className="text-[10px] text-[#2b2721]/65 dark:text-[#ede6d8]/65 font-mono flex items-center gap-1 mt-0.5">
+                                    <Phone className="w-2.5 h-2.5 opacity-60 shrink-0" /> {storePhone}
                                   </div>
                                 )}
                               </div>
                             ) : u.has_store ? (
-                              <span className="text-emerald-400 font-bold">✓ Đã có quán</span>
+                              <span className="text-emerald-700 dark:text-emerald-400 font-bold">✓ Đã có quán</span>
                             ) : (
-                              <span className="text-slate-500">Chưa tạo quán</span>
+                              <span className="text-[#2b2721]/50 dark:text-[#ede6d8]/50">Chưa tạo quán</span>
                             )}
                           </td>
-                          <td className="py-3 px-4">
-                            {userViewTab === 'deleted' || u.deletedAt ? (
+                          <td className="py-3.5 px-4">
+                            {isDeletedUser ? (
                               <div className="space-y-1">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-rose-500/20 text-rose-300 border-rose-500/30">
-                                  <Trash2 className="w-3 h-3" /> Đã xóa • {formatPurgeCountdown(u.purgeAt)}
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-500/40">
+                                  <Trash2 className="w-3 h-3 shrink-0" /> Đã xóa • {formatPurgeCountdown(u.purgeAt)}
                                 </span>
                                 {u.deletedAt && (
-                                  <div className="text-[10px] text-slate-400">
+                                  <div className="text-[10px] text-[#2b2721]/70 dark:text-[#ede6d8]/70">
                                     Xóa lúc: {new Date(u.deletedAt).toLocaleString('vi-VN')}
                                   </div>
                                 )}
                                 {u.purgeAt && (
-                                  <div className="text-[10px] text-rose-300/80">
+                                  <div className="text-[10px] font-medium text-rose-700 dark:text-rose-300">
                                     Xóa vĩnh viễn: {new Date(u.purgeAt).toLocaleString('vi-VN')}
                                   </div>
                                 )}
                               </div>
-                            ) : u.isActive === false ? (
-                              <div className="space-y-1 max-w-[260px]">
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/20 text-amber-300 border-amber-500/30">
-                                  <Lock className="w-3 h-3" /> Bị khóa ({u.lockIsPermanent || !u.lockedUntil ? 'Vô thời hạn' : u.lockDurationLabel || 'Có thời hạn'})
+                            ) : isLockedUser ? (
+                              <div className="space-y-1 max-w-[270px]">
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-500/40">
+                                  <Lock className="w-3 h-3 shrink-0" /> Bị khóa ({u.lockIsPermanent || !u.lockedUntil ? 'Vô thời hạn' : u.lockDurationLabel || 'Có thời hạn'})
                                 </span>
                                 {u.lockedUntil && !u.lockIsPermanent && (
-                                  <div className="text-[10px] text-amber-200/80">
+                                  <div className="text-[10px] font-medium text-amber-800 dark:text-amber-300">
                                     Mở lại lúc: {new Date(u.lockedUntil).toLocaleString('vi-VN')}
                                   </div>
                                 )}
                                 {(u.lockReason || u.lockComment) && (
-                                  <div className="text-[10px] text-slate-300 leading-relaxed">
-                                    <span className="text-slate-400 font-semibold">Lý do:</span> {u.lockReason}
+                                  <div className="text-[10px] text-[#2b2721]/80 dark:text-[#ede6d8]/80 leading-relaxed">
+                                    <span className="font-bold text-[#2b2721] dark:text-[#ede6d8]">Lý do:</span> {u.lockReason}
                                     {u.lockComment && u.lockComment !== u.lockReason && (
-                                      <span className="block text-slate-400 italic mt-0.5">“{u.lockComment}”</span>
+                                      <span className="block opacity-75 italic mt-0.5">“{u.lockComment}”</span>
                                     )}
                                   </div>
                                 )}
                               </div>
                             ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-500/20 text-emerald-400 border-emerald-500/30">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/40">
                                 ● Đang hoạt động
                               </span>
                             )}
                           </td>
-                          <td className="py-3 px-4 text-right">
+                          <td className="py-3.5 px-4 text-right">
                             <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                              {userViewTab === 'deleted' || u.deletedAt ? (
+                              {isDeletedUser ? (
                                 <>
                                   <button
                                     type="button"
                                     onClick={() => handleRestoreUser(u)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-100 dark:bg-emerald-600/25 hover:bg-emerald-600 dark:hover:bg-emerald-600 text-emerald-900 dark:text-emerald-200 hover:text-white border border-emerald-400 dark:border-emerald-500/45 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                                     title="Khôi phục tài khoản & cửa hàng liên kết"
                                   >
                                     <RotateCcw className="w-3.5 h-3.5" /> Khôi phục
@@ -2059,7 +2222,7 @@ export default function AdminDashboard() {
                                     type="button"
                                     disabled={u._id === user?.id}
                                     onClick={() => handleDeleteUser(u._id, u.email, linkedStore?.name || '', { permanent: true })}
-                                    className="px-2.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer disabled:opacity-20"
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-100 dark:bg-rose-600/25 hover:bg-rose-600 dark:hover:bg-rose-600 text-rose-800 dark:text-rose-200 hover:text-white border border-rose-400 dark:border-rose-500/45 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer disabled:opacity-25"
                                     title="Xóa vĩnh viễn khỏi database"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" /> Xóa vĩnh viễn
@@ -2070,17 +2233,17 @@ export default function AdminDashboard() {
                                   <button
                                     type="button"
                                     onClick={() => handleOpenEditUser(u)}
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-orange-400 hover:bg-slate-700 cursor-pointer"
+                                    className="p-1.5 rounded-lg text-[#2b2721]/70 dark:text-[#ede6d8]/70 hover:text-orange-700 dark:hover:text-orange-400 hover:bg-orange-100/80 dark:hover:bg-orange-500/15 cursor-pointer transition-colors"
                                     title="Sửa tài khoản"
                                   >
                                     <Edit className="w-4 h-4" />
                                   </button>
-                                  {u.isActive !== false ? (
+                                  {!isLockedUser ? (
                                     <button
                                       type="button"
                                       disabled={u._id === user?.id}
                                       onClick={() => handleOpenLockUserModal(u)}
-                                      className="p-1.5 rounded-lg text-slate-400 hover:text-amber-400 hover:bg-amber-500/10 disabled:opacity-20 cursor-pointer"
+                                      className="p-1.5 rounded-lg text-[#2b2721]/70 dark:text-[#ede6d8]/70 hover:text-amber-800 dark:hover:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-500/15 disabled:opacity-25 cursor-pointer transition-colors"
                                       title="Khóa tài khoản (chọn thời hạn & lý do)"
                                     >
                                       <Lock className="w-4 h-4" />
@@ -2089,7 +2252,7 @@ export default function AdminDashboard() {
                                     <button
                                       type="button"
                                       onClick={() => handleUnlockUser(u)}
-                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-100 dark:bg-emerald-600/25 hover:bg-emerald-600 dark:hover:bg-emerald-600 text-emerald-900 dark:text-emerald-200 hover:text-white border border-emerald-400 dark:border-emerald-500/45 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                                       title="Mở khóa tài khoản ngay"
                                     >
                                       <Unlock className="w-3.5 h-3.5" /> Mở khóa
@@ -2099,7 +2262,7 @@ export default function AdminDashboard() {
                                     type="button"
                                     disabled={u._id === user?.id}
                                     onClick={() => handleDeleteUser(u._id, u.email, linkedStore?.name || '')}
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-700 disabled:opacity-20 cursor-pointer"
+                                    className="p-1.5 rounded-lg text-[#2b2721]/70 dark:text-[#ede6d8]/70 hover:text-rose-700 dark:hover:text-rose-400 hover:bg-rose-100/80 dark:hover:bg-rose-500/15 disabled:opacity-25 cursor-pointer transition-colors"
                                     title="Xóa tài khoản (lưu 7 ngày để khôi phục)"
                                   >
                                     <Trash2 className="w-4 h-4" />
@@ -2116,25 +2279,28 @@ export default function AdminDashboard() {
               </div>
 
               {/* User Pagination (Tab 3) */}
-              <div className="p-4 border-t border-slate-700">
-                <Pagination
-                  currentPage={userPage}
-                  totalPages={Math.ceil(userTotal / userLimit) || 1}
-                  totalItems={userTotal}
-                  pageSize={userLimit}
-                  pageSizeOptions={[5, 10, 20, 50]}
-                  onPageSizeChange={(lim) => {
-                    setUserLimit(lim);
-                    setUserPage(1);
-                  }}
-                  itemLabel="tài khoản"
-                  theme="dark"
-                  onPageChange={(p) => setUserPage(p)}
-                />
-              </div>
+              {userTotal > 0 && (
+                <div className="px-4 pb-4 border-t border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)]">
+                  <Pagination
+                    currentPage={userPage}
+                    totalPages={Math.ceil(userTotal / userLimit) || 1}
+                    totalItems={userTotal}
+                    pageSize={userLimit}
+                    pageSizeOptions={[5, 10, 20, 50]}
+                    onPageSizeChange={(lim) => {
+                      setUserLimit(lim);
+                      setUserPage(1);
+                    }}
+                    itemLabel="tài khoản"
+                    theme={isDark ? 'dark' : 'light'}
+                    onPageChange={(p) => setUserPage(p)}
+                  />
+                </div>
+              )}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* ================================================================= */}
         {/* TAB 4: QUẢN LÝ VOUCHER & MÃ GIẢM GIÁ (ADMIN VOUCHER PORTAL) */}
@@ -2468,7 +2634,7 @@ export default function AdminDashboard() {
                     setVoucherPage(1);
                   }}
                   itemLabel="mã giảm giá"
-                  theme="dark"
+                  theme={isDark ? 'dark' : 'light'}
                   onPageChange={(p) => setVoucherPage(p)}
                 />
               </div>
@@ -2916,7 +3082,7 @@ export default function AdminDashboard() {
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleDispatchDeliveryAction(oid, 'cancel')}
-                              className="px-3 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-xs font-bold cursor-pointer disabled:opacity-50"
+                              className="px-3 py-2 rounded-xl bg-rose-100 dark:bg-rose-600/25 hover:bg-rose-600 dark:hover:bg-rose-600 text-rose-800 dark:text-rose-200 hover:text-white border border-rose-300 dark:border-rose-500/40 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors"
                             >
                               Hủy đơn
                             </button>
@@ -2926,7 +3092,7 @@ export default function AdminDashboard() {
                             disabled={isBusy}
                             onClick={() => handleDispatchDeliveryAction(oid, 'delete')}
                             title="Xóa vận đơn / Dọn đơn bị kẹt"
-                            className="px-3 py-2 rounded-xl bg-slate-700/70 hover:bg-rose-600 text-slate-300 hover:text-white border border-slate-600 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            className="px-3 py-2 rounded-xl bg-[#f2ece1] dark:bg-[#2a241e] hover:bg-rose-600 dark:hover:bg-rose-600 text-[#2b2721] dark:text-[#ede6d8] hover:text-white border border-[rgba(43,39,33,0.16)] dark:border-[rgba(240,234,224,0.16)] text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" /> Xóa
                           </button>
@@ -2941,7 +3107,7 @@ export default function AdminDashboard() {
                     totalItems={filteredDeliveries.length}
                     pageSize={DELIVERY_PAGE_SIZE}
                     itemLabel="vận đơn"
-                    theme="dark"
+                    theme={isDark ? 'dark' : 'light'}
                     onPageChange={(p) => setDeliveryPage(p)}
                   />
                 </div>
@@ -2951,9 +3117,9 @@ export default function AdminDashboard() {
         })()}
       </div>
 
-      {/* Modal Chi Tiết Đơn Đăng Ký Quán (Đầy đủ 6 mục theo quy trình đăng ký) */}
+      {/* Modal Chi Tiết Đơn Đăng Ký Quán (Đầy đủ 5 mục theo quy trình đăng ký) */}
       {selectedStore && !showRejectModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+        <div className="fixed inset-0 z-[9998] bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
           <div className="bg-slate-800 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col border border-slate-700 text-slate-200 shadow-2xl overflow-hidden relative">
 
             {/* Modal Header */}
@@ -3021,7 +3187,7 @@ export default function AdminDashboard() {
               </div>
             )}
 
-            {/* Stepper Tabs Navigation (6 Mục) */}
+            {/* Stepper Tabs Navigation (5 Mục) */}
             <div className="border-b border-slate-700/80 bg-slate-900/60 px-3 py-2 overflow-x-auto scrollbar-none flex items-center gap-1.5">
               {REVIEW_STEPS.map((step) => {
                 const isActive = adminReviewStep === step.id;
@@ -3060,7 +3226,7 @@ export default function AdminDashboard() {
                       <p className="text-[11px] text-slate-400 mt-0.5">Xác minh định danh quán ăn và địa chỉ giao nhận</p>
                     </div>
                     <span className="text-[11px] text-slate-400 bg-slate-900/60 px-2.5 py-1 rounded-lg border border-slate-700/60">
-                      Mục 1 / 6
+                      Mục 1 / 5
                     </span>
                   </div>
 
@@ -3118,7 +3284,7 @@ export default function AdminDashboard() {
                       <p className="text-[11px] text-slate-400 mt-0.5">Xác thực CCCD và giấy tờ kinh doanh cá nhân / hộ kinh doanh / doanh nghiệp</p>
                     </div>
                     <span className="text-[11px] text-slate-400 bg-slate-900/60 px-2.5 py-1 rounded-lg border border-slate-700/60">
-                      Mục 2 / 6
+                      Mục 2 / 5
                     </span>
                   </div>
 
@@ -3304,7 +3470,7 @@ export default function AdminDashboard() {
                       <p className="text-[11px] text-slate-400 mt-0.5">Đối soát tài khoản thụ hưởng và đối chiếu tên người đại diện</p>
                     </div>
                     <span className="text-[11px] text-slate-400 bg-slate-900/60 px-2.5 py-1 rounded-lg border border-slate-700/60">
-                      Mục 3 / 6
+                      Mục 3 / 5
                     </span>
                   </div>
 
@@ -3367,7 +3533,7 @@ export default function AdminDashboard() {
                       <p className="text-[11px] text-slate-400 mt-0.5">Kiểm tra khung giờ mở cửa, ảnh nhận diện quán và hình ảnh thực đơn</p>
                     </div>
                     <span className="text-[11px] text-slate-400 bg-slate-900/60 px-2.5 py-1 rounded-lg border border-slate-700/60">
-                      Mục 4 / 6
+                      Mục 4 / 5
                     </span>
                   </div>
 
@@ -3483,125 +3649,23 @@ export default function AdminDashboard() {
               )}
 
               {/* ========================================================= */}
-              {/* MỤC 5: GÓI TĂNG TRƯỞNG DOANH THU */}
+              {/* MỤC 5: TỔNG QUAN & DUYỆT HỒ SƠ */}
               {/* ========================================================= */}
               {adminReviewStep === 5 && (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between pb-2 border-b border-slate-700/80">
                     <div>
                       <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
-                        <TrendingUp className="w-4 h-4 text-orange-400" /> 5. Gói tăng trưởng doanh thu đã chọn
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" /> 5. Bảng tổng quan đối soát & Quyết định duyệt
                       </h4>
-                      <p className="text-[11px] text-slate-400 mt-0.5">Quyền lợi khuyến mãi tiếp thị và trạng thái thanh toán gói</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">Kiểm tra lại toàn bộ 4 bước trước khi phê duyệt hoặc từ chối quán</p>
                     </div>
                     <span className="text-[11px] text-slate-400 bg-slate-900/60 px-2.5 py-1 rounded-lg border border-slate-700/60">
-                      Mục 5 / 6
+                      Mục 5 / 5
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                    {/* Gói FREE */}
-                    <div className={`p-4 rounded-xl border transition-all ${(selectedStore.growthPackage || 'FREE') === 'FREE'
-                        ? 'bg-orange-500/10 border-orange-500/50 shadow-md shadow-orange-500/10'
-                        : 'bg-slate-900/60 border-slate-800 opacity-60'
-                      }`}>
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="font-bold text-slate-200">Gói Khởi Đầu</span>
-                        {(selectedStore.growthPackage || 'FREE') === 'FREE' && (
-                          <span className="px-2 py-0.5 rounded-full bg-orange-500 text-white text-[10px] font-bold">Đã chọn</span>
-                        )}
-                      </div>
-                      <div className="text-xl font-black text-white mb-1">0 VND</div>
-                      <p className="text-[11px] text-slate-400 mb-3">Miễn phí kích hoạt tài khoản mở quán</p>
-                      <ul className="space-y-1.5 text-[11px] text-slate-300">
-                        <li className="flex items-center gap-1.5">✓ Đăng menu không giới hạn</li>
-                        <li className="flex items-center gap-1.5">✓ Phí dịch vụ chiết khấu tiêu chuẩn</li>
-                        <li className="flex items-center gap-1.5">✓ Quản lý đơn hàng tự động</li>
-                      </ul>
-                    </div>
-
-                    {/* Gói GROWTH_1 */}
-                    <div className={`p-4 rounded-xl border transition-all ${selectedStore.growthPackage === 'GROWTH_1'
-                        ? 'bg-orange-500/10 border-orange-500/50 shadow-md shadow-orange-500/10'
-                        : 'bg-slate-900/60 border-slate-800 opacity-60'
-                      }`}>
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="font-bold text-orange-400">Gói Tăng Trưởng</span>
-                        {selectedStore.growthPackage === 'GROWTH_1' && (
-                          <span className="px-2 py-0.5 rounded-full bg-orange-500 text-white text-[10px] font-bold">Đã chọn</span>
-                        )}
-                      </div>
-                      <div className="text-xl font-black text-orange-400 mb-1">1.000.000 VND</div>
-                      <p className="text-[11px] text-slate-400 mb-3">50 mã khuyến mãi trị giá đến 1.800.000đ</p>
-                      <ul className="space-y-1.5 text-[11px] text-slate-300">
-                        <li className="flex items-center gap-1.5">✓ Top đề xuất 7 ngày liên tục</li>
-                        <li className="flex items-center gap-1.5">✓ 50 mã giảm giá cho khách mới</li>
-                        <li className="flex items-center gap-1.5">✓ Tối ưu thực đơn chuẩn SEO</li>
-                      </ul>
-                    </div>
-
-                    {/* Gói GROWTH_3 */}
-                    <div className={`p-4 rounded-xl border transition-all ${selectedStore.growthPackage === 'GROWTH_3'
-                        ? 'bg-amber-500/10 border-amber-500/50 shadow-md shadow-amber-500/10'
-                        : 'bg-slate-900/60 border-slate-800 opacity-60'
-                      }`}>
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="font-bold text-amber-400">Gói Siêu Tăng Trưởng</span>
-                        {selectedStore.growthPackage === 'GROWTH_3' && (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold">Đã chọn</span>
-                        )}
-                      </div>
-                      <div className="text-xl font-black text-amber-400 mb-1">2.000.000 VND</div>
-                      <p className="text-[11px] text-slate-400 mb-3">120 mã khuyến mãi trị giá đến 4.100.000đ</p>
-                      <ul className="space-y-1.5 text-[11px] text-slate-300">
-                        <li className="flex items-center gap-1.5">✓ Top đề xuất 14 ngày nổi bật</li>
-                        <li className="flex items-center gap-1.5">✓ Chụp ảnh món ăn chuyên nghiệp</li>
-                        <li className="flex items-center gap-1.5">✓ Hỗ trợ Marketing riêng biệt</li>
-                      </ul>
-                    </div>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-700/60 flex items-center justify-between">
-                    <div>
-                      <span className="text-slate-400">Trạng thái thanh toán phí dịch vụ gói:</span>
-                      <div className="font-bold text-white text-sm mt-0.5">
-                        {selectedStore.growthPackage === 'FREE'
-                          ? 'Miễn phí kích hoạt ban đầu (FREE)'
-                          : selectedStore.paymentStatus === 'PAID'
-                            ? 'Đã hoàn tất thanh toán'
-                            : 'Chưa thanh toán (Thu phí sau kích hoạt)'}
-                      </div>
-                    </div>
-                    <span className={`px-3 py-1 rounded-full text-xs font-bold border ${selectedStore.growthPackage === 'FREE'
-                        ? 'bg-slate-800 text-slate-300 border-slate-700'
-                        : selectedStore.paymentStatus === 'PAID'
-                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
-                          : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                      }`}>
-                      {selectedStore.paymentStatus || (selectedStore.growthPackage === 'FREE' ? 'FREE' : 'UNPAID')}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {/* ========================================================= */}
-              {/* MỤC 6: TỔNG QUAN & DUYỆT HỒ SƠ */}
-              {/* ========================================================= */}
-              {adminReviewStep === 6 && (
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-700/80">
-                    <div>
-                      <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400" /> 6. Bảng tổng quan đối soát & Quyết định duyệt
-                      </h4>
-                      <p className="text-[11px] text-slate-400 mt-0.5">Kiểm tra lại toàn bộ 5 bước trước khi phê duyệt hoặc từ chối quán</p>
-                    </div>
-                    <span className="text-[11px] text-slate-400 bg-slate-900/60 px-2.5 py-1 rounded-lg border border-slate-700/60">
-                      Mục 6 / 6
-                    </span>
-                  </div>
-
-                  {/* Bảng checklist 5 mục */}
+                  {/* Bảng checklist 4 mục */}
                   <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-700/60 space-y-3">
                     <h5 className="font-bold text-white border-b border-slate-800 pb-2">Checklist hồ sơ mở quán</h5>
                     <div className="space-y-2.5 text-xs">
@@ -3618,7 +3682,7 @@ export default function AdminDashboard() {
                         <div className="flex-1">
                           <span className="font-bold text-slate-200">2. Đại diện & Pháp lý: </span>
                           <span className="text-slate-300">
-                            {selectedStore.representativeName} (CCCD: {selectedStore.citizenId || 'N/A'}) — Danh nghĩa:{' '}
+                            {selectedStore.representativeName} (CCCD: {selectedStore.citizenId || 'N/A'} • Nơi cấp: {selectedStore.citizenIdPlace || 'Chưa điền'}) — Danh nghĩa:{' '}
                             <strong className="text-orange-400">{selectedStore.merchantType === 'ENTERPRISE' ? 'Doanh nghiệp' : selectedStore.merchantType === 'HOUSEHOLD' ? 'Hộ kinh doanh' : 'Cá nhân'}</strong>
                           </span>
                         </div>
@@ -3636,15 +3700,7 @@ export default function AdminDashboard() {
                         <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
                         <div className="flex-1">
                           <span className="font-bold text-slate-200">4. Vận hành & Giờ mở cửa: </span>
-                          <span className="text-slate-300">Đã thiết lập khung giờ 7 ngày, ảnh đại diện & ảnh bìa quán</span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-800/60 border border-slate-700/40">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
-                        <div className="flex-1">
-                          <span className="font-bold text-slate-200">5. Gói tăng trưởng: </span>
-                          <span className="text-slate-300">Gói {selectedStore.growthPackage || 'FREE'} ({selectedStore.growthPackage === 'GROWTH_3' ? '2.000.000đ' : selectedStore.growthPackage === 'GROWTH_1' ? '1.000.000đ' : '0đ'})</span>
+                          <span className="text-slate-300">Đã thiết lập khung giờ 7 ngày, ảnh đại diện & ảnh bìa quán (Đăng ký mở quán miễn phí 0đ)</span>
                         </div>
                       </div>
                     </div>
@@ -3770,7 +3826,7 @@ export default function AdminDashboard() {
               )}
             </div>
 
-            {/* Modal Footer (Điều hướng 6 bước & Quyết định) */}
+            {/* Modal Footer (Điều hướng 5 bước & Quyết định) */}
             <div className="p-4 border-t border-slate-700 bg-slate-900/60 flex flex-col sm:flex-row items-center justify-between gap-3">
               <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-start">
                 <button
@@ -3782,12 +3838,12 @@ export default function AdminDashboard() {
                   <ChevronLeft className="w-4 h-4" /> Mục trước
                 </button>
                 <span className="text-xs text-slate-400 font-medium px-2">
-                  Mục {adminReviewStep} / 6
+                  Mục {adminReviewStep} / 5
                 </span>
                 <button
                   type="button"
-                  disabled={adminReviewStep >= 6}
-                  onClick={() => setAdminReviewStep((p) => Math.min(6, p + 1))}
+                  disabled={adminReviewStep >= 5}
+                  onClick={() => setAdminReviewStep((p) => Math.min(5, p + 1))}
                   className="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-xs font-bold text-white disabled:opacity-40 disabled:cursor-not-allowed transition flex items-center gap-1 shadow-sm"
                 >
                   Mục tiếp theo <ChevronRight className="w-4 h-4" />
@@ -4485,10 +4541,10 @@ export default function AdminDashboard() {
 
       {/* Modal Khóa Tài Khoản (Ngày / Tháng / Năm / Vô thời hạn + Lý do & Comment) */}
       {showLockUserModal && lockTargetUser && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleConfirmLockUser}
-            className="bg-slate-800 rounded-2xl max-w-lg w-full p-6 border border-amber-500/40 text-slate-200 shadow-2xl relative animate-fadeIn space-y-4 max-h-[92vh] overflow-y-auto"
+            className="bg-[#fffdfa] dark:bg-[#1e1b18] rounded-2xl max-w-lg w-full p-6 border border-amber-400/70 dark:border-amber-500/40 text-[#2b2721] dark:text-[#ede6d8] shadow-2xl relative animate-fadeIn space-y-4 max-h-[92vh] overflow-y-auto"
           >
             <button
               type="button"
@@ -4496,26 +4552,26 @@ export default function AdminDashboard() {
                 setShowLockUserModal(false);
                 setLockTargetUser(null);
               }}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white cursor-pointer"
+              className="absolute top-4 right-4 p-1 rounded-lg text-[#2b2721]/60 dark:text-[#ede6d8]/60 hover:text-[#2b2721] dark:hover:text-white hover:bg-[#f2ece1] dark:hover:bg-[#2a241e] cursor-pointer transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
 
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-500/40 text-amber-800 dark:text-amber-300 flex items-center justify-center shrink-0">
                 <Lock className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <h3 className="text-base font-bold text-white">Khóa tài khoản người dùng</h3>
-                <p className="text-xs text-slate-400 truncate">
-                  Tài khoản: <strong className="text-amber-300">{lockTargetUser.name}</strong> ({lockTargetUser.email})
+                <h3 className="text-base font-bold text-[#2b2721] dark:text-[#ede6d8]">Khóa tài khoản người dùng</h3>
+                <p className="text-xs text-[#2b2721]/70 dark:text-[#ede6d8]/70 truncate">
+                  Tài khoản: <strong className="text-amber-800 dark:text-amber-300">{lockTargetUser.name}</strong> ({lockTargetUser.email})
                 </p>
               </div>
             </div>
 
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block font-bold text-slate-300 mb-1.5">
+                <label className="block font-bold text-[#2b2721] dark:text-[#ede6d8] mb-1.5">
                   1. Chọn thời hạn khóa tài khoản:
                 </label>
                 <div className="flex flex-wrap gap-1.5 mb-2.5">
@@ -4539,8 +4595,8 @@ export default function AdminDashboard() {
                         }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
                           active
-                            ? 'bg-amber-600 text-white border-amber-500 shadow-sm'
-                            : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-700'
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                            : 'bg-[#f8f4ec] dark:bg-[#24201b] text-[#2b2721] dark:text-[#ede6d8] border-[rgba(43,39,33,0.16)] dark:border-[rgba(240,234,224,0.14)] hover:border-amber-400'
                         }`}
                       >
                         {preset.label}
@@ -4551,11 +4607,11 @@ export default function AdminDashboard() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-slate-400 text-[11px] mb-1">Đơn vị thời gian:</label>
+                    <label className="block text-[#2b2721]/70 dark:text-[#ede6d8]/70 text-[11px] mb-1">Đơn vị thời gian:</label>
                     <select
                       value={lockDurationUnit}
                       onChange={(e) => setLockDurationUnit(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 focus:outline-none focus:border-amber-500 font-semibold"
+                      className="w-full px-3 py-2 bg-[#fffdfa] dark:bg-[#1a1714] border border-[rgba(43,39,33,0.18)] dark:border-[rgba(240,234,224,0.16)] rounded-xl text-[#2b2721] dark:text-[#ede6d8] focus:outline-none focus:border-amber-500 font-semibold"
                     >
                       <option value="days">Theo Ngày</option>
                       <option value="months">Theo Tháng</option>
@@ -4566,7 +4622,7 @@ export default function AdminDashboard() {
 
                   {lockDurationUnit !== 'permanent' && (
                     <div>
-                      <label className="block text-slate-400 text-[11px] mb-1">
+                      <label className="block text-[#2b2721]/70 dark:text-[#ede6d8]/70 text-[11px] mb-1">
                         Nhập số {lockDurationUnit === 'days' ? 'ngày' : lockDurationUnit === 'months' ? 'tháng' : 'năm'}:
                       </label>
                       <input
@@ -4575,15 +4631,15 @@ export default function AdminDashboard() {
                         max={lockDurationUnit === 'days' ? 3650 : lockDurationUnit === 'months' ? 120 : 100}
                         value={lockDurationValue}
                         onChange={(e) => setLockDurationValue(e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 focus:outline-none focus:border-amber-500 font-bold"
+                        className="w-full px-3 py-2 bg-[#fffdfa] dark:bg-[#1a1714] border border-[rgba(43,39,33,0.18)] dark:border-[rgba(240,234,224,0.16)] rounded-xl text-[#2b2721] dark:text-[#ede6d8] focus:outline-none focus:border-amber-500 font-bold"
                       />
                     </div>
                   )}
                 </div>
 
-                <div className="mt-2.5 p-2.5 rounded-xl bg-slate-900/90 border border-amber-500/30 flex items-center justify-between text-[11px]">
-                  <span className="text-slate-400">Thời điểm dự kiến mở khóa:</span>
-                  <strong className="text-amber-300">
+                <div className="mt-2.5 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-500/35 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-amber-900/80 dark:text-amber-200/80">Thời điểm dự kiến mở khóa:</span>
+                  <strong className="text-amber-950 dark:text-amber-300 text-right">
                     {lockDurationUnit === 'permanent'
                       ? 'Vô thời hạn (tới khi Admin mở khóa)'
                       : computeLockPreviewDate(lockDurationUnit, lockDurationValue)?.toLocaleString('vi-VN', {
@@ -4595,7 +4651,7 @@ export default function AdminDashboard() {
               </div>
 
               <div>
-                <label className="block font-bold text-slate-300 mb-1.5">
+                <label className="block font-bold text-[#2b2721] dark:text-[#ede6d8] mb-1.5">
                   2. Chọn hoặc nhập lý do khóa *:
                 </label>
                 <div className="flex flex-wrap gap-1.5 mb-2">
@@ -4613,8 +4669,8 @@ export default function AdminDashboard() {
                       onClick={() => setLockReason(preset)}
                       className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition cursor-pointer ${
                         lockReason === preset
-                          ? 'bg-amber-600/30 text-amber-200 border-amber-500'
-                          : 'bg-slate-900 hover:bg-slate-700 text-slate-300 border-slate-700'
+                          ? 'bg-amber-100 dark:bg-amber-600/30 text-amber-950 dark:text-amber-200 border-amber-500'
+                          : 'bg-[#f8f4ec] dark:bg-[#24201b] hover:bg-[#efe8da] dark:hover:bg-[#302922] text-[#2b2721]/85 dark:text-[#ede6d8]/85 border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.14)]'
                       }`}
                     >
                       {preset}
@@ -4626,12 +4682,12 @@ export default function AdminDashboard() {
                   value={lockReason}
                   onChange={(e) => setLockReason(e.target.value)}
                   placeholder="Nhập lý do khóa (hoặc bấm chọn gợi ý phía trên)..."
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 focus:outline-none focus:border-amber-500 text-xs"
+                  className="w-full px-3 py-2 bg-[#fffdfa] dark:bg-[#1a1714] border border-[rgba(43,39,33,0.18)] dark:border-[rgba(240,234,224,0.16)] rounded-xl text-[#2b2721] dark:text-[#ede6d8] focus:outline-none focus:border-amber-500 text-xs"
                 />
               </div>
 
               <div>
-                <label className="block font-bold text-slate-300 mb-1.5">
+                <label className="block font-bold text-[#2b2721] dark:text-[#ede6d8] mb-1.5">
                   3. Comment / Ghi chú chi tiết lý do khóa:
                 </label>
                 <textarea
@@ -4639,12 +4695,12 @@ export default function AdminDashboard() {
                   value={lockComment}
                   onChange={(e) => setLockComment(e.target.value)}
                   placeholder="Mô tả chi tiết hành vi vi phạm, bằng chứng hoặc điều kiện mở khóa..."
-                  className="w-full p-3 bg-slate-900 border border-slate-700 rounded-xl text-slate-200 focus:outline-none focus:border-amber-500 text-xs"
+                  className="w-full p-3 bg-[#fffdfa] dark:bg-[#1a1714] border border-[rgba(43,39,33,0.18)] dark:border-[rgba(240,234,224,0.16)] rounded-xl text-[#2b2721] dark:text-[#ede6d8] focus:outline-none focus:border-amber-500 text-xs"
                 />
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-700">
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)]">
               <button
                 type="button"
                 disabled={lockingUser}
@@ -4652,7 +4708,7 @@ export default function AdminDashboard() {
                   setShowLockUserModal(false);
                   setLockTargetUser(null);
                 }}
-                className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-semibold text-slate-200 cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-[#f2ece1] dark:bg-[#2a241e] hover:bg-[#e7decb] dark:hover:bg-[#352d25] border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.14)] text-xs font-semibold text-[#2b2721] dark:text-[#ede6d8] cursor-pointer transition-colors"
               >
                 Hủy
               </button>
@@ -5442,7 +5498,7 @@ export default function AdminDashboard() {
       <UserProfileModal
         isOpen={showProfileModal}
         onClose={() => setShowProfileModal(false)}
-        isDark={true}
+        isDark={isDark}
       />
     </div>
   );
