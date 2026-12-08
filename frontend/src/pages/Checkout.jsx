@@ -588,7 +588,7 @@ export default function Checkout() {
           customerId: user?.id || user?.userId || 'guest_user',
           restaurantId: storeRest._id || group.restaurantId || 'default_restaurant',
           restaurantName: storeRest.name || 'Quán ăn ngon',
-          restaurantImage: toSafeRemoteImageUrl(storeRest.image),
+          restaurantImage: toPersistableOrderImage(storeRest.image),
           items: formattedItems,
           totalPrice: storePayable,
           originalTotal: group.subtotal,
@@ -722,12 +722,12 @@ export default function Checkout() {
       const status = err.response?.status;
       if (err.response?.data?.message) {
         setError(err.response.data.message);
-      } else if (err.message && !err.response) {
-        setError(err.message);
       } else if (status === 413) {
         setError('Dữ liệu đơn hàng quá lớn. Vui lòng thử đặt lại hoặc chọn lại món.');
-      } else if (status === 502 || status === 503 || status === 504 || err.code === 'ECONNABORTED') {
+      } else if (status === 502 || status === 503 || status === 504 || err.code === 'ECONNABORTED' || err.code === 'ERR_NETWORK') {
         setError('Order Service đang khởi động lại (mất vài giây trên máy chủ đám mây). Vui lòng bấm đặt hàng lại ngay!');
+      } else if (err.message && !err.response) {
+        setError(err.message);
       } else {
         setError('Lỗi kết nối Order Service. Vui lòng thử lại.');
       }
