@@ -113,6 +113,14 @@ const orderSchema = new mongoose.Schema(
       type: Boolean,
       default: false
     },
+    vnpayRefundedToCoins: {
+      type: Boolean,
+      default: false
+    },
+    vnpayRefundCoinsAmount: {
+      type: Number,
+      default: 0
+    },
     voucherRedeemed: {
       type: Boolean,
       default: false

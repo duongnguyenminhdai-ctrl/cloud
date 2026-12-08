@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -57,6 +57,7 @@ export default function OrderTracking() {
   const [customCancelReason, setCustomCancelReason] = useState('');
   const [cancelling, setCancelling] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(new Date());
+  const syncedCancelCoinsRef = useRef(false);
 
   const fetchTrackingData = async (showLoading = false) => {
     if (showLoading) setLoading(true);
@@ -81,6 +82,21 @@ export default function OrderTracking() {
           } catch {}
         }
         setOrder(fetchedOrder);
+        if (
+          fetchedOrder.status === 'CANCELLED' &&
+          (fetchedOrder.vnpayRefundedToCoins || fetchedOrder.coinsRefunded) &&
+          !syncedCancelCoinsRef.current &&
+          typeof updateUserProfile === 'function'
+        ) {
+          syncedCancelCoinsRef.current = true;
+          authApi.getMe()
+            .then((meRes) => {
+              if (meRes.data?.success && meRes.data?.data?.coins !== undefined) {
+                updateUserProfile({ coins: meRes.data.data.coins });
+              }
+            })
+            .catch(() => {});
+        }
       }
 
       // 2. Lấy thông tin chuyến giao hàng từ Delivery Service
@@ -112,11 +128,15 @@ export default function OrderTracking() {
         const local = JSON.parse(localStorage.getItem(userOrderKey) || '[]');
         const idx = local.findIndex((o) => o._id === orderId);
         if (idx !== -1) {
-          const currentStatus = delivery?.status || orderRes.data?.data?.status;
+          const latestOrd = orderRes.data?.data;
+          const currentStatus = delivery?.status || latestOrd?.status;
           if (currentStatus) {
             local[idx].status = currentStatus;
-            localStorage.setItem(userOrderKey, JSON.stringify(local));
           }
+          if (latestOrd?.paymentStatus) local[idx].paymentStatus = latestOrd.paymentStatus;
+          if (latestOrd?.vnpayRefundedToCoins !== undefined) local[idx].vnpayRefundedToCoins = latestOrd.vnpayRefundedToCoins;
+          if (latestOrd?.vnpayRefundCoinsAmount !== undefined) local[idx].vnpayRefundCoinsAmount = latestOrd.vnpayRefundCoinsAmount;
+          localStorage.setItem(userOrderKey, JSON.stringify(local));
         }
       } catch (e) {}
 
@@ -228,14 +248,23 @@ export default function OrderTracking() {
         setShowCancelModal(false);
         publishRealtimeSignal('order', { type: 'order.updated', orderId: order._id || orderId, status: 'CANCELLED' });
 
-        // Đồng bộ lại số dư Xu nếu đơn có dùng Xu
-        if (Number(order.coinDiscount) > 0 && typeof updateUserProfile === 'function') {
-          try {
-            const meRes = await authApi.getMe();
-            if (meRes.data?.success && meRes.data?.data?.coins !== undefined) {
-              updateUserProfile({ coins: meRes.data.data.coins });
-            }
-          } catch {}
+        // Đồng bộ lại số dư Xu nếu đơn có dùng Xu hoặc vừa hoàn tiền VNPay sang FoodFast Xu
+        if (
+          typeof updateUserProfile === 'function' &&
+          (Number(order.coinDiscount) > 0 || updatedOrder.vnpayRefundedToCoins || res.data?.newCoinsBalance !== undefined)
+        ) {
+          if (res.data?.newCoinsBalance !== undefined && res.data?.newCoinsBalance !== null) {
+            syncedCancelCoinsRef.current = true;
+            updateUserProfile({ coins: res.data.newCoinsBalance });
+          } else {
+            try {
+              const meRes = await authApi.getMe();
+              if (meRes.data?.success && meRes.data?.data?.coins !== undefined) {
+                syncedCancelCoinsRef.current = true;
+                updateUserProfile({ coins: meRes.data.data.coins });
+              }
+            } catch {}
+          }
         }
       }
     } catch (e) {
@@ -267,8 +296,8 @@ export default function OrderTracking() {
   if (loading) {
     return (
       <div className="max-w-3xl mx-auto px-4 py-12 space-y-6 animate-pulse">
-        <div className="h-40 bg-gray-200 rounded-3xl" />
-        <div className="h-64 bg-gray-100 rounded-3xl" />
+        <div className="h-40 bg-gray-200 dark:bg-[#26211c] rounded-3xl" />
+        <div className="h-64 bg-gray-100 dark:bg-[#1e1a16] rounded-3xl" />
       </div>
     );
   }
@@ -276,8 +305,8 @@ export default function OrderTracking() {
   if (error || !order) {
     return (
       <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
-        <AlertCircle className="w-12 h-12 text-red-500 mx-auto" />
-        <h2 className="text-xl font-bold text-gray-900 dark:text-[#ede6d8]">{error || 'Không tìm thấy đơn hàng'}</h2>
+        <AlertCircle className="w-12 h-12 text-red-500 dark:text-red-400 mx-auto" />
+        <h2 className="text-xl font-bold text-[#2b2721] dark:text-[#ede6d8]">{error || 'Không tìm thấy đơn hàng'}</h2>
         <div className="flex flex-wrap items-center justify-center gap-3">
           {needsLogin && (
             <Link
@@ -289,7 +318,7 @@ export default function OrderTracking() {
           )}
           <Link
             to="/"
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-orange-600 bg-orange-50 rounded-xl hover:bg-orange-100 transition-colors"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-orange-600 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/40 border border-orange-200/70 dark:border-orange-500/30 rounded-xl hover:bg-orange-100 dark:hover:bg-orange-900/50 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" /> Về trang chủ
           </Link>
@@ -301,14 +330,14 @@ export default function OrderTracking() {
   return (
     <div className="max-w-3xl mx-auto px-4 py-6 pb-20 space-y-6">
       {/* Back button & Polling Badge */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <Link
           to="/"
-          className="inline-flex items-center gap-2 text-sm font-semibold text-gray-500 hover:text-orange-600 transition-colors"
+          className="inline-flex items-center gap-2 text-sm font-semibold text-[#2b2721]/65 dark:text-[#ede6d8]/70 hover:text-[#9a6a3e] dark:hover:text-[#e5b887] transition-colors"
         >
           <ArrowLeft className="w-4 h-4" /> Về trang chủ
         </Link>
-        <div className="flex items-center gap-2 text-xs font-medium text-emerald-600 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
+        <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/55 px-3 py-1 rounded-full border border-emerald-200 dark:border-emerald-700/50">
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
           <span>Realtime Polling (3s)</span>
         </div>
@@ -316,13 +345,13 @@ export default function OrderTracking() {
 
       {/* VNPay Payment Success Alert */}
       {paymentQueryStatus === 'success' && (
-        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-start gap-3 shadow-sm">
-          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+        <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-700/50 text-emerald-800 dark:text-emerald-100 flex items-start gap-3 shadow-sm">
+          <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
-            <p className="font-extrabold text-sm text-emerald-900">
-              🎉 Thanh toán VNPay Sandbox thành công!
+            <p className="font-extrabold text-sm text-emerald-900 dark:text-emerald-200">
+              Thanh toán VNPay Sandbox thành công!
             </p>
-            <p className="text-xs text-emerald-700 leading-relaxed">
+            <p className="text-xs text-emerald-700 dark:text-emerald-300/90 leading-relaxed">
               Giao dịch của bạn đã được cổng thanh toán VNPay xác thực{txnRef ? ` (Mã giao dịch: #${txnRef})` : ''}. Hệ thống đã gửi đơn tới quán ăn và đang kết nối tài xế giao hàng!
             </p>
           </div>
@@ -331,10 +360,10 @@ export default function OrderTracking() {
 
       {/* Cancelled Order Alert */}
       {isCancelled && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 flex items-start gap-3 shadow-sm">
-          <XCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-700/50 text-rose-900 dark:text-rose-100 flex items-start gap-3 shadow-sm">
+          <XCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
           <div className="space-y-1 text-xs">
-            <p className="font-extrabold text-sm text-rose-900">
+            <p className="font-extrabold text-sm text-rose-900 dark:text-rose-200">
               {order.cancelledBy === 'MERCHANT'
                 ? 'Đơn hàng đã bị Quán từ chối / hủy'
                 : order.cancelledBy === 'ADMIN'
@@ -342,17 +371,22 @@ export default function OrderTracking() {
                 : 'Đơn hàng đã được hủy'}
             </p>
             {order.cancelReason && (
-              <p className="text-rose-800">
+              <p className="text-rose-800 dark:text-rose-200/85">
                 Lý do: <span className="font-semibold">{order.cancelReason}</span>
               </p>
             )}
             {Number(order.coinDiscount) > 0 && order.coinsRefunded && (
-              <p className="text-emerald-700 font-semibold">
-                • Đã hoàn lại {Number(order.coinDiscount).toLocaleString('vi-VN')} Xu FoodFast vào ví của bạn.
+              <p className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                • Đã hoàn lại {Number(order.coinDiscount).toLocaleString('vi-VN')} Xu FoodFast đã dùng vào ví của bạn.
+              </p>
+            )}
+            {(order.vnpayRefundedToCoins || (order.paymentMethod === 'VNPAY' && order.paymentStatus === 'REFUNDED' && Number(order.totalPrice) > 0)) && (
+              <p className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                • Đã quy đổi {Number(order.vnpayRefundCoinsAmount || order.totalPrice).toLocaleString('vi-VN')}đ thanh toán VNPay thành {Number(order.vnpayRefundCoinsAmount || order.totalPrice).toLocaleString('vi-VN')} Xu FoodFast (1 VNĐ = 1 Xu) vào ví của bạn.
               </p>
             )}
             {order.paymentStatus === 'REFUND_PENDING' && (
-              <p className="text-amber-700 font-semibold">
+              <p className="text-amber-700 dark:text-amber-300 font-semibold">
                 • Khoản thanh toán VNPay đang được xử lý hoàn trả cho bạn.
               </p>
             )}
@@ -362,14 +396,14 @@ export default function OrderTracking() {
 
       {/* VNPay Payment Failed / Unpaid Alert */}
       {!isCancelled && ((order?.paymentMethod === 'VNPAY' && !isVnpayPaid && order?.paymentStatus === 'UNPAID') || paymentQueryStatus === 'failed' || payment?.status === 'FAILED') && (
-        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+        <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-700/50 text-amber-900 dark:text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
           <div className="flex items-start gap-3">
-            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
-              <p className="font-extrabold text-sm text-amber-900">
+              <p className="font-extrabold text-sm text-amber-900 dark:text-amber-200">
                 Giao dịch VNPay chưa hoàn tất {vnpCode ? `(Mã phản hồi: ${vnpCode})` : ''}
               </p>
-              <p className="text-xs text-amber-700 leading-relaxed">
+              <p className="text-xs text-amber-700 dark:text-amber-200/80 leading-relaxed">
                 Đơn hàng đang ở trạng thái chờ thanh toán (chưa gửi vào bếp của quán). Bạn có thể thanh toán qua VNPay hoặc hủy đơn bên dưới.
               </p>
             </div>
@@ -385,37 +419,37 @@ export default function OrderTracking() {
       )}
 
       {/* Main Status Header Card */}
-      <div className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-100 shadow-sm space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-gray-100 pb-5">
+      <div className="sketch-panel rounded-3xl p-6 sm:p-8 shadow-sm space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)] pb-5">
           <div className="space-y-1">
-            <span className="text-xs font-bold text-orange-600 uppercase tracking-wider">
+            <span className="text-xs font-bold text-orange-600 dark:text-orange-400 uppercase tracking-wider">
               Theo dõi đơn hàng trực tuyến
             </span>
-            <h1 className="text-xl sm:text-2xl font-black text-gray-900 break-all">
+            <h1 className="text-xl sm:text-2xl font-black text-[#2b2721] dark:text-[#ede6d8] break-all">
               Mã đơn: #{orderId}
             </h1>
-            <p className="text-xs text-gray-400">
+            <p className="text-xs text-[#2b2721]/55 dark:text-[#ede6d8]/55">
               Đặt lúc: {new Date(order.createdAt || Date.now()).toLocaleString('vi-VN')}
             </p>
           </div>
 
           <div className="text-left sm:text-right shrink-0 space-y-2">
             <div>
-              <p className="text-xs text-gray-400 font-medium">Tổng thanh toán</p>
-              <p className="text-2xl font-black text-orange-600">
+              <p className="text-xs text-[#2b2721]/55 dark:text-[#ede6d8]/55 font-medium">Tổng thanh toán</p>
+              <p className="text-2xl font-black text-[#EE4D2D] dark:text-orange-400">
                 {Number(order.totalPrice || 0).toLocaleString('vi-VN')} đ
               </p>
             </div>
             {order?.status === 'PENDING' && (
               <button
                 onClick={() => setShowCancelModal(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-bold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/45 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-700/50 text-xs font-bold transition-colors cursor-pointer"
               >
                 <XCircle className="w-3.5 h-3.5" /> Hủy đơn hàng
               </button>
             )}
             {['CONFIRMED', 'PREPARING'].includes(order?.status) && (
-              <span className="inline-block text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200">
+              <span className="inline-block text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/45 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-700/50">
                 Quán đang làm món — không thể tự hủy
               </span>
             )}
@@ -436,20 +470,20 @@ export default function OrderTracking() {
                     className={`w-10 h-10 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center transition-all ${
                       isPassed
                         ? 'bg-gradient-to-tr from-orange-600 to-amber-500 text-white shadow-md shadow-orange-500/20'
-                        : 'bg-gray-100 text-gray-400'
-                    } ${isCurrent ? 'ring-4 ring-orange-500/20 scale-105' : ''}`}
+                        : 'bg-[#f2ece1] dark:bg-[#2a241e] text-[#2b2721]/40 dark:text-[#ede6d8]/40 border border-[rgba(43,39,33,0.08)] dark:border-[rgba(240,234,224,0.08)]'
+                    } ${isCurrent ? 'ring-4 ring-orange-500/20 dark:ring-orange-400/25 scale-105' : ''}`}
                   >
                     <Icon className="w-5 h-5" />
                   </div>
                   <div>
                     <p
                       className={`text-[11px] sm:text-xs font-bold leading-tight ${
-                        isPassed ? 'text-gray-900' : 'text-gray-400'
+                        isPassed ? 'text-[#2b2721] dark:text-[#ede6d8]' : 'text-[#2b2721]/45 dark:text-[#ede6d8]/45'
                       }`}
                     >
                       {s.label}
                     </p>
-                    <p className="hidden sm:block text-[10px] text-gray-400 mt-0.5">{s.desc}</p>
+                    <p className="hidden sm:block text-[10px] text-[#2b2721]/50 dark:text-[#ede6d8]/50 mt-0.5">{s.desc}</p>
                   </div>
                 </div>
               );
@@ -459,30 +493,30 @@ export default function OrderTracking() {
       </div>
 
       {/* Driver & Delivery Information */}
-      <div className="bg-white rounded-3xl p-6 border border-gray-100 shadow-sm space-y-4">
-        <h2 className="font-bold text-gray-900 text-base flex items-center gap-2">
-          <Bike className="w-5 h-5 text-orange-600" />
-          Thông tin Chế biến & Vận chuyển
+      <div className="sketch-panel rounded-3xl p-6 shadow-sm space-y-4">
+        <h2 className="font-bold text-[#2b2721] dark:text-[#ede6d8] text-base flex items-center gap-2">
+          <Bike className="w-5 h-5 text-orange-600 dark:text-orange-400" />
+          Thông tin Chế biến &amp; Vận chuyển
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
           {/* Cột 1: Thông tin tài xế */}
-          <div className="p-4 rounded-2xl bg-gray-50 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-gray-400 font-medium">Trạng thái tài xế</p>
+          <div className="sketch-subcard p-4 rounded-2xl border space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-[#2b2721]/55 dark:text-[#ede6d8]/55 font-medium">Trạng thái tài xế</p>
               <span
                 className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                   isCancelled
-                    ? 'bg-rose-100 text-rose-700'
+                    ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
                     : delivery?.status === 'DELIVERED' || delivery?.status === 'COMPLETED' || order?.status === 'DELIVERED' || order?.status === 'COMPLETED'
-                    ? 'bg-emerald-100 text-emerald-700'
+                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                     : delivery?.status === 'DELIVERING' || delivery?.status === 'PICKED_UP' || order?.status === 'DELIVERING'
-                    ? 'bg-blue-100 text-blue-700'
+                    ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                     : delivery?.status === 'DRIVER_ASSIGNED' || order?.status === 'DRIVER_ASSIGNED'
-                    ? 'bg-amber-100 text-amber-700'
+                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
                     : activeStep >= 4
-                    ? 'bg-orange-100 text-orange-700'
-                    : 'bg-gray-200 text-gray-700'
+                    ? 'bg-orange-100 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300'
+                    : 'bg-[#ebe4d7] dark:bg-[#352d26] text-[#2b2721]/80 dark:text-[#ede6d8]/80'
                 }`}
               >
                 {isCancelled
@@ -501,7 +535,7 @@ export default function OrderTracking() {
               </span>
             </div>
 
-            <p className="font-extrabold text-gray-900 text-base">
+            <p className="font-extrabold text-[#2b2721] dark:text-[#ede6d8] text-base">
               {order?.driver_info?.name ||
                 delivery?.driverInfo?.name ||
                 delivery?.driverName ||
@@ -511,13 +545,13 @@ export default function OrderTracking() {
                   ? 'Đang tìm tài xế nhận đơn...'
                   : 'Chưa gọi tài xế (chờ quán nấu xong)')}
             </p>
-            <p className="text-xs text-emerald-600 font-medium">
+            <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
               {order?.driver_info?.vehicle ||
                 delivery?.driverInfo?.vehicle ||
                 (activeStep >= 4 ? 'Thông tin xe sẽ hiển thị khi tài xế nhận cuốc' : 'Tài xế sẽ được điều phối ngay sau khi quán báo hoàn tất món')}
             </p>
-            <p className="text-xs text-gray-500 flex items-center gap-1">
-              <Phone className="w-3.5 h-3.5 text-gray-400" />
+            <p className="text-xs text-[#2b2721]/65 dark:text-[#ede6d8]/65 flex items-center gap-1">
+              <Phone className="w-3.5 h-3.5 text-[#2b2721]/45 dark:text-[#ede6d8]/45" />
               <span>
                 {order?.driver_info?.phone ||
                   delivery?.driverInfo?.phone ||
@@ -527,20 +561,20 @@ export default function OrderTracking() {
           </div>
 
           {/* Cột 2: Trạng thái thanh toán chuẩn xác COD vs VNPay */}
-          <div className="p-4 rounded-2xl bg-gray-50 space-y-1.5 flex flex-col justify-between">
+          <div className="sketch-subcard p-4 rounded-2xl border space-y-1.5 flex flex-col justify-between">
             <div>
-              <p className="text-xs text-gray-400 font-medium">Trạng thái thanh toán</p>
+              <p className="text-xs text-[#2b2721]/55 dark:text-[#ede6d8]/55 font-medium">Trạng thái thanh toán</p>
               {isCod ? (
                 <div className="space-y-0.5 pt-0.5">
-                  <p className="font-extrabold text-amber-700 text-sm sm:text-base flex items-center gap-1.5">
-                    <Banknote className="w-4 h-4 text-amber-600 shrink-0" />
+                  <p className="font-extrabold text-amber-700 dark:text-amber-300 text-sm sm:text-base flex items-center gap-1.5">
+                    <Banknote className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                     <span>
                       {delivery?.status === 'DELIVERED' || order?.status === 'DELIVERED'
                         ? 'ĐÃ THANH TOÁN (TIỀN MẶT COD)'
                         : 'THANH TOÁN KHI NHẬN HÀNG'}
                     </span>
                   </p>
-                  <p className="text-xs text-gray-500 leading-snug">
+                  <p className="text-xs text-[#2b2721]/65 dark:text-[#ede6d8]/65 leading-snug">
                     {delivery?.status === 'DELIVERED' || delivery?.status === 'COMPLETED' || order?.status === 'DELIVERED' || order?.status === 'COMPLETED'
                       ? 'Đơn hàng đã hoàn tất giao hàng và thu tiền mặt.'
                       : `Khách hàng sẽ thanh toán ${Number(order?.totalPrice || 0).toLocaleString('vi-VN')} đ cho tài xế khi nhận món.`}
@@ -548,28 +582,34 @@ export default function OrderTracking() {
                 </div>
               ) : isVnpayPaid ? (
                 <div className="space-y-0.5 pt-0.5">
-                  <p className="font-extrabold text-emerald-700 text-sm sm:text-base flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>ĐÃ THANH TOÁN THÀNH CÔNG</span>
+                  <p className="font-extrabold text-emerald-700 dark:text-emerald-300 text-sm sm:text-base flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>
+                      {order?.paymentStatus === 'REFUNDED'
+                        ? 'ĐÃ HOÀN TIỀN THÀNH XU FOODFAST'
+                        : order?.paymentStatus === 'REFUND_PENDING'
+                        ? 'ĐANG XỬ LÝ HOÀN TIỀN'
+                        : 'ĐÃ THANH TOÁN THÀNH CÔNG'}
+                    </span>
                   </p>
-                  <p className="text-xs text-gray-500 leading-snug">
+                  <p className="text-xs text-[#2b2721]/65 dark:text-[#ede6d8]/65 leading-snug">
                     Xác nhận thanh toán qua VNPay Sandbox{txnRef ? ` (Mã: #${txnRef})` : ''}.
                   </p>
                 </div>
               ) : (
                 <div className="space-y-0.5 pt-0.5">
-                  <p className="font-extrabold text-amber-600 text-sm sm:text-base flex items-center gap-1.5">
-                    <Clock className="w-4 h-4 text-amber-500 shrink-0" />
+                  <p className="font-extrabold text-amber-600 dark:text-amber-400 text-sm sm:text-base flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-amber-500 dark:text-amber-400 shrink-0" />
                     <span>CHỜ THANH TOÁN VNPAY</span>
                   </p>
-                  <p className="text-xs text-gray-500 leading-snug">
+                  <p className="text-xs text-[#2b2721]/65 dark:text-[#ede6d8]/65 leading-snug">
                     Chưa nhận được xác nhận từ VNPay. Vui lòng hoàn tất thanh toán.
                   </p>
                 </div>
               )}
             </div>
 
-            <p className="text-[11px] text-gray-400 border-t border-gray-100 pt-1">
+            <p className="text-[11px] text-[#2b2721]/50 dark:text-[#ede6d8]/50 border-t border-[rgba(43,39,33,0.08)] dark:border-[rgba(240,234,224,0.08)] pt-1.5">
               Mã giao dịch: {payment?.transactionId || txnRef || (isCod ? `COD-${orderId.slice(-6)}` : 'TXN-PENDING')}
             </p>
           </div>
@@ -577,20 +617,20 @@ export default function OrderTracking() {
 
         {/* Ghi chú cho tài xế giao hàng nếu có */}
         {order?.driverNote && (
-          <div className="p-3.5 rounded-2xl bg-orange-50/80 border border-orange-200/60 flex items-start gap-2.5 text-xs text-orange-950 animate-fadeIn">
-            <Bike className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+          <div className="p-3.5 rounded-2xl bg-orange-50/80 dark:bg-orange-950/35 border border-orange-200/70 dark:border-orange-700/40 flex items-start gap-2.5 text-xs text-orange-950 dark:text-orange-100 animate-fadeIn">
+            <Bike className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
-              <span className="font-bold text-orange-900">Ghi chú cho tài xế: </span>
-              <span className="italic text-orange-800">"{order.driverNote}"</span>
+              <span className="font-bold text-orange-900 dark:text-orange-200">Ghi chú cho tài xế: </span>
+              <span className="italic text-orange-800 dark:text-orange-200/85">"{order.driverNote}"</span>
             </div>
           </div>
         )}
       </div>
 
       {/* Ordered Items List */}
-      <div className="bg-white rounded-3xl p-6 border border-gray-100 shadow-sm space-y-3">
-        <h2 className="font-bold text-gray-900 text-base">Chi tiết các món ăn</h2>
-        <div className="divide-y divide-gray-100">
+      <div className="sketch-panel rounded-3xl p-6 shadow-sm space-y-3">
+        <h2 className="font-bold text-[#2b2721] dark:text-[#ede6d8] text-base">Chi tiết các món ăn</h2>
+        <div className="divide-y divide-[rgba(43,39,33,0.08)] dark:divide-[rgba(240,234,224,0.08)]">
           {order.items?.map((item, idx) => {
             const optionTexts = formatCartItemOptionsList(item);
 
@@ -604,26 +644,26 @@ export default function OrderTracking() {
                       e.currentTarget.onerror = null;
                       e.currentTarget.src = getDishImageByName(item.name);
                     }}
-                    className="w-12 h-12 rounded-xl object-cover shrink-0 border border-gray-100 shadow-xs mt-0.5"
+                    className="w-12 h-12 rounded-xl object-cover shrink-0 border border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.12)] shadow-xs mt-0.5"
                   />
                   <div className="space-y-0.5 min-w-0">
-                    <p className="font-semibold text-gray-800 text-xs sm:text-sm">
-                      <span className="font-bold text-orange-600 mr-1.5">{item.quantity}x</span>
+                    <p className="font-semibold text-[#2b2721] dark:text-[#ede6d8] text-xs sm:text-sm">
+                      <span className="font-bold text-orange-600 dark:text-orange-400 mr-1.5">{item.quantity}x</span>
                       {item.name}
                     </p>
                     {optionTexts.length > 0 && (
-                      <p className="text-[11px] text-gray-500">
+                      <p className="text-[11px] text-[#2b2721]/60 dark:text-[#ede6d8]/60">
                         {optionTexts.join(' • ')}
                       </p>
                     )}
                     {item.note && (
-                      <p className="text-[11px] text-amber-700 italic">
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300 italic">
                         Ghi chú quán: {item.note}
                       </p>
                     )}
                   </div>
                 </div>
-                <span className="font-bold text-gray-900 shrink-0 pl-3">
+                <span className="font-bold text-[#2b2721] dark:text-[#ede6d8] shrink-0 pl-3">
                   {(Number(item.price) * Number(item.quantity)).toLocaleString('vi-VN')} đ
                 </span>
               </div>
@@ -633,30 +673,33 @@ export default function OrderTracking() {
       </div>
 
       {/* Event Stream Log Explainer */}
-      <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200/80 text-xs text-amber-900 space-y-2">
-        <div className="flex items-center gap-1.5 font-bold">
-          <Zap className="w-4 h-4 text-amber-600" />
+      <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-[#231e19] border border-amber-200/80 dark:border-amber-500/25 text-xs text-amber-900 dark:text-[#ede6d8]/85 space-y-2">
+        <div className="flex items-center gap-1.5 font-bold text-amber-900 dark:text-amber-300">
+          <Zap className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           <span>Kiến trúc Event-Driven Microservices hoạt động ngầm:</span>
         </div>
-        <ul className="list-disc pl-5 space-y-1 text-amber-800">
-          <li><strong>Order & Payment</strong>: Đơn COD hoặc VNPay đã thanh toán được đưa vào hàng đợi <code className="bg-white/80 px-1 rounded font-mono">Đơn mới</code> của Quán.</li>
-          <li><strong>Merchant Kitchen</strong>: Quán xác nhận làm món (<code className="bg-white/80 px-1 rounded font-mono">PREPARING</code>) → báo nấu xong sẽ phát <code className="bg-white/80 px-1 rounded font-mono">order.ready</code>.</li>
-          <li><strong>Delivery Service</strong>: Nhận <code className="bg-white/80 px-1 rounded font-mono">order.ready</code> mới mở tìm tài xế (<code className="bg-white/80 px-1 rounded font-mono">FINDING_DRIVER</code>) để giao hàng & quyết toán ví.</li>
+        <ul className="list-disc pl-5 space-y-1.5 text-amber-800 dark:text-[#ede6d8]/75">
+          <li><strong>Order &amp; Payment</strong>: Đơn COD hoặc VNPay đã thanh toán được đưa vào hàng đợi <code className="bg-white/90 dark:bg-[#312a22] text-[#845831] dark:text-amber-300 border border-amber-200/60 dark:border-amber-500/25 px-1.5 py-0.5 rounded font-mono">Đơn mới</code> của Quán.</li>
+          <li><strong>Merchant Kitchen</strong>: Quán xác nhận làm món (<code className="bg-white/90 dark:bg-[#312a22] text-[#845831] dark:text-amber-300 border border-amber-200/60 dark:border-amber-500/25 px-1.5 py-0.5 rounded font-mono">PREPARING</code>) → báo nấu xong sẽ phát <code className="bg-white/90 dark:bg-[#312a22] text-[#845831] dark:text-amber-300 border border-amber-200/60 dark:border-amber-500/25 px-1.5 py-0.5 rounded font-mono">order.ready</code>.</li>
+          <li><strong>Delivery Service</strong>: Nhận <code className="bg-white/90 dark:bg-[#312a22] text-[#845831] dark:text-amber-300 border border-amber-200/60 dark:border-amber-500/25 px-1.5 py-0.5 rounded font-mono">order.ready</code> mới mở tìm tài xế (<code className="bg-white/90 dark:bg-[#312a22] text-[#845831] dark:text-amber-300 border border-amber-200/60 dark:border-amber-500/25 px-1.5 py-0.5 rounded font-mono">FINDING_DRIVER</code>) để giao hàng &amp; quyết toán ví.</li>
         </ul>
       </div>
 
       {/* Modal chọn lý do hủy đơn cho Khách hàng */}
       {showCancelModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-gray-100">
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="font-extrabold text-gray-900 text-base">Xác nhận hủy đơn hàng</h3>
-              <button onClick={() => setShowCancelModal(false)} className="text-gray-400 hover:text-gray-700 cursor-pointer">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
+          <div className="bg-[#fffdfa] dark:bg-[#1e1b18] rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.14)] text-[#2b2721] dark:text-[#ede6d8]">
+            <div className="flex items-center justify-between border-b border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)] pb-3">
+              <h3 className="font-extrabold text-[#2b2721] dark:text-[#ede6d8] text-base">Xác nhận hủy đơn hàng</h3>
+              <button onClick={() => setShowCancelModal(false)} className="text-[#2b2721]/50 dark:text-[#ede6d8]/50 hover:text-[#2b2721] dark:hover:text-[#ede6d8] cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-gray-600">
-              Quán chưa tiếp nhận làm món cho đơn này. Vui lòng chọn lý do hủy:
+            <p className="text-xs text-[#2b2721]/75 dark:text-[#ede6d8]/75 leading-relaxed">
+              Quán chưa tiếp nhận làm món cho đơn này.
+              {isVnpayPaid && Number(order?.totalPrice) > 0
+                ? ` Số tiền ${Number(order.totalPrice).toLocaleString('vi-VN')}đ đã thanh toán qua VNPay sẽ được hoàn 100% thành ${Number(order.totalPrice).toLocaleString('vi-VN')} Xu FoodFast (1 VNĐ = 1 Xu) vào ví của bạn.`
+                : ' Vui lòng chọn lý do hủy:'}
             </p>
             <div className="space-y-2">
               {CUSTOMER_CANCEL_REASONS.map((r) => (
@@ -669,8 +712,8 @@ export default function OrderTracking() {
                   }}
                   className={`w-full text-left px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
                     cancelReason === r && !customCancelReason.trim()
-                      ? 'bg-rose-50 border-rose-500 text-rose-700'
-                      : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                      ? 'bg-rose-50 dark:bg-rose-950/45 border-rose-500 text-rose-700 dark:text-rose-300'
+                      : 'bg-[#f7f4ee] dark:bg-[#26211c] border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] text-[#2b2721]/85 dark:text-[#ede6d8]/85 hover:bg-[#f0ebe1] dark:hover:bg-[#2f2923]'
                   }`}
                 >
                   {r}
@@ -681,14 +724,14 @@ export default function OrderTracking() {
                 value={customCancelReason}
                 onChange={(e) => setCustomCancelReason(e.target.value)}
                 placeholder="Hoặc nhập lý do khác..."
-                className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs focus:outline-none focus:border-rose-500"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[rgba(43,39,33,0.15)] dark:border-[rgba(240,234,224,0.15)] bg-white dark:bg-[#171411] text-xs text-[#2b2721] dark:text-[#ede6d8] placeholder:text-[#2b2721]/40 dark:placeholder:text-[#ede6d8]/40 focus:outline-none focus:border-rose-500"
               />
             </div>
             <div className="flex items-center gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setShowCancelModal(false)}
-                className="flex-1 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold cursor-pointer"
+                className="flex-1 py-2.5 rounded-xl bg-[#f2ece1] dark:bg-[#2a241e] hover:bg-[#e8dfcf] dark:hover:bg-[#352d26] text-[#2b2721] dark:text-[#ede6d8] text-xs font-bold cursor-pointer"
               >
                 Quay lại
               </button>

@@ -63,6 +63,7 @@ export default function OrdersPage({ initialTab }) {
     cartItems,
     cartGroups,
     currentRestaurant,
+    addToCart,
     updateQuantity,
     updateVariantQuantity,
     removeFromCart,
@@ -175,22 +176,30 @@ export default function OrdersPage({ initialTab }) {
         cancelReason: cancelReason || 'Khách hàng hủy đơn'
       });
       if (res.data?.success) {
+        const updatedOrder = res.data.data || { ...cancellingOrder, status: 'CANCELLED', cancelReason };
         if (userOrderKey) {
           try {
             const local = JSON.parse(localStorage.getItem(userOrderKey) || '[]');
             const updated = local.map((o) =>
-              o._id === cancellingOrder._id ? { ...o, status: 'CANCELLED', cancelReason } : o
+              o._id === cancellingOrder._id ? { ...o, ...updatedOrder } : o
             );
             localStorage.setItem(userOrderKey, JSON.stringify(updated));
           } catch {}
         }
-        if (Number(cancellingOrder.coinDiscount) > 0 && typeof updateUserProfile === 'function') {
-          try {
-            const meRes = await authApi.getMe();
-            if (meRes.data?.success && meRes.data?.data?.coins !== undefined) {
-              updateUserProfile({ coins: meRes.data.data.coins });
-            }
-          } catch {}
+        if (
+          typeof updateUserProfile === 'function' &&
+          (Number(cancellingOrder.coinDiscount) > 0 || updatedOrder.vnpayRefundedToCoins || res.data?.newCoinsBalance !== undefined)
+        ) {
+          if (res.data?.newCoinsBalance !== undefined && res.data?.newCoinsBalance !== null) {
+            updateUserProfile({ coins: res.data.newCoinsBalance });
+          } else {
+            try {
+              const meRes = await authApi.getMe();
+              if (meRes.data?.success && meRes.data?.data?.coins !== undefined) {
+                updateUserProfile({ coins: meRes.data.data.coins });
+              }
+            } catch {}
+          }
         }
         publishRealtimeSignal('order', { type: 'order.updated', orderId: cancellingOrder._id, status: 'CANCELLED' });
         setCancellingOrder(null);
@@ -639,13 +648,42 @@ export default function OrdersPage({ initialTab }) {
     setIsCalendarOpen(false);
   };
 
-  // Đặt lại đơn hàng (Re-order)
-  const handleReorder = (order) => {
-    if (order.items && order.items.length > 0) {
-      order.items.forEach((item) => {
-        updateQuantity(item._id || item.menuItemId || item.id, item.quantity || 1);
-      });
-      navigate('/checkout');
+  // Đặt lại đơn hàng (Re-order): xác thực quán còn tồn tại & thêm lại các món vào giỏ
+  const handleReorder = async (order) => {
+    if (!order?.items?.length) return;
+    if (!order.restaurantId) {
+      alert('Không xác định được cửa hàng của đơn này để đặt lại.');
+      return;
+    }
+    try {
+      const storeRes = await restaurantApi.getById(order.restaurantId);
+      const liveStore = storeRes?.data?.data;
+      if (!storeRes?.data?.success || !liveStore) {
+        alert('Cửa hàng này hiện không còn tồn tại trên hệ thống.');
+        return;
+      }
+      if (liveStore.status === 'BANNED' || liveStore.isActive === false) {
+        alert('Cửa hàng hiện đang tạm ngưng hoạt động nên không thể đặt lại.');
+        return;
+      }
+      for (const item of order.items) {
+        addToCart(
+          {
+            ...item,
+            _id: item.menuItemId || item._id,
+            menuItemId: item.menuItemId || item._id,
+            quantity: Math.max(1, Number(item.quantity) || 1)
+          },
+          liveStore
+        );
+      }
+      navigate(`/checkout?store=${encodeURIComponent(liveStore._id)}`);
+    } catch (err) {
+      if (err?.response?.status === 404) {
+        alert('Không tìm thấy cửa hàng này trên hệ thống (có thể quán đã ngừng hoạt động hoặc bị xóa).');
+      } else {
+        alert(err?.response?.data?.message || 'Không thể kiểm tra cửa hàng để đặt lại lúc này.');
+      }
     }
   };
 
@@ -1066,7 +1104,17 @@ export default function OrdersPage({ initialTab }) {
                         </p>
                         <div className="flex items-center justify-between pt-0.5">
                           <span className="text-[11px] text-gray-500 dark:text-stone-400 font-medium">
-                            {ord.paymentMethod === 'VNPAY' ? '💳 Đã thanh toán (VNPay)' : '💵 Thanh toán khi nhận (COD)'}
+                            {ord.paymentMethod === 'VNPAY'
+                              ? ord.status === 'CANCELLED' && (ord.vnpayRefundedToCoins || ord.paymentStatus === 'REFUNDED') && Number(ord.vnpayRefundCoinsAmount || ord.totalPrice) > 0
+                                ? `🪙 Hoàn ${Number(ord.vnpayRefundCoinsAmount || ord.totalPrice).toLocaleString('vi-VN')} Xu FoodFast (từ VNPay)`
+                                : ord.paymentStatus === 'REFUND_PENDING'
+                                ? '⏳ Đang xử lý hoàn tiền VNPay'
+                                : ord.paymentStatus === 'PAID'
+                                ? '💳 Đã thanh toán (VNPay)'
+                                : ord.paymentStatus === 'FAILED'
+                                ? '❌ Thanh toán VNPay thất bại'
+                                : '💳 VNPay (Chờ thanh toán)'
+                              : '💵 Thanh toán khi nhận (COD)'}
                           </span>
                           <span className="font-black text-sm text-[#EE4D2D]">
                             {(ord.totalPrice || 0).toLocaleString('vi-VN')} đ
@@ -1992,8 +2040,10 @@ export default function OrdersPage({ initialTab }) {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-gray-500 dark:text-stone-400">
-              Chọn lý do hủy đơn (nếu đã dùng Xu, hệ thống sẽ hoàn trả tự động):
+            <p className="text-xs text-gray-500 dark:text-stone-400 leading-relaxed">
+              {cancellingOrder.paymentMethod === 'VNPAY' && cancellingOrder.paymentStatus === 'PAID' && Number(cancellingOrder.totalPrice) > 0
+                ? `Đơn đã thanh toán ${Number(cancellingOrder.totalPrice).toLocaleString('vi-VN')}đ qua VNPay: hệ thống sẽ hoàn 100% thành ${Number(cancellingOrder.totalPrice).toLocaleString('vi-VN')} Xu FoodFast (1 VNĐ = 1 Xu) vào ví của bạn.`
+                : 'Chọn lý do hủy đơn (nếu đã dùng Xu, hệ thống sẽ hoàn trả tự động):'}
             </p>
             <div className="space-y-2">
               {[

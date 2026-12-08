@@ -26,7 +26,10 @@ import {
   Users,
   Calendar,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Store,
+  Tag,
+  ShieldCheck
 } from 'lucide-react';
 import { restaurantApi, reviewApi, orderApi, groupOrderApi } from '../api/client';
 import { useCart } from '../context/CartContext';
@@ -42,6 +45,14 @@ import { compressReviewImage } from '../utils/imageHelpers';
 import Pagination from '../components/Pagination';
 import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
 import { evaluateStoreStatus } from '../utils/storeHours';
+
+const PREMISES_LABELS = {
+  STOREFRONT: 'Mặt tiền đường',
+  ALLEY: 'Trong hẻm / Ngõ',
+  MALL_KIOSK: 'TTTM / Food court',
+  CLOUD_KITCHEN: 'Bếp giao mang đi',
+  HOME_KITCHEN: 'Bếp tại nhà'
+};
 
 export default function RestaurantDetail() {
   const { id } = useParams();
@@ -513,11 +524,11 @@ export default function RestaurantDetail() {
   if (loading) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-8 space-y-6 animate-pulse">
-        <div className="h-48 bg-gray-200 rounded-3xl" />
-        <div className="h-8 bg-gray-200 rounded w-1/3" />
+        <div className="h-48 bg-gray-200 dark:bg-[#26211c] rounded-3xl" />
+        <div className="h-8 bg-gray-200 dark:bg-[#26211c] rounded w-1/3" />
         <div className="space-y-4">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="h-24 bg-gray-100 rounded-2xl" />
+            <div key={i} className="h-24 bg-gray-100 dark:bg-[#1e1a16] rounded-2xl" />
           ))}
         </div>
       </div>
@@ -528,16 +539,24 @@ export default function RestaurantDetail() {
     return (
       <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
         <AlertCircle className="w-12 h-12 text-red-500 mx-auto" />
-        <h2 className="text-xl font-bold text-gray-900">{error || 'Không tìm thấy thông tin quán'}</h2>
+        <h2 className="text-xl font-bold text-gray-900 dark:text-[#ede6d8]">{error || 'Không tìm thấy thông tin quán'}</h2>
         <Link
           to="/"
-          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-orange-600 bg-orange-50 rounded-xl hover:bg-orange-100 transition-colors"
+          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-orange-600 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/50 rounded-xl hover:bg-orange-100 dark:hover:bg-orange-950/70 transition-colors"
         >
           <ArrowLeft className="w-4 h-4" /> Quay lại trang chủ
         </Link>
       </div>
     );
   }
+
+  const heroBannerImage = restaurant.coverImage || restaurant.image;
+  const minOrderDisplay =
+    restaurant.min_order_value === 0
+      ? 'Không yêu cầu tối thiểu'
+      : typeof restaurant.min_order_value === 'number' && restaurant.min_order_value > 0
+      ? `Tối thiểu ${restaurant.min_order_value.toLocaleString('vi-VN')}đ`
+      : null;
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-6 pb-28 space-y-6">
@@ -551,20 +570,31 @@ export default function RestaurantDetail() {
 
       {/* Restaurant Header Banner */}
       <div className="rounded-3xl sketch-panel overflow-hidden">
-        {restaurant.image && (
+        {heroBannerImage && (
           <div className="h-52 sm:h-64 w-full relative">
             <img
-              src={restaurant.image}
+              src={heroBannerImage}
               alt={restaurant.name}
               className="w-full h-full object-cover"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
-            <div className="absolute bottom-4 left-6 right-6 text-white">
-              <h1 className="sketch-title !text-white text-3xl sm:text-4xl font-bold drop-shadow-md">{restaurant.name}</h1>
-              <p className="text-xs sm:text-sm text-gray-200 flex items-center gap-1.5 mt-1">
-                <MapPin className="w-4 h-4 text-orange-400 shrink-0" />
-                {restaurant.address}
-              </p>
+            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
+            <div className="absolute bottom-4 left-4 right-4 sm:left-6 sm:right-6 text-white flex items-end gap-3.5">
+              {restaurant.image && (
+                <img
+                  src={restaurant.image}
+                  alt={`Logo ${restaurant.name}`}
+                  className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover border-2 border-white/85 shadow-lg shrink-0 bg-black/20"
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                <h1 className="sketch-title !text-white text-2xl sm:text-4xl font-bold drop-shadow-md leading-tight break-words">
+                  {restaurant.name}
+                </h1>
+                <p className="text-xs sm:text-sm text-gray-200 flex items-center gap-1.5 mt-1">
+                  <MapPin className="w-4 h-4 text-orange-400 shrink-0" />
+                  <span className="truncate sm:whitespace-normal">{restaurant.address}</span>
+                </p>
+              </div>
             </div>
             {/* Nút Thả tim lưu quán yêu thích (FoodFast Wishlist) */}
             <button
@@ -585,7 +615,7 @@ export default function RestaurantDetail() {
         <div className="p-6 sm:p-8 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
             <div className="space-y-2">
-              {!restaurant.image && (
+              {!heroBannerImage && (
                 <div className="flex items-center justify-between gap-4">
                   <h1 className="text-2xl sm:text-3xl font-extrabold text-[#2b2721] dark:text-[#ede6d8]">{restaurant.name}</h1>
                   <button
@@ -647,16 +677,65 @@ export default function RestaurantDetail() {
                   </span>
                 )}
               </div>
-              {!restaurant.image && (
+              {!heroBannerImage && (
                 <div className="flex items-center gap-2 text-sm text-[#2b2721]/60 dark:text-[#ede6d8]/60">
                   <MapPin className="w-4 h-4 text-orange-500 shrink-0" />
                   <span>{restaurant.address}</span>
                 </div>
               )}
-              {restaurant.phone && (
-                <div className="flex items-center gap-2 text-sm text-[#2b2721]/60 dark:text-[#ede6d8]/60">
-                  <Phone className="w-4 h-4 text-gray-400 shrink-0" />
-                  <span>{restaurant.phone}</span>
+              {restaurant.description && (
+                <p className="text-xs sm:text-sm text-[#2b2721]/80 dark:text-[#ede6d8]/80 leading-relaxed max-w-2xl">
+                  {restaurant.description}
+                </p>
+              )}
+              <div className="flex items-center gap-3 flex-wrap text-xs text-[#2b2721]/70 dark:text-[#ede6d8]/70">
+                {restaurant.phone && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                    <span className="font-semibold">{restaurant.phone}</span>
+                    {restaurant.phoneVerified && (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 px-1.5 py-0.5 rounded-full">
+                        <ShieldCheck className="w-3 h-3" /> Đã xác minh
+                      </span>
+                    )}
+                  </div>
+                )}
+                {restaurant.premisesType && PREMISES_LABELS[restaurant.premisesType] && (
+                  <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#f7f4ee] dark:bg-[#26211c] border border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.12)]">
+                    <Store className="w-3 h-3 text-[#9a6a3e] dark:text-[#e5b887]" />
+                    <span>{PREMISES_LABELS[restaurant.premisesType]}</span>
+                  </div>
+                )}
+                {restaurant.parkingFee && (
+                  <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#f7f4ee] dark:bg-[#26211c] border border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.12)]">
+                    <span>Gửi xe: <strong>{restaurant.parkingFee}</strong></span>
+                  </div>
+                )}
+                {minOrderDisplay && (
+                  <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#f7f4ee] dark:bg-[#26211c] border border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.12)]">
+                    <Tag className="w-3 h-3 text-orange-500" />
+                    <span>{minOrderDisplay}</span>
+                  </div>
+                )}
+              </div>
+              {restaurant.pickupNote && (
+                <p className="text-[11px] text-[#7d7165] dark:text-[#ede6d8]/65 bg-[#f7f4ee]/80 dark:bg-[#26211c]/80 border border-[rgba(43,39,33,0.08)] dark:border-[rgba(240,234,224,0.1)] px-2.5 py-1.5 rounded-xl inline-block">
+                  Chỉ dẫn mặt bằng: {restaurant.pickupNote}
+                </p>
+              )}
+              {(restaurant.cuisineTypes?.length > 0 || restaurant.serviceTypes?.length > 0) && (
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                  {[...(restaurant.cuisineTypes || []), ...(restaurant.serviceTypes || [])]
+                    .filter((t, idx, arr) => t && arr.indexOf(t) === idx)
+                    .slice(0, 6)
+                    .map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#f2ece1]/80 dark:bg-[#2b2520] text-[#5c5044] dark:text-[#ede6d8]/80 border border-[rgba(154,106,62,0.15)] dark:border-[rgba(240,234,224,0.1)]"
+                      >
+                        {tag}
+                      </span>
+                    ))}
                 </div>
               )}
             </div>
@@ -750,7 +829,7 @@ export default function RestaurantDetail() {
 
         {/* Thanh danh mục Sticky phong cách FoodFast */}
         {categoriesList.length > 0 && (
-          <div className="sticky top-16 z-20 bg-[#f7f4ee]/95 dark:bg-[#1c1916]/95 backdrop-blur-md py-2 px-1 border-b border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] flex items-center gap-2 overflow-x-auto scrollbar-none shadow-xs rounded-2xl transition-colors">
+          <div className="sticky top-14 sm:top-16 z-20 bg-[#f7f4ee]/[0.98] dark:bg-[#1c1916]/[0.98] py-2 px-1 border-b border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] flex items-center gap-2 overflow-x-auto scrollbar-none shadow-xs rounded-2xl transition-colors">
             <button
               type="button"
               onClick={() => setActiveCategoryTab('ALL')}
@@ -806,6 +885,7 @@ export default function RestaurantDetail() {
                         alt={item.name}
                         className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl object-cover shrink-0"
                         loading="lazy"
+                        decoding="async"
                         onError={(e) => {
                           e.currentTarget.src = '/dishes/res3-1725269549453.jpg';
                         }}
@@ -1055,7 +1135,7 @@ export default function RestaurantDetail() {
                 <div className="flex items-start gap-3">
                   <div className="w-10 h-10 rounded-full bg-gray-100 dark:bg-[#2a241e] border border-gray-200 dark:border-[rgba(240,234,224,0.12)] overflow-hidden shrink-0 flex items-center justify-center text-gray-400 shadow-2xs">
                     {rev.userAvatar ? (
-                      <img src={rev.userAvatar} alt={rev.userName} className="w-full h-full object-cover" />
+                      <img src={rev.userAvatar} alt={rev.userName} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                     ) : (
                       <User className="w-5 h-5 text-gray-400 dark:text-gray-500" />
                     )}
@@ -1138,6 +1218,8 @@ export default function RestaurantDetail() {
                         <img
                           src={imgUrl}
                           alt={`Ảnh đánh giá ${idx + 1}`}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                         />
                       </div>
@@ -1152,6 +1234,8 @@ export default function RestaurantDetail() {
                       <img
                         src={rev.purchasedItem.image}
                         alt={rev.purchasedItem.name}
+                        loading="lazy"
+                        decoding="async"
                         className="w-12 h-12 rounded-lg object-cover border border-gray-200 dark:border-stone-700 shrink-0"
                       />
                     ) : (
@@ -1476,8 +1560,8 @@ export default function RestaurantDetail() {
 
       {/* Floating Bottom Cart Bar + Corner Cart Button: Bấm vào Giỏ để xem chi tiết món & topping đã chọn */}
       {totalItems > 0 && (
-        <div className="fixed bottom-18 md:bottom-4 left-3 right-3 sm:left-4 sm:right-4 max-w-4xl mx-auto z-40 animate-bounce-subtle">
-          <div className="bg-gradient-to-r from-gray-900 to-gray-800 text-white rounded-2xl p-3 sm:p-4 shadow-2xl flex items-center justify-between gap-2 border border-gray-700/50 backdrop-blur-md">
+        <div className="fixed bottom-18 md:bottom-4 left-3 right-3 sm:left-4 sm:right-4 max-w-4xl mx-auto z-40">
+          <div className="bg-gradient-to-r from-gray-900 to-gray-800 text-white rounded-2xl p-3 sm:p-4 shadow-2xl flex items-center justify-between gap-2 border border-gray-700/50">
             <button
               type="button"
               onClick={() => setIsCartDrawerOpen(true)}

@@ -7,22 +7,33 @@ const { calculateMerchantSettlement } = require('../utils/settlementEngine');
 const ALLOWED_PAYMENT_METHODS = new Set(['VNPAY', 'COD']);
 const MIN_SHIPPING_FEE = 16000;
 
+function normalizeServiceBaseUrl(rawUrl, fallbackUrl) {
+  const cleaned = String(rawUrl || fallbackUrl || '').trim();
+  if (!cleaned) return '';
+  try {
+    const parsed = new URL(cleaned);
+    return parsed.origin;
+  } catch {
+    return cleaned.replace(/\/api\/v1(\/.*)?$/i, '').replace(/\/+$/, '');
+  }
+}
+
 function getRestaurantServiceUrl() {
-  return String(
-    process.env.RESTAURANT_SERVICE_URL ||
-      (process.env.NODE_ENV === 'production'
-        ? 'https://food-delivery-restaurant-service-cdna.onrender.com'
-        : 'http://localhost:3001')
-  ).replace(/\/+$/, '');
+  return normalizeServiceBaseUrl(
+    process.env.RESTAURANT_SERVICE_URL,
+    process.env.NODE_ENV === 'production'
+      ? 'https://food-delivery-restaurant-service-cdna.onrender.com'
+      : 'http://localhost:3001'
+  );
 }
 
 function getAuthServiceUrl() {
-  return String(
-    process.env.AUTH_SERVICE_URL ||
-      (process.env.NODE_ENV === 'production'
-        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
-        : 'http://localhost:3005')
-  ).replace(/\/+$/, '');
+  return normalizeServiceBaseUrl(
+    process.env.AUTH_SERVICE_URL,
+    process.env.NODE_ENV === 'production'
+      ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+      : 'http://localhost:3005'
+  );
 }
 
 function getInternalHeaders() {
@@ -226,7 +237,7 @@ async function creditUserCoins(userId, amount = 2000, reason = 'ROULETTE_DOUBLE_
     if (resp && resp.ok) {
       const data = await resp.json();
       if (data && data.success) {
-        return data.coins;
+        return Number(data.coins ?? 0);
       }
     }
   } catch (apiErr) {
@@ -424,13 +435,29 @@ exports.createOrder = async (req, res) => {
       const storeCtrl = new AbortController();
       const storeTimer = setTimeout(() => storeCtrl.abort(), 12000);
       let storeDoc = null;
+      const baseRestaurantUrl = getRestaurantServiceUrl();
       try {
-        const storeResp = await fetch(
-          `${getRestaurantServiceUrl()}/api/v1/stores/internal/${encodeURIComponent(String(restaurantId))}`,
+        let storeResp = await fetch(
+          `${baseRestaurantUrl}/api/v1/stores/internal/${encodeURIComponent(String(restaurantId))}`,
           { method: 'GET', headers: getInternalHeaders(), signal: storeCtrl.signal }
         );
         if (storeResp.status === 404) {
-          return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng hợp lệ' });
+          // Thử fallback endpoint công khai phòng trường hợp sai prefix route / deploy lệch phiên bản
+          const fallbackResp = await fetch(
+            `${baseRestaurantUrl}/api/v1/restaurants/${encodeURIComponent(String(restaurantId))}`,
+            { method: 'GET', headers: { Accept: 'application/json' }, signal: storeCtrl.signal }
+          ).catch(() => null);
+          if (fallbackResp && fallbackResp.ok) {
+            storeResp = fallbackResp;
+          }
+        }
+        if (storeResp.status === 404) {
+          return res.status(404).json({
+            success: false,
+            code: 'RESTAURANT_NOT_FOUND',
+            restaurantId: String(restaurantId),
+            message: `Không tìm thấy cửa hàng hợp lệ${restaurantName ? ` ("${restaurantName}")` : ''}. Cửa hàng có thể đã bị xóa hoặc ngừng hoạt động — vui lòng gỡ khỏi giỏ hàng và chọn lại quán.`
+          });
         }
         if (!storeResp.ok) {
           return res.status(503).json({ success: false, message: 'Không thể xác thực thông tin cửa hàng lúc này.' });
@@ -444,7 +471,12 @@ exports.createOrder = async (req, res) => {
       }
 
       if (!storeDoc) {
-        return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng hợp lệ' });
+        return res.status(404).json({
+          success: false,
+          code: 'RESTAURANT_NOT_FOUND',
+          restaurantId: String(restaurantId),
+          message: `Không tìm thấy cửa hàng hợp lệ${restaurantName ? ` ("${restaurantName}")` : ''}. Cửa hàng có thể đã bị xóa hoặc ngừng hoạt động — vui lòng gỡ khỏi giỏ hàng và chọn lại quán.`
+        });
       }
       if (storeDoc.status === 'BANNED' || storeDoc.isActive === false || storeDoc.operatingStatus?.isOpen === false) {
         return res.status(400).json({ success: false, message: 'Quán hiện đang đóng cửa hoặc tạm ngưng nhận đơn.' });
@@ -960,6 +992,9 @@ exports.updateOrderStatus = async (req, res) => {
       order.deliveredAt = new Date();
     }
 
+    let latestCoinsBalance = null;
+    let refundedCoinsTotal = 0;
+
     if (status === 'CANCELLED') {
       const resolvedActor =
         userRole === 'ADMIN' ? 'ADMIN' : isStoreMember ? 'MERCHANT' : 'CUSTOMER';
@@ -975,13 +1010,7 @@ exports.updateOrderStatus = async (req, res) => {
       order.cancelledAt = new Date();
       order.cancelReason = cleanCancelReason;
 
-      if (String(order.paymentMethod || '').toUpperCase() === 'VNPAY' && order.paymentStatus === 'PAID') {
-        order.paymentStatus = 'REFUND_PENDING';
-      } else if (order.paymentStatus === 'UNPAID') {
-        order.paymentStatus = 'FAILED';
-      }
-
-      // Hoàn Xu FoodFast nguyên tử nếu khách đã dùng Xu và chưa từng hoàn trước đó
+      // 1. Hoàn Xu FoodFast nguyên tử nếu khách đã dùng Xu lúc đặt và chưa từng hoàn trước đó
       if (Number(order.coinDiscount) > 0 && !order.coinsRefunded && order.customerId) {
         let refundedClaimed = true;
         if (mongoose.connection && mongoose.connection.readyState === 1 && typeof Order.findOneAndUpdate === 'function') {
@@ -993,14 +1022,75 @@ exports.updateOrderStatus = async (req, res) => {
           refundedClaimed = Boolean(claimedDoc);
         }
         if (refundedClaimed) {
-          order.coinsRefunded = true;
-          await creditUserCoins(
+          const updatedBal = await creditUserCoins(
             order.customerId,
             Number(order.coinDiscount),
             'ORDER_CANCEL_REFUND',
             order._id
           );
+          if (updatedBal !== null) {
+            order.coinsRefunded = true;
+            latestCoinsBalance = updatedBal;
+            refundedCoinsTotal += Number(order.coinDiscount);
+          } else if (mongoose.connection && mongoose.connection.readyState === 1 && typeof Order.findOneAndUpdate === 'function') {
+            await Order.findOneAndUpdate(
+              { _id: order._id },
+              { $set: { coinsRefunded: false } }
+            ).catch(() => {});
+          }
         }
+      }
+
+      // 2. Đơn đã thanh toán VNPay (PAID): quy đổi 100% số tiền đã trả thành FoodFast Xu (1 VNĐ = 1 Xu)
+      const isVnpayPaid =
+        String(order.paymentMethod || '').toUpperCase() === 'VNPAY' &&
+        String(order.paymentStatus || '').toUpperCase() === 'PAID';
+      if (isVnpayPaid) {
+        const vnpayPaidAmount = Math.max(0, Math.round(Number(order.totalPrice) || 0));
+        if (vnpayPaidAmount === 0) {
+          order.paymentStatus = 'REFUNDED';
+        } else if (!order.vnpayRefundedToCoins && order.customerId) {
+          let vnpayClaimed = true;
+          if (mongoose.connection && mongoose.connection.readyState === 1 && typeof Order.findOneAndUpdate === 'function') {
+            const claimedVnpay = await Order.findOneAndUpdate(
+              { _id: order._id, vnpayRefundedToCoins: { $ne: true } },
+              { $set: { vnpayRefundedToCoins: true, vnpayRefundCoinsAmount: vnpayPaidAmount } },
+              { new: true }
+            );
+            vnpayClaimed = Boolean(claimedVnpay);
+          }
+          if (vnpayClaimed) {
+            const updatedBal = await creditUserCoins(
+              order.customerId,
+              vnpayPaidAmount,
+              'VNPAY_CANCEL_TO_COINS',
+              order._id
+            );
+            if (updatedBal !== null) {
+              order.vnpayRefundedToCoins = true;
+              order.vnpayRefundCoinsAmount = vnpayPaidAmount;
+              order.paymentStatus = 'REFUNDED';
+              latestCoinsBalance = updatedBal;
+              refundedCoinsTotal += vnpayPaidAmount;
+            } else {
+              order.vnpayRefundedToCoins = false;
+              order.vnpayRefundCoinsAmount = 0;
+              order.paymentStatus = 'REFUND_PENDING';
+              if (mongoose.connection && mongoose.connection.readyState === 1 && typeof Order.findOneAndUpdate === 'function') {
+                await Order.findOneAndUpdate(
+                  { _id: order._id },
+                  { $set: { vnpayRefundedToCoins: false, vnpayRefundCoinsAmount: 0 } }
+                ).catch(() => {});
+              }
+            }
+          }
+        } else if (order.vnpayRefundedToCoins) {
+          order.paymentStatus = 'REFUNDED';
+        } else {
+          order.paymentStatus = 'REFUND_PENDING';
+        }
+      } else if (order.paymentStatus === 'UNPAID') {
+        order.paymentStatus = 'FAILED';
       }
 
       // Hoàn lại lượt sử dụng voucher nếu đơn từng trừ quota trước khi hủy
@@ -1020,10 +1110,18 @@ exports.updateOrderStatus = async (req, res) => {
       Promise.resolve(publishEvent(DEFAULT_EXCHANGE, routingKey, {
         orderId: order._id ? String(order._id) : id,
         restaurantId: order.restaurantId ? String(order.restaurantId) : null,
+        restaurantName: order.restaurantName || null,
         customerId: order.customerId ? String(order.customerId) : null,
         status: order.status,
+        totalPrice: Number(order.totalPrice) || 0,
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus,
+        coinDiscount: Number(order.coinDiscount) || 0,
+        coinsRefunded: Boolean(order.coinsRefunded),
+        vnpayRefundedToCoins: Boolean(order.vnpayRefundedToCoins),
+        vnpayRefundCoinsAmount: Number(order.vnpayRefundCoinsAmount) || 0,
+        newCoinsBalance: latestCoinsBalance,
+        refundedCoinsTotal,
         cancelledBy: order.cancelledBy || null,
         cancelReason: order.cancelReason || '',
         coinBonusMultiplier: order.coinBonusMultiplier,
@@ -1052,15 +1150,24 @@ exports.updateOrderStatus = async (req, res) => {
         })).catch(() => {});
       }
 
-      // Khi đơn bị hủy -> phát order.cancelled để Delivery Service đóng chuyến tìm tài xế nếu có
+      // Khi đơn bị hủy -> phát order.cancelled để Delivery Service đóng chuyến tìm tài xế & cập nhật Payment/Thông báo
       if (order.status === 'CANCELLED') {
         Promise.resolve(publishEvent(DEFAULT_EXCHANGE, 'order.cancelled', {
           orderId: order._id ? String(order._id) : id,
           restaurantId: order.restaurantId ? String(order.restaurantId) : null,
+          restaurantName: order.restaurantName || null,
           customerId: order.customerId ? String(order.customerId) : null,
+          totalPrice: Number(order.totalPrice) || 0,
           cancelledBy: order.cancelledBy || null,
           cancelReason: order.cancelReason || '',
+          paymentMethod: order.paymentMethod || null,
           paymentStatus: order.paymentStatus || null,
+          coinDiscount: Number(order.coinDiscount) || 0,
+          coinsRefunded: Boolean(order.coinsRefunded),
+          vnpayRefundedToCoins: Boolean(order.vnpayRefundedToCoins),
+          vnpayRefundCoinsAmount: Number(order.vnpayRefundCoinsAmount) || 0,
+          newCoinsBalance: latestCoinsBalance,
+          refundedCoinsTotal,
           cancelledAt: order.cancelledAt || new Date()
         })).catch(() => {});
       }
@@ -1069,7 +1176,9 @@ exports.updateOrderStatus = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: `Đã cập nhật trạng thái đơn hàng sang ${order.status}`,
-      data: order
+      data: order,
+      ...(latestCoinsBalance !== null ? { newCoinsBalance: latestCoinsBalance } : {}),
+      ...(refundedCoinsTotal > 0 ? { refundedCoinsTotal } : {})
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });

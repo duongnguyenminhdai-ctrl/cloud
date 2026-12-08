@@ -105,6 +105,8 @@ services:
       MONGO_URI_RESTAURANT: ${MONGO_URI_RESTAURANT}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:3005}
+      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:3002}
       REQUIRE_PHONE_VERIFICATION: ${REQUIRE_PHONE_VERIFICATION:-true}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
@@ -146,6 +148,8 @@ services:
       MONGO_URI_ORDER: ${MONGO_URI_ORDER}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:3005}
+      RESTAURANT_SERVICE_URL: ${RESTAURANT_SERVICE_URL:-http://restaurant-service:3001}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
     depends_on:
       rabbitmq:
@@ -178,6 +182,9 @@ services:
       MONGO_URI: ${MONGO_URI_PAYMENT}
       MONGO_URI_PAYMENT: ${MONGO_URI_PAYMENT}
       JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:3002}
+      RESTAURANT_SERVICE_URL: ${RESTAURANT_SERVICE_URL:-http://restaurant-service:3001}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
       VNP_TMN_CODE: ${VNP_TMN_CODE:-}
       VNP_HASH_SECRET: ${VNP_HASH_SECRET:-}
@@ -214,6 +221,10 @@ services:
       MONGO_URI: ${MONGO_URI_DELIVERY}
       MONGO_URI_DELIVERY: ${MONGO_URI_DELIVERY}
       JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:3005}
+      RESTAURANT_SERVICE_URL: ${RESTAURANT_SERVICE_URL:-http://restaurant-service:3001}
+      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:3002}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
     depends_on:
       rabbitmq:

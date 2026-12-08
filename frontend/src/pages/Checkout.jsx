@@ -4,7 +4,7 @@ import { ShoppingBag, Plus, Minus, Trash2, ArrowLeft, CreditCard, Banknote, QrCo
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { useUserLocation } from '../hooks/useUserLocation';
-import { orderApi, paymentApi, voucherApi, authApi } from '../api/client';
+import { orderApi, paymentApi, voucherApi, authApi, restaurantApi } from '../api/client';
 import AddressPickerModal from '../components/AddressPickerModal';
 import VoucherPickerModal from '../components/VoucherPickerModal';
 import { calculateShippingFee } from '../utils/pricingEngine';
@@ -25,7 +25,8 @@ export default function Checkout() {
     updateVariantQuantity,
     removeFromCart,
     clearRestaurantCart,
-    clearCart
+    clearCart,
+    syncRestaurantSnapshots
   } = useCart();
   const { user, isAuthenticated, loginWithToken, updateUserProfile } = useAuth();
   const navigate = useNavigate();
@@ -131,6 +132,69 @@ export default function Checkout() {
       });
     }
   };
+
+  const [invalidStoresMap, setInvalidStoresMap] = useState({});
+  const [closedStoresMap, setClosedStoresMap] = useState({});
+  const activeGroupIdsKey = activeGroups.map((g) => g.restaurantId).join('|');
+
+  // Đồng bộ dữ liệu quán mới nhất & phát hiện quán đã bị xóa / không hợp lệ trong giỏ hàng
+  useEffect(() => {
+    const storeIds = activeGroupIdsKey ? activeGroupIdsKey.split('|').filter(Boolean) : [];
+    if (storeIds.length === 0) {
+      setInvalidStoresMap({});
+      setClosedStoresMap({});
+      return;
+    }
+
+    let isMounted = true;
+    const validateCartStores = async () => {
+      const nextInvalid = {};
+      const nextClosed = {};
+      const freshMap = {};
+
+      await Promise.all(
+        storeIds.map(async (rid) => {
+          if (!rid || rid === 'unknown' || rid === 'default_restaurant' || /^store_/i.test(rid)) {
+            nextInvalid[rid] = 'Mã cửa hàng cũ/mẫu trong giỏ không còn hợp lệ để đặt đơn.';
+            return;
+          }
+          try {
+            const res = await restaurantApi.getById(rid);
+            const st = res?.data?.data;
+            if (res?.data?.success && st) {
+              freshMap[rid] = st;
+              if (st.status === 'BANNED' || st.isActive === false) {
+                nextClosed[rid] = 'Quán hiện đang tạm ngưng hoạt động.';
+              } else if (st.operatingStatus?.isOpen === false) {
+                nextClosed[rid] = 'Quán hiện đang đóng cửa.';
+              } else if (
+                st.operatingStatus?.isBusy &&
+                (!st.operatingStatus.busyUntil || new Date(st.operatingStatus.busyUntil) > new Date())
+              ) {
+                nextClosed[rid] = 'Quán đang bận tạm ngưng nhận đơn.';
+              }
+            }
+          } catch (err) {
+            if (err?.response?.status === 404) {
+              nextInvalid[rid] = 'Cửa hàng này không còn tồn tại trên hệ thống (có thể đã bị xóa).';
+            }
+          }
+        })
+      );
+
+      if (!isMounted) return;
+      if (Object.keys(freshMap).length > 0) {
+        syncRestaurantSnapshots?.(freshMap);
+      }
+      setInvalidStoresMap(nextInvalid);
+      setClosedStoresMap(nextClosed);
+    };
+
+    validateCartStores();
+    return () => {
+      isMounted = false;
+    };
+  }, [activeGroupIdsKey]);
 
   // Trạng thái mã giảm giá (FoodFast Voucher & Modal — hỗ trợ theo từng quán)
   const [voucherCode, setVoucherCode] = useState('');
@@ -513,6 +577,13 @@ export default function Checkout() {
       return;
     }
 
+    const invalidSelected = selectedGroups.filter((g) => invalidStoresMap[g.restaurantId]);
+    if (invalidSelected.length > 0) {
+      const names = invalidSelected.map((g) => `"${g.restaurant?.name || g.restaurantId}"`).join(', ');
+      setError(`Cửa hàng ${names} không còn hợp lệ hoặc đã bị xóa khỏi hệ thống. Vui lòng bấm "Gỡ quán khỏi giỏ" để tiếp tục đặt hàng.`);
+      return;
+    }
+
     if (isFirebasePhoneConfigured && !user?.phoneVerified) {
       setError('Vui lòng xác thực số điện thoại qua mã OTP SMS bên phải (chỉ cần thực hiện 1 lần) trước khi đặt hàng để chống đơn ảo.');
       return;
@@ -521,6 +592,7 @@ export default function Checkout() {
     setLoading(true);
     setError(null);
 
+    let lastSubmittingStoreId = null;
     try {
       const toPersistableOrderImage = (img) => {
         if (typeof img !== 'string') return undefined;
@@ -541,6 +613,7 @@ export default function Checkout() {
       // Mỗi quán trong giỏ tạo thành 1 đơn hàng độc lập để Bếp & Tài xế xử lý chuẩn xác
       for (let idx = 0; idx < selectedGroups.length; idx += 1) {
         const group = selectedGroups[idx];
+        lastSubmittingStoreId = group.restaurantId;
         const storeRest = group.restaurant || {};
         const storeItems = group.items || [];
         const storeVoucher = appliedVouchersByStore[group.restaurantId] || null;
@@ -720,8 +793,19 @@ export default function Checkout() {
     } catch (err) {
       console.error('Lỗi khi đặt hàng:', err);
       const status = err.response?.status;
-      if (err.response?.data?.message) {
-        setError(err.response.data.message);
+      const errCode = err.response?.data?.code;
+      const errMsg = err.response?.data?.message || '';
+      if (status === 404 && (errCode === 'RESTAURANT_NOT_FOUND' || /không tìm thấy cửa hàng hợp lệ/i.test(errMsg))) {
+        const failedStoreId = err.response?.data?.restaurantId || lastSubmittingStoreId;
+        if (failedStoreId) {
+          setInvalidStoresMap((prev) => ({
+            ...prev,
+            [failedStoreId]: 'Cửa hàng này không còn tồn tại trên hệ thống hoặc mã quán trong giỏ không hợp lệ.'
+          }));
+        }
+      }
+      if (errMsg) {
+        setError(errMsg);
       } else if (status === 413) {
         setError('Dữ liệu đơn hàng quá lớn. Vui lòng thử đặt lại hoặc chọn lại món.');
       } else if (status === 502 || status === 503 || status === 504 || err.code === 'ECONNABORTED' || err.code === 'ERR_NETWORK') {
@@ -776,9 +860,24 @@ export default function Checkout() {
       </div>
 
       {error && (
-        <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-200 text-sm font-medium flex items-center gap-2">
-          <AlertCircle className="w-5 h-5 shrink-0 text-red-600 dark:text-red-400" />
-          <span>{error}</span>
+        <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-200 text-sm font-medium flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <AlertCircle className="w-5 h-5 shrink-0 text-red-600 dark:text-red-400" />
+            <span>{error}</span>
+          </div>
+          {Object.keys(invalidStoresMap).length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                Object.keys(invalidStoresMap).forEach((rid) => clearRestaurantCart(rid));
+                setInvalidStoresMap({});
+                setError(null);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shrink-0 cursor-pointer transition-colors"
+            >
+              Gỡ quán không hợp lệ khỏi giỏ
+            </button>
+          )}
         </div>
       )}
 
@@ -883,6 +982,28 @@ export default function Checkout() {
                         Xóa quán
                       </button>
                     </div>
+
+                    {(invalidStoresMap[group.restaurantId] || closedStoresMap[group.restaurantId]) && (
+                      <div
+                        className={`px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 border-b ${
+                          invalidStoresMap[group.restaurantId]
+                            ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-200'
+                            : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-semibold">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>{invalidStoresMap[group.restaurantId] || closedStoresMap[group.restaurantId]}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => clearRestaurantCart(group.restaurantId)}
+                          className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] shrink-0 cursor-pointer transition-colors"
+                        >
+                          Gỡ quán khỏi giỏ
+                        </button>
+                      </div>
+                    )}
 
                     {/* Món ăn của quán */}
                     <div className="px-4 divide-y divide-gray-100 dark:divide-[rgba(240,234,224,0.08)]">

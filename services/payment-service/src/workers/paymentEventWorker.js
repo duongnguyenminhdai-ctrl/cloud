@@ -109,6 +109,42 @@ async function handleOrderCreatedPayment(orderData) {
   return { status: 'FAILED', amount };
 }
 
+/**
+ * Đồng bộ trạng thái giao dịch Payment khi đơn hàng bị hủy (order.cancelled)
+ */
+async function handleOrderCancelledPayment(cancelData) {
+  const orderId = cancelData?.orderId || cancelData?._id;
+  if (!orderId || !isPaymentDbReady()) return null;
+
+  const cleanOrderId = String(orderId);
+  const nextOrderPayStatus = String(cancelData?.paymentStatus || '').toUpperCase();
+
+  if (cancelData?.vnpayRefundedToCoins || nextOrderPayStatus === 'REFUNDED') {
+    await Payment.findOneAndUpdate(
+      { orderId: cleanOrderId, status: { $in: ['SUCCESS', 'REFUND_PENDING'] } },
+      { $set: { status: 'REFUNDED' } },
+      { new: true }
+    );
+    return { status: 'REFUNDED' };
+  }
+
+  if (nextOrderPayStatus === 'REFUND_PENDING') {
+    await Payment.findOneAndUpdate(
+      { orderId: cleanOrderId, status: 'SUCCESS' },
+      { $set: { status: 'REFUND_PENDING' } },
+      { new: true }
+    );
+    return { status: 'REFUND_PENDING' };
+  }
+
+  await Payment.findOneAndUpdate(
+    { orderId: cleanOrderId, status: { $in: ['PENDING', 'COD_PENDING'] } },
+    { $set: { status: 'CANCELLED' } },
+    { new: true }
+  );
+  return { status: 'CANCELLED' };
+}
+
 async function registerPaymentEventConsumers() {
   await consumeEvent(
     DEFAULT_EXCHANGE,
@@ -122,9 +158,23 @@ async function registerPaymentEventConsumers() {
       }
     }
   );
+
+  await consumeEvent(
+    DEFAULT_EXCHANGE,
+    'payment_order_cancelled_queue',
+    'order.cancelled',
+    async (cancelData) => {
+      try {
+        await handleOrderCancelledPayment(cancelData);
+      } catch (err) {
+        console.error(`[${SERVICE_NAME}] ❌ Lỗi đồng bộ thanh toán order.cancelled:`, err.message);
+      }
+    }
+  );
 }
 
 module.exports = {
   registerPaymentEventConsumers,
-  handleOrderCreatedPayment
+  handleOrderCreatedPayment,
+  handleOrderCancelledPayment
 };

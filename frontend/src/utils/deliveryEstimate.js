@@ -30,7 +30,9 @@ export function calculateHaversineDistance(lat1, lon1, lat2, lon2) {
  * Tính ước lượng dự phòng (Fallback) khi API OSRM bị lỗi hoặc timeout
  * Sử dụng khoảng cách Haversine * 1.25 (hệ số uốn lượn đường bộ thành phố)
  */
-export function computeFallbackEstimate(userCoord, storeCoord, prepTime = 15) {
+export function computeFallbackEstimate(userCoord, storeCoord, prepTime = 15, deliveryBuffer = 10) {
+  const safePrep = typeof prepTime === 'number' && !isNaN(prepTime) && prepTime >= 0 ? prepTime : 15;
+  const safeBuffer = typeof deliveryBuffer === 'number' && !isNaN(deliveryBuffer) && deliveryBuffer >= 5 ? Math.min(30, deliveryBuffer) : 10;
   if (
     !userCoord ||
     typeof userCoord.lat !== 'number' ||
@@ -42,8 +44,8 @@ export function computeFallbackEstimate(userCoord, storeCoord, prepTime = 15) {
     return {
       distanceKm: '2.5',
       drivingMinutes: 7,
-      minEstimate: prepTime + 7,
-      maxEstimate: prepTime + 17,
+      minEstimate: safePrep + 7,
+      maxEstimate: safePrep + 7 + safeBuffer,
       isFallback: true
     };
   }
@@ -58,8 +60,8 @@ export function computeFallbackEstimate(userCoord, storeCoord, prepTime = 15) {
   const roadKm = Math.max(0.3, directKm * 1.25);
   // Vận tốc trung bình xe máy đô thị khoảng 24 km/h (~ 2.5 phút/km)
   const drivingMinutes = Math.max(3, Math.ceil((roadKm / 24) * 60));
-  const minEstimate = prepTime + drivingMinutes;
-  const maxEstimate = minEstimate + 10;
+  const minEstimate = safePrep + drivingMinutes;
+  const maxEstimate = minEstimate + safeBuffer;
 
   return {
     distanceKm: roadKm.toFixed(1),
@@ -82,8 +84,9 @@ export function computeFallbackEstimate(userCoord, storeCoord, prepTime = 15) {
  * @param {string} [options.storeId] Mã quán ăn để tối ưu cache key
  * @returns {Promise<{ distanceKm: string, drivingMinutes: number, minEstimate: number, maxEstimate: number, isFallback: boolean }>}
  */
-export async function getDeliveryEstimate({ userCoord, storeCoord, prepTime = 15, storeId = '' }) {
-  const safePrep = typeof prepTime === 'number' && prepTime >= 0 ? prepTime : 15;
+export async function getDeliveryEstimate({ userCoord, storeCoord, prepTime = 15, deliveryBuffer = 10, storeId = '' }) {
+  const safePrep = typeof prepTime === 'number' && !isNaN(prepTime) && prepTime >= 0 ? prepTime : 15;
+  const safeBuffer = typeof deliveryBuffer === 'number' && !isNaN(deliveryBuffer) && deliveryBuffer >= 5 ? Math.min(30, deliveryBuffer) : 10;
 
   if (
     !userCoord ||
@@ -93,7 +96,7 @@ export async function getDeliveryEstimate({ userCoord, storeCoord, prepTime = 15
     typeof storeCoord.lat !== 'number' ||
     typeof storeCoord.lng !== 'number'
   ) {
-    return computeFallbackEstimate(userCoord, storeCoord, safePrep);
+    return computeFallbackEstimate(userCoord, storeCoord, safePrep, safeBuffer);
   }
 
   // Làm tròn tọa độ tới 3 chữ số thập phân (~100m) để cache tối ưu khi GPS dao động nhẹ
@@ -101,7 +104,7 @@ export async function getDeliveryEstimate({ userCoord, storeCoord, prepTime = 15
   const uLng = userCoord.lng.toFixed(3);
   const sLat = storeCoord.lat.toFixed(3);
   const sLng = storeCoord.lng.toFixed(3);
-  const cacheKey = `${storeId || ''}_${uLng},${uLat}_${sLng},${sLat}_${safePrep}`;
+  const cacheKey = `${storeId || ''}_${uLng},${uLat}_${sLng},${sLat}_${safePrep}_${safeBuffer}`;
 
   // 1. Kiểm tra cache trong bộ nhớ
   if (estimateCache.has(cacheKey)) {
@@ -144,7 +147,7 @@ export async function getDeliveryEstimate({ userCoord, storeCoord, prepTime = 15
         // route.duration tính bằng giây
         const drivingMinutes = Math.max(2, Math.ceil(route.duration / 60));
         const minEstimate = safePrep + drivingMinutes;
-        const maxEstimate = minEstimate + 10;
+        const maxEstimate = minEstimate + safeBuffer;
 
         const result = {
           distanceKm,
@@ -162,7 +165,7 @@ export async function getDeliveryEstimate({ userCoord, storeCoord, prepTime = 15
     } catch (err) {
       clearTimeout(timeoutId);
       // Fallback về tính toán Haversine nếu mạng chậm hoặc lỗi
-      const fallbackResult = computeFallbackEstimate(userCoord, storeCoord, safePrep);
+      const fallbackResult = computeFallbackEstimate(userCoord, storeCoord, safePrep, safeBuffer);
       // Cache cả kết quả fallback trong 30 giây để tránh bắn liên tục vào OSRM khi down
       estimateCache.set(cacheKey, fallbackResult);
       return fallbackResult;

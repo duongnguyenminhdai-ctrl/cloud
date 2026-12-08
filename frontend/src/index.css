@@ -40,17 +40,20 @@ html {
   scroll-behavior: smooth;
   max-width: 100%;
   overflow-x: hidden;
+  overflow-x: clip;
 }
 
 body {
   max-width: 100%;
   overflow-x: hidden;
+  overflow-x: clip;
   position: relative;
 }
 
 #root {
   max-width: 100%;
   overflow-x: hidden;
+  overflow-x: clip;
   min-height: 100vh;
 }
 
@@ -264,7 +267,6 @@ a[role="button"]:not([aria-disabled="true"]):not(.no-motion),
               border-color var(--dur-normal) ease,
               color var(--dur-normal) ease,
               opacity var(--dur-normal) ease;
-  will-change: transform;
 }
 
 /* Hover: nâng nhẹ 1.5px và mở rộng độ mềm bóng đổ */
@@ -290,7 +292,6 @@ a[role="button"]:not([aria-disabled="true"]):not(.no-motion):active,
               box-shadow var(--dur-slow) var(--ease-smooth),
               border-color var(--dur-normal) ease,
               background-color var(--dur-normal) ease;
-  will-change: transform, box-shadow;
 }
 
 .sketch-card:hover,
@@ -478,10 +479,9 @@ html:not(.dark) .merchant-sketchbook-theme .fixed.inset-0 > div {
   box-shadow: 0 20px 45px rgba(43, 39, 33, 0.12) !important;
 }
 
-html:not(.dark) .admin-sketchbook-theme [class*="bg-black/"],
-html:not(.dark) .merchant-sketchbook-theme [class*="bg-black/"] {
+html:not(.dark) .admin-sketchbook-theme .fixed.inset-0[class*="bg-black/"],
+html:not(.dark) .merchant-sketchbook-theme .fixed.inset-0[class*="bg-black/"] {
   background-color: rgba(43, 39, 33, 0.45) !important;
-  backdrop-filter: blur(4px) !important;
 }
 
 html:not(.dark) .admin-sketchbook-theme header,

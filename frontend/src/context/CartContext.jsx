@@ -67,12 +67,22 @@ export const CartProvider = ({ children }) => {
     }
 
     const addQty = Number(item.quantity) || 1;
-    const restId = restaurant?._id || item.restaurantId || 'unknown';
+    const restId = String(restaurant?._id || restaurant?.id || item.restaurantId || '').trim() || 'unknown';
     const rawKey = item.cartItemId || item.menuItemId || item._id;
     const targetKey = String(rawKey).startsWith(`${restId}__`) ? rawKey : `${restId}__${rawKey}`;
+    const restLat = restaurant?.lat ?? restaurant?.latitude ?? item.restaurantLat;
+    const restLng = restaurant?.lng ?? restaurant?.longitude ?? item.restaurantLng;
 
-    if (restaurant?._id) {
-      setCurrentRestaurant(restaurant);
+    if (restId !== 'unknown') {
+      setCurrentRestaurant({
+        ...(restaurant || {}),
+        _id: restId,
+        name: restaurant?.name || item.restaurantName || 'Cửa hàng',
+        image: restaurant?.image || item.restaurantImage || '',
+        address: restaurant?.address || item.restaurantAddress || '',
+        lat: restLat,
+        lng: restLng
+      });
     }
 
     setCartItems((prevItems) => {
@@ -88,12 +98,12 @@ export const CartProvider = ({ children }) => {
         newItems[existingIndex] = {
           ...prevItem,
           cartItemId: targetKey,
-          restaurantId: prevItem.restaurantId || restId,
-          restaurantName: prevItem.restaurantName || restaurant?.name || 'Cửa hàng',
-          restaurantImage: prevItem.restaurantImage || restaurant?.image || '',
-          restaurantAddress: prevItem.restaurantAddress || restaurant?.address || '',
-          restaurantLat: prevItem.restaurantLat ?? restaurant?.lat,
-          restaurantLng: prevItem.restaurantLng ?? restaurant?.lng,
+          restaurantId: prevItem.restaurantId && prevItem.restaurantId !== 'unknown' ? prevItem.restaurantId : restId,
+          restaurantName: restaurant?.name || prevItem.restaurantName || 'Cửa hàng',
+          restaurantImage: restaurant?.image || prevItem.restaurantImage || '',
+          restaurantAddress: restaurant?.address || prevItem.restaurantAddress || '',
+          restaurantLat: restLat ?? prevItem.restaurantLat,
+          restaurantLng: restLng ?? prevItem.restaurantLng,
           quantity: (Number(prevItem.quantity) || 1) + addQty,
         };
         return newItems;
@@ -108,8 +118,8 @@ export const CartProvider = ({ children }) => {
             restaurantName: restaurant?.name || item.restaurantName || 'Cửa hàng',
             restaurantImage: restaurant?.image || item.restaurantImage || '',
             restaurantAddress: restaurant?.address || item.restaurantAddress || '',
-            restaurantLat: restaurant?.lat ?? item.restaurantLat,
-            restaurantLng: restaurant?.lng ?? item.restaurantLng,
+            restaurantLat: restLat,
+            restaurantLng: restLng,
             quantity: addQty,
           }
         ];
@@ -224,6 +234,55 @@ export const CartProvider = ({ children }) => {
       )
     : 0;
 
+  // Cập nhật thông tin quán mới nhất vào giỏ (khi quán vừa đổi tên, ảnh, địa chỉ hoặc tọa độ)
+  const syncRestaurantSnapshots = (storeMap = {}) => {
+    if (!storeMap || typeof storeMap !== 'object') return;
+    setCartItems((prevItems) => {
+      let changed = false;
+      const nextItems = prevItems.map((it) => {
+        const rid = String(it.restaurantId || currentRestaurant?._id || '');
+        const fresh = storeMap[rid];
+        if (!fresh) return it;
+        const nextName = fresh.name || it.restaurantName;
+        const nextImg = fresh.image ?? it.restaurantImage;
+        const nextAddr = fresh.address || it.restaurantAddress;
+        const nextLat = fresh.latitude ?? fresh.lat ?? it.restaurantLat;
+        const nextLng = fresh.longitude ?? fresh.lng ?? it.restaurantLng;
+        if (
+          nextName !== it.restaurantName ||
+          nextImg !== it.restaurantImage ||
+          nextAddr !== it.restaurantAddress ||
+          nextLat !== it.restaurantLat ||
+          nextLng !== it.restaurantLng
+        ) {
+          changed = true;
+          return {
+            ...it,
+            restaurantName: nextName,
+            restaurantImage: nextImg,
+            restaurantAddress: nextAddr,
+            restaurantLat: nextLat,
+            restaurantLng: nextLng
+          };
+        }
+        return it;
+      });
+      return changed ? nextItems : prevItems;
+    });
+
+    setCurrentRestaurant((prevRest) => {
+      const rid = String(prevRest?._id || '');
+      const fresh = storeMap[rid];
+      if (!fresh) return prevRest;
+      return {
+        ...prevRest,
+        ...fresh,
+        lat: fresh.latitude ?? fresh.lat ?? prevRest.lat,
+        lng: fresh.longitude ?? fresh.lng ?? prevRest.lng
+      };
+    });
+  };
+
   // Xóa giỏ hàng của riêng một quán cụ thể (khi đặt xong quán đó hoặc khách xóa nhóm quán)
   const clearRestaurantCart = (restaurantId) => {
     if (!restaurantId) return;
@@ -293,6 +352,7 @@ export const CartProvider = ({ children }) => {
         updateVariantQuantity,
         clearRestaurantCart,
         clearCart,
+        syncRestaurantSnapshots,
       }}
     >
       {children}

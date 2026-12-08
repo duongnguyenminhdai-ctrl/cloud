@@ -59,7 +59,7 @@
 ## 5. Chính sách Hủy đơn, Hoàn tiền & Xác thực tài khoản
 - **Quyền hủy đơn:**
   - Khách hàng có thể tự hủy đơn khi đơn còn ở trạng thái **`PENDING`** (quán chưa bấm xác nhận làm món). Khi quán đã bấm nhận chế biến (`PREPARING`) trở đi, khách không thể tự hủy để tránh lãng phí nguyên liệu; chỉ chủ quán mới hủy được nếu có sự cố trước lúc tài xế nhận món.
-  - Khi đơn hủy hợp lệ: FoodFast tự động hoàn lại số **FoodFast Xu** đã dùng, trả lại lượt Voucher (nếu có), và gắn trạng thái `REFUND_PENDING` cho đơn VNPay đã thanh toán.
+  - **Khi đơn hủy hợp lệ:** FoodFast tự động hoàn lại số **FoodFast Xu** đã dùng, trả lại lượt Voucher (nếu có); đặc biệt với đơn **VNPay đã thanh toán (`PAID`)**, 100% số tiền VNPay đã trả sẽ được **tự động quy đổi thành FoodFast Xu (`1 VNĐ = 1 Xu`)** cộng thẳng vào ví Xu của khách và chuyển trạng thái thanh toán sang `REFUNDED` (bất kể khách hủy lúc `PENDING` hay quán/Admin hủy do sự cố). Với đơn VNPay chưa thanh toán (`UNPAID`) thì chuyển sang `FAILED`.
 - **Xác thực SĐT (Firebase SMS OTP):** Khi hệ thống bật chế độ xác thực SĐT, mỗi số điện thoại Việt Nam hợp lệ 10 chữ số (`03/05/07/08/09`) xác thực OTP 1 lần và chỉ gắn với 1 tài khoản duy nhất để chống đơn ảo.
 - **Điểm danh hàng ngày:** Người dùng có thể mở mục Điểm danh hàng ngày trên thanh điều hướng để tích thêm FoodFast Xu.
 

@@ -654,4 +654,91 @@ describe('Cross-Service Zero-useDb Security, Phương án B & State Machine Hard
     expect(toppingOrderRes.body.data.items[0].price).toBe(60000);
     expect(toppingOrderRes.body.data.totalPrice).toBe(76000);
   });
+
+  it('CS-6: Hủy đơn VNPay đã thanh toán (PAID) tự quy đổi 100% thành FoodFast Xu (1 VNĐ = 1 Xu) và chống cộng trùng', async () => {
+    const coinsBefore = mockMemDb.users[0].coins;
+
+    const vnpOrderRes = await request(orderApp)
+      .post('/api/v1/orders')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        restaurantId: restId,
+        items: [{ menuItemId: 'dish_01', name: 'Bún Chả Hà Nội', price: 50000, quantity: 1 }],
+        shippingFee: 16000,
+        paymentMethod: 'VNPAY'
+      });
+    expect(vnpOrderRes.statusCode).toBe(201);
+    const vnpOrderId = String(vnpOrderRes.body.data._id);
+    expect(vnpOrderRes.body.data.totalPrice).toBe(66000);
+
+    const paidQuery = signVnpayQuery({
+      vnp_TxnRef: vnpOrderId,
+      vnp_Amount: 66000 * 100,
+      vnp_ResponseCode: '00',
+      vnp_TransactionNo: 'VNP_TXN_CANCEL_COINS'
+    });
+    const returnRes = await request(paymentApp).get('/api/v1/payments/vnpay-return').query(paidQuery);
+    expect(returnRes.statusCode).toBe(302);
+
+    const paidOrder = mockMemDb.orders.find((o) => String(o._id) === vnpOrderId);
+    expect(paidOrder.paymentStatus).toBe('PAID');
+
+    const cancelRes = await request(orderApp)
+      .put(`/api/v1/orders/${vnpOrderId}/status`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ status: 'CANCELLED', cancelReason: 'Đổi ý sau thanh toán' });
+
+    expect(cancelRes.statusCode).toBe(200);
+    expect(cancelRes.body.data.status).toBe('CANCELLED');
+    expect(cancelRes.body.data.paymentStatus).toBe('REFUNDED');
+    expect(cancelRes.body.data.vnpayRefundedToCoins).toBe(true);
+    expect(cancelRes.body.data.vnpayRefundCoinsAmount).toBe(66000);
+    expect(cancelRes.body.refundedCoinsTotal).toBe(66000);
+    expect(mockMemDb.users[0].coins).toBe(coinsBefore + 66000);
+
+    // Gọi hủy lại lần 2 bị chặn 400 và không cộng Xu trùng
+    const dupRes = await request(orderApp)
+      .put(`/api/v1/orders/${vnpOrderId}/status`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ status: 'CANCELLED' });
+    expect(dupRes.statusCode).toBe(400);
+    expect(mockMemDb.users[0].coins).toBe(coinsBefore + 66000);
+  });
+
+  test('Chuẩn hóa RESTAURANT_SERVICE_URL khi dư /api/v1 & trả RESTAURANT_NOT_FOUND rõ ràng nếu quán không tồn tại', async () => {
+    const prevUrl = process.env.RESTAURANT_SERVICE_URL;
+    try {
+      // Cố tình cấu hình RESTAURANT_SERVICE_URL dư /api/v1 để kiểm tra khả năng tự chuẩn hóa origin
+      process.env.RESTAURANT_SERVICE_URL = `${restSrv.url}/api/v1/`;
+
+      const okRes = await request(orderApp)
+        .post('/api/v1/orders')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({
+          restaurantId: restId,
+          items: [{ menuItemId: 'dish_01', name: 'Bún Chả Hà Nội', price: 50000, quantity: 1 }],
+          shippingFee: 16000,
+          paymentMethod: 'COD'
+        });
+      expect(okRes.statusCode).toBe(201);
+
+      // Khi gửi mã quán không tồn tại / đã bị xóa -> trả 404 kèm code RESTAURANT_NOT_FOUND & restaurantId
+      const missingRes = await request(orderApp)
+        .post('/api/v1/orders')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({
+          restaurantId: '65f999999999999999999999',
+          restaurantName: 'Quán Đã Xóa',
+          items: [{ menuItemId: 'dish_01', name: 'Bún Chả Hà Nội', price: 50000, quantity: 1 }],
+          shippingFee: 16000,
+          paymentMethod: 'COD'
+        });
+      expect(missingRes.statusCode).toBe(404);
+      expect(missingRes.body.code).toBe('RESTAURANT_NOT_FOUND');
+      expect(missingRes.body.restaurantId).toBe('65f999999999999999999999');
+      expect(missingRes.body.message).toMatch(/Không tìm thấy cửa hàng hợp lệ/);
+    } finally {
+      process.env.RESTAURANT_SERVICE_URL = prevUrl;
+    }
+  });
 });

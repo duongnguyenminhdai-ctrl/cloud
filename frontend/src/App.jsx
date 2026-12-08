@@ -118,7 +118,7 @@ function AppContent() {
     <IntroGatekeeper>
       <ScrollToTop />
       <div
-        className={`min-h-screen flex flex-col font-sans relative w-full max-w-full overflow-x-hidden ${isAuthPage
+        className={`min-h-screen flex flex-col font-sans relative w-full max-w-full overflow-x-clip ${isAuthPage
           ? 'bg-transparent'
           : 'bg-[var(--app-bg,#ece7dc)] dark:bg-[#161412] text-[#2b2721] dark:text-[#ede6d8]'
           }`}
@@ -127,19 +127,19 @@ function AppContent() {
         {!isAuthPage && !isIntro && (
           <>
             <div
-              className="fixed inset-0 pointer-events-none z-0 opacity-45 dark:opacity-20 dark:brightness-50 bg-cover bg-top transition-opacity duration-300"
+              className="fixed inset-0 pointer-events-none z-0 opacity-45 dark:opacity-15 bg-cover bg-top"
               style={{ backgroundImage: 'url("/landing-pages/meng-to-sketchbook/bg-wash.jpg")' }}
               aria-hidden="true"
             />
             <div
-              className="fixed inset-0 pointer-events-none z-0 bg-gradient-to-b from-[#ece7dc]/30 via-[#ece7dc]/70 to-[#ece7dc] dark:from-[#161412]/40 dark:via-[#161412]/80 dark:to-[#161412] opacity-90 transition-colors duration-300"
+              className="fixed inset-0 pointer-events-none z-0 bg-gradient-to-b from-[#ece7dc]/30 via-[#ece7dc]/70 to-[#ece7dc] dark:from-[#161412]/65 dark:via-[#161412]/85 dark:to-[#161412] opacity-95"
               aria-hidden="true"
             />
           </>
         )}
 
         {!isIntro && <Navbar />}
-        <main className={`flex-1 flex flex-col w-full max-w-full min-w-0 overflow-x-hidden ${!isAuthPage && !isIntro ? 'relative z-10 pb-16 md:pb-0' : ''}`}>
+        <main className={`flex-1 flex flex-col w-full max-w-full min-w-0 overflow-x-clip ${!isAuthPage && !isIntro ? 'relative z-10 pb-16 md:pb-0' : ''}`}>
           <RouteErrorBoundary resetKey={location.pathname}>
           <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
@@ -181,7 +181,7 @@ function AppContent() {
 
         {/* Footer Sổ Tay Ký Họa FoodFast đồng bộ toàn hệ thống */}
         {!isAuthPage && !isIntro && (
-          <footer className="relative z-10 border-t border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] bg-[#f7f4ee]/90 dark:bg-[#1c1916]/95 backdrop-blur-xs py-8 mt-auto text-[#2b2721] dark:text-[#ede6d8]">
+          <footer className="relative z-10 border-t border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] bg-[#f7f4ee]/[0.97] dark:bg-[#1c1916]/[0.97] py-8 mt-auto text-[#2b2721] dark:text-[#ede6d8]">
             <div className="max-w-5xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4 text-center sm:text-left">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-full overflow-hidden shrink-0 drop-shadow-xs">

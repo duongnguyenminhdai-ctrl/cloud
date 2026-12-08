@@ -161,7 +161,35 @@ const restaurantSchema = new mongoose.Schema(
     },
     prep_time: {
       type: Number,
-      default: 15
+      default: 15,
+      min: 5,
+      max: 90
+    },
+    delivery_time_buffer: {
+      type: Number,
+      default: 10,
+      min: 5,
+      max: 30
+    },
+    min_order_value: {
+      type: Number,
+      default: 20000,
+      min: 0
+    },
+    description: {
+      type: String,
+      trim: true,
+      default: ''
+    },
+    premisesType: {
+      type: String,
+      enum: ['STOREFRONT', 'ALLEY', 'MALL_KIOSK', 'CLOUD_KITCHEN', 'HOME_KITCHEN'],
+      default: 'STOREFRONT'
+    },
+    pickupNote: {
+      type: String,
+      trim: true,
+      default: ''
     },
     image: {
       type: String,
@@ -457,6 +485,16 @@ const restaurantSchema = new mongoose.Schema(
         createdAt: { type: Date, default: Date.now },
         isRead: { type: Boolean, default: false },
         meta: { type: mongoose.Schema.Types.Mixed, default: () => ({}) }
+      }
+    ],
+
+    // 18. Lịch sử chủ quán tự chỉnh sửa nội dung hiển thị
+    profileChangeLogs: [
+      {
+        changedAt: { type: Date, default: Date.now },
+        changedBy: { type: String, default: '' },
+        fields: { type: [String], default: [] },
+        summary: { type: String, default: '' }
       }
     ]
   },

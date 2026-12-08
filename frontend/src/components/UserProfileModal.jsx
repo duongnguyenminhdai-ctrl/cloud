@@ -5,12 +5,15 @@ import {
   ShieldCheck, Eye, EyeOff, Save, CheckCircle2, AlertCircle, Camera, Trash2
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import { authApi } from '../api/client';
 import UserAvatar from './UserAvatar';
 import { compressAvatarFile } from '../utils/imageHelpers';
 
-export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
+export default function UserProfileModal({ isOpen, onClose, isDark: isDarkProp }) {
   const { user, updateUserProfile, loginWithToken } = useAuth();
+  const { isDark: contextIsDark } = useTheme();
+  const isDark = isDarkProp ?? contextIsDark;
   const isGoogleWithoutPassword = user?.authProvider === 'GOOGLE' && user?.hasPassword === false;
 
   const [activeTab, setActiveTab] = useState('profile'); // 'profile' | 'password'
@@ -199,12 +202,18 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
     }
   };
 
-  // Styling theo chế độ isDark (Admin) hoặc Light (Khách hàng)
-  const bgModal = isDark ? 'bg-slate-800 text-slate-200 border-slate-700' : 'bg-white text-gray-800 border-gray-100';
-  const bgHeader = isDark ? 'bg-slate-900/60 border-slate-700/80' : 'bg-gray-50/80 border-gray-100';
-  const bgInput = isDark ? 'bg-slate-900 border-slate-700 text-slate-100 focus:border-orange-500' : 'bg-white border-gray-200 text-gray-800 focus:border-orange-500';
-  const textLabel = isDark ? 'text-slate-300' : 'text-gray-700';
-  const textMuted = isDark ? 'text-slate-400' : 'text-gray-500';
+  // Styling theo chế độ isDark (Admin & Khách hàng Dark Mode) hoặc Light Mode
+  const bgModal = isDark
+    ? 'bg-[#1c1916] text-[#ede6d8] border-[rgba(240,234,224,0.14)]'
+    : 'bg-[#fffdfa] text-[#2b2721] border-[rgba(43,39,33,0.14)]';
+  const bgHeader = isDark
+    ? 'bg-[#151210] border-[rgba(240,234,224,0.12)]'
+    : 'bg-[#f7f4ee] border-[rgba(43,39,33,0.12)]';
+  const bgInput = isDark
+    ? 'bg-[#26211c] border-[rgba(240,234,224,0.16)] text-[#ede6d8] placeholder:text-[#ede6d8]/40 focus:border-orange-500'
+    : 'bg-white border-[rgba(43,39,33,0.18)] text-[#2b2721] placeholder:text-[#2b2721]/40 focus:border-orange-500';
+  const textLabel = isDark ? 'text-[#ede6d8]/90' : 'text-[#2b2721]/85';
+  const textMuted = isDark ? 'text-[#ede6d8]/60' : 'text-[#2b2721]/60';
 
   const modalContent = (
     <div
@@ -232,7 +241,7 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
                 type="button"
                 onClick={() => avatarInputRef.current?.click()}
                 title="Đổi ảnh đại diện"
-                className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-orange-600 hover:bg-orange-500 text-white flex items-center justify-center border border-white shadow-xs cursor-pointer"
+                className={`absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-orange-600 hover:bg-orange-500 text-white flex items-center justify-center border shadow-xs cursor-pointer ${isDark ? 'border-[#151210]' : 'border-white'}`}
               >
                 <Camera className="w-3 h-3" />
               </button>
@@ -246,10 +255,10 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-white">Quản lý thông tin tài khoản</h3>
+                <h3 className={`text-base font-bold ${isDark ? 'text-[#ede6d8]' : 'text-[#2b2721]'}`}>Quản lý thông tin tài khoản</h3>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${user?.role === 'ADMIN'
-                    ? 'bg-red-500/20 text-red-400 border-red-500/30'
-                    : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                    ? (isDark ? 'bg-red-500/20 text-red-300 border-red-500/35' : 'bg-red-100 text-red-700 border-red-200')
+                    : (isDark ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35' : 'bg-emerald-100 text-emerald-700 border-emerald-200')
                   }`}>
                   {user?.role === 'ADMIN' ? 'QUẢN TRỊ VIÊN' : 'THÀNH VIÊN'}
                 </span>
@@ -260,7 +269,7 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
 
           <button
             onClick={onClose}
-            className={`p-2 rounded-xl transition ${isDark ? 'text-slate-400 hover:text-white hover:bg-slate-700' : 'text-gray-400 hover:text-gray-700 hover:bg-gray-100'
+            className={`p-2 rounded-xl transition cursor-pointer ${isDark ? 'text-[#ede6d8]/60 hover:text-[#ede6d8] hover:bg-white/10' : 'text-[#2b2721]/55 hover:text-[#2b2721] hover:bg-black/5'
               }`}
           >
             <X className="w-5 h-5" />
@@ -275,8 +284,8 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
               setFeedback({ type: '', msg: '' });
             }}
             className={`pb-2.5 px-3 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${activeTab === 'profile'
-                ? 'border-orange-500 text-orange-500'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? (isDark ? 'border-orange-400 text-orange-400' : 'border-orange-600 text-orange-600')
+                : (isDark ? 'border-transparent text-[#ede6d8]/60 hover:text-[#ede6d8]' : 'border-transparent text-[#2b2721]/60 hover:text-[#2b2721]')
               }`}
           >
             <User className="w-4 h-4" />
@@ -289,8 +298,8 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
               setFeedback({ type: '', msg: '' });
             }}
             className={`pb-2.5 px-3 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${activeTab === 'password'
-                ? 'border-orange-500 text-orange-500'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+                ? (isDark ? 'border-orange-400 text-orange-400' : 'border-orange-600 text-orange-600')
+                : (isDark ? 'border-transparent text-[#ede6d8]/60 hover:text-[#ede6d8]' : 'border-transparent text-[#2b2721]/60 hover:text-[#2b2721]')
               }`}
           >
             <Key className="w-4 h-4" />
@@ -305,14 +314,14 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
           {feedback.msg && (
             <div
               className={`p-3 rounded-xl border flex items-center gap-2 text-xs font-medium animate-in fade-in duration-150 ${feedback.type === 'success'
-                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                  : 'bg-red-500/15 border-red-500/30 text-red-300'
+                  ? (isDark ? 'bg-emerald-950/45 border-emerald-500/40 text-emerald-200' : 'bg-emerald-50 border-emerald-200 text-emerald-800')
+                  : (isDark ? 'bg-red-950/45 border-red-500/40 text-red-200' : 'bg-red-50 border-red-200 text-red-800')
                 }`}
             >
               {feedback.type === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-emerald-400" />
+                <CheckCircle2 className={`w-4 h-4 flex-shrink-0 ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`} />
               ) : (
-                <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-400" />
+                <AlertCircle className={`w-4 h-4 flex-shrink-0 ${isDark ? 'text-red-400' : 'text-red-600'}`} />
               )}
               <span>{feedback.msg}</span>
             </div>
@@ -355,7 +364,7 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
                           }
                         } catch { }
                       }}
-                      className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition cursor-pointer"
+                      className={`p-1.5 rounded-lg transition cursor-pointer ${isDark ? 'bg-red-500/15 hover:bg-red-500/25 text-red-400' : 'bg-red-50 hover:bg-red-100 text-red-600'}`}
                       title="Xóa ảnh đại diện"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -471,7 +480,7 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
           {/* TAB 2: ĐỔI MẬT KHẨU */}
           {activeTab === 'password' && (
             <form onSubmit={handleChangePassword} className="space-y-3.5">
-              <div className={`p-3 rounded-xl border text-xs ${isDark ? 'bg-slate-900/60 border-slate-700/60 text-slate-400' : 'bg-orange-50/50 border-orange-100 text-gray-600'
+              <div className={`p-3 rounded-xl border text-xs ${isDark ? 'bg-[#26211c] border-[rgba(240,234,224,0.12)] text-[#ede6d8]/75' : 'bg-orange-50/70 border-orange-200/70 text-[#2b2721]/80'
                 }`}>
                 <p>• Mật khẩu mới cần tối thiểu 6 ký tự để đảm bảo tính an toàn cho tài khoản.</p>
                 <p>• Hãy bảo mật mật khẩu và không chia sẻ cho bất kỳ ai.</p>
@@ -509,7 +518,7 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
                   <button
                     type="button"
                     onClick={() => setShowOldPass(!showOldPass)}
-                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-200"
+                    className={`absolute right-3 top-2.5 transition cursor-pointer ${isDark ? 'text-[#ede6d8]/55 hover:text-[#ede6d8]' : 'text-[#2b2721]/45 hover:text-[#2b2721]'}`}
                   >
                     {showOldPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -534,7 +543,7 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
                   <button
                     type="button"
                     onClick={() => setShowNewPass(!showNewPass)}
-                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-200"
+                    className={`absolute right-3 top-2.5 transition cursor-pointer ${isDark ? 'text-[#ede6d8]/55 hover:text-[#ede6d8]' : 'text-[#2b2721]/45 hover:text-[#2b2721]'}`}
                   >
                     {showNewPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -559,7 +568,7 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
                   <button
                     type="button"
                     onClick={() => setShowConfirmPass(!showConfirmPass)}
-                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-200"
+                    className={`absolute right-3 top-2.5 transition cursor-pointer ${isDark ? 'text-[#ede6d8]/55 hover:text-[#ede6d8]' : 'text-[#2b2721]/45 hover:text-[#2b2721]'}`}
                   >
                     {showConfirmPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -584,7 +593,7 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
         <div className={`p-3.5 border-t flex items-center justify-end ${bgHeader}`}>
           <button
             onClick={onClose}
-            className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${isDark ? 'bg-slate-700 hover:bg-slate-600 text-slate-300' : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+            className={`px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${isDark ? 'bg-[#26211c] hover:bg-[#322b25] text-[#ede6d8]/85 border border-[rgba(240,234,224,0.12)]' : 'bg-[#ebe4d8] hover:bg-[#e1d8c8] text-[#2b2721]'
               }`}
           >
             Đóng

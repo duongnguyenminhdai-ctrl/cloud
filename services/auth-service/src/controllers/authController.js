@@ -1914,7 +1914,7 @@ exports.verifyFirebasePhone = async (req, res) => {
 
     let storePhoneProofToken = null;
     let walletPhoneProofToken = null;
-    if (purpose === 'STORE_REGISTER' || purpose === 'WALLET_SECURITY') {
+    if (purpose === 'STORE_REGISTER' || purpose === 'STORE_PHONE_UPDATE' || purpose === 'WALLET_SECURITY') {
       const isWalletPurpose = purpose === 'WALLET_SECURITY';
       const proofToken = jwt.sign(
         {

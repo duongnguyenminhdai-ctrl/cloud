@@ -134,16 +134,39 @@ async function startRealtimeOrderRelayWorker() {
         }
       }
 
-      // Khi Quán từ chối / hủy đơn -> gửi thông báo SYSTEM kèm lý do cho Khách hàng
+      // Phát sự kiện đồng bộ số dư Xu ngay cho khách hàng nếu đơn hủy vừa hoàn/quy đổi Xu
       const isOrderCancelled =
         String(status || '').toUpperCase() === 'CANCELLED' || routingKey === 'order.cancelled';
-      if (isOrderCancelled && orderId && customerId && data?.cancelledBy === 'MERCHANT') {
+      if (isOrderCancelled && customerId && data?.newCoinsBalance !== undefined && data?.newCoinsBalance !== null) {
+        emitUserEvent(String(customerId), 'coins.updated', {
+          newCoinsBalance: Number(data.newCoinsBalance),
+          refundedCoinsTotal: Number(data.refundedCoinsTotal) || 0,
+          orderId: orderId ? String(orderId) : null
+        });
+      }
+
+      // Khi Quán / Admin hủy đơn hoặc khi Khách hủy đơn VNPay được quy đổi Xu -> gửi thông báo chuông cho Khách hàng
+      const vnpayCoins = Number(data?.vnpayRefundCoinsAmount) || 0;
+      const oldCoins = Number(data?.coinDiscount) || 0;
+      const hasVnpayCoinsRefund = Boolean(data?.vnpayRefundedToCoins) && vnpayCoins > 0;
+      const hasCoinRefund = Boolean(data?.coinsRefunded) && oldCoins > 0;
+      const shouldNotifyCancel =
+        isOrderCancelled &&
+        orderId &&
+        customerId &&
+        (['MERCHANT', 'ADMIN'].includes(data?.cancelledBy) ||
+          (data?.cancelledBy === 'CUSTOMER' && hasVnpayCoinsRefund));
+
+      if (shouldNotifyCancel) {
         const cleanOrderId = String(orderId);
         const cleanCustomerId = String(customerId);
+        const isMerchantOrAdmin = ['MERCHANT', 'ADMIN'].includes(data?.cancelledBy);
+        const notifType = isMerchantOrAdmin ? 'SYSTEM' : 'COINS_REWARD';
+        const dedupeKey = `order_cancel_notif:${cleanOrderId}:${notifType}`;
         const existingCancelNotif = await CustomerNotification.findOne({
           orderId: cleanOrderId,
           userId: cleanCustomerId,
-          type: 'SYSTEM'
+          type: notifType
         });
         if (!existingCancelNotif) {
           let storeName = data?.restaurantName || data?.storeName || 'Quán ăn FoodFast';
@@ -157,18 +180,47 @@ async function startRealtimeOrderRelayWorker() {
               }
             } catch {}
           }
+
+          const fmtXu = (n) => Number(n || 0).toLocaleString('vi-VN');
+          const refundParts = [];
+          if (hasVnpayCoinsRefund) {
+            refundParts.push(`quy đổi ${fmtXu(vnpayCoins)}đ thanh toán VNPay thành ${fmtXu(vnpayCoins)} Xu FoodFast`);
+          }
+          if (hasCoinRefund) {
+            refundParts.push(`hoàn lại ${fmtXu(oldCoins)} Xu đã dùng`);
+          }
+          const refundSummary =
+            refundParts.length > 0
+              ? `Hệ thống đã tự động ${refundParts.join(' và ')} vào ví của bạn.`
+              : String(data?.paymentStatus || '').toUpperCase() === 'REFUND_PENDING'
+              ? 'Khoản thanh toán VNPay đang được hệ thống xử lý hoàn trả.'
+              : '';
+
+          const title = isMerchantOrAdmin
+            ? data?.cancelledBy === 'ADMIN'
+              ? `Đơn #${cleanOrderId.slice(-6)} đã được hủy`
+              : `Đơn #${cleanOrderId.slice(-6)} đã bị quán từ chối`
+            : `Đã hoàn ${fmtXu(vnpayCoins)} Xu từ đơn VNPay #${cleanOrderId.slice(-6)}`;
+
+          const content = isMerchantOrAdmin
+            ? `${data?.cancelledBy === 'ADMIN' ? 'Quản trị viên' : storeName} đã hủy đơn #${cleanOrderId.slice(-6)}${
+                data?.cancelReason ? ` (${data.cancelReason})` : ''
+              }.${refundSummary ? ` ${refundSummary}` : ''}`
+            : `Bạn vừa hủy đơn #${cleanOrderId.slice(-6)} tại ${storeName}. ${refundSummary}`;
+
           const createdCancelNotif = await CustomerNotification.create({
             userId: cleanCustomerId,
             orderId: cleanOrderId,
             storeId: storeId || '000000000000000000000000',
             storeName,
             storeImage,
-            type: 'SYSTEM',
-            title: `Đơn #${cleanOrderId.slice(-6)} đã bị quán từ chối`,
-            content: `${storeName} không thể nhận đơn #${cleanOrderId.slice(-6)}${
-              data?.cancelReason ? ` (${data.cancelReason})` : ''
-            }. Nếu bạn đã dùng Xu hoặc VNPay, hệ thống đã ghi nhận hoàn trả.`,
-            rewardCoins: 0,
+            type: notifType,
+            dedupeKey,
+            actionUrl: hasVnpayCoinsRefund || hasCoinRefund ? '/profile' : '',
+            actionLabel: hasVnpayCoinsRefund || hasCoinRefund ? 'Xem ví Xu' : '',
+            title,
+            content,
+            rewardCoins: (hasVnpayCoinsRefund ? vnpayCoins : 0) + (hasCoinRefund ? oldCoins : 0),
             expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
           });
           emitUserEvent(cleanCustomerId, 'notification.created', {

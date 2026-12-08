@@ -114,7 +114,7 @@ async function deleteCache(...keys) {
 /**
  * Invalidate Cache: Tự động xóa cache danh sách & cache chi tiết quán ăn
  */
-async function invalidateRestaurantCache(restaurantId = null) {
+async function invalidateRestaurantCache(restaurantId = null, ...cityCodes) {
   const baseKeys = [
     'restaurants:all',
     'restaurants:city:all',
@@ -126,6 +126,10 @@ async function invalidateRestaurantCache(restaurantId = null) {
     'restaurants:city:bd',
     'restaurants:city:binhduong'
   ];
+  cityCodes
+    .map((c) => String(c || '').toLowerCase().trim())
+    .filter(Boolean)
+    .forEach((code) => baseKeys.push(`restaurants:city:${code}`));
   const keysToDelete = [...baseKeys];
   if (restaurantId) {
     keysToDelete.push(`menu:${restaurantId}`);

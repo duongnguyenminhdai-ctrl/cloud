@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, Gift, Check, Trash2, Clock, Star, X, CheckCircle2, Camera, Upload, KeyRound, ChevronRight } from 'lucide-react';
+import { Bell, Gift, Check, Trash2, Clock, Star, X, CheckCircle2, Camera, Upload, KeyRound, ChevronRight, Coins } from 'lucide-react';
 import { notificationApi, reviewApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { compressReviewImage } from '../utils/imageHelpers';
@@ -282,23 +282,27 @@ export default function NotificationBell({ onReviewOrder }) {
                       !notif.isRead ? 'bg-[#f7f2ea] dark:bg-[#25211c]' : ''
                     }`}
                   >
-                    <div
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border shadow-2xs ${
-                        isPasswordSetup
-                          ? 'bg-amber-100/90 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-500/40'
-                          : isReviewPrompt
-                          ? 'bg-[#f2ece1] dark:bg-[#2d2721] text-[#9a6a3e] dark:text-[#e5b887] border-[rgba(154,106,62,0.25)] dark:border-[rgba(181,129,76,0.25)]'
-                          : 'bg-blue-100/80 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-500/35'
-                      }`}
-                    >
-                      {isPasswordSetup ? (
-                        <KeyRound className="w-5 h-5" />
-                      ) : isReviewPrompt ? (
-                        <Gift className="w-5 h-5" />
-                      ) : (
-                        <Bell className="w-5 h-5" />
-                      )}
-                    </div>
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border shadow-2xs ${
+                          notif.type === 'COINS_REWARD'
+                            ? 'bg-emerald-100/90 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/40'
+                            : isPasswordSetup
+                            ? 'bg-amber-100/90 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-500/40'
+                            : isReviewPrompt
+                            ? 'bg-[#f2ece1] dark:bg-[#2d2721] text-[#9a6a3e] dark:text-[#e5b887] border-[rgba(154,106,62,0.25)] dark:border-[rgba(181,129,76,0.25)]'
+                            : 'bg-blue-100/80 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-500/35'
+                        }`}
+                      >
+                        {notif.type === 'COINS_REWARD' ? (
+                          <Coins className="w-5 h-5" />
+                        ) : isPasswordSetup ? (
+                          <KeyRound className="w-5 h-5" />
+                        ) : isReviewPrompt ? (
+                          <Gift className="w-5 h-5" />
+                        ) : (
+                          <Bell className="w-5 h-5" />
+                        )}
+                      </div>
 
                     <div className="flex-1 min-w-0 space-y-1.5">
                       <div className="flex items-center justify-between gap-1">
@@ -335,7 +339,7 @@ export default function NotificationBell({ onReviewOrder }) {
                             onClick={() => handleOpenNotificationAction(notif)}
                             className="px-2.5 py-1 bg-[#9a6a3e] hover:bg-[#845831] dark:bg-[#c68a4c] dark:hover:bg-[#d49859] text-white dark:text-[#161412] text-[11px] font-extrabold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
                           >
-                            <KeyRound className="w-3 h-3" />
+                            {notif.type === 'COINS_REWARD' ? <Coins className="w-3 h-3" /> : <KeyRound className="w-3 h-3" />}
                             <span>{notif.actionLabel || 'Thiết lập ngay'}</span>
                             <ChevronRight className="w-3 h-3" />
                           </button>

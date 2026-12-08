@@ -97,7 +97,7 @@ export default function BottomNavigation() {
     <>
       <nav
         aria-label="Thanh điều hướng di động"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#f7f4ee]/95 dark:bg-[#1c1916]/95 backdrop-blur-md border-t border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] shadow-[0_-4px_16px_rgba(0,0,0,0.06)] transition-colors select-none pb-[env(safe-area-inset-bottom,0px)]"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#f7f4ee]/[0.98] dark:bg-[#1c1916]/[0.98] border-t border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] shadow-[0_-4px_16px_rgba(0,0,0,0.06)] transition-colors select-none pb-[env(safe-area-inset-bottom,0px)]"
       >
         <div className="grid grid-cols-5 h-15 items-center px-1">
           {/* 1. Trang Chủ */}

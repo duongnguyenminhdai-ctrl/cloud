@@ -302,7 +302,12 @@ const getLocationCountText = (store) => {
 
 // Helper hiển thị đơn tối thiểu
 const getMinOrderText = (store) => {
-  if (store.min_order_value) return `Tối thiểu ${store.min_order_value / 1000}k`;
+  if (store.min_order_value === 0) return 'Không tối thiểu';
+  if (typeof store.min_order_value === 'number' && store.min_order_value > 0) {
+    return store.min_order_value >= 1000 && store.min_order_value % 1000 === 0
+      ? `Tối thiểu ${store.min_order_value / 1000}k`
+      : `Tối thiểu ${store.min_order_value.toLocaleString('vi-VN')}đ`;
+  }
   return 'Tối thiểu 20k';
 };
 
@@ -669,12 +674,12 @@ export default function Home() {
     setTimeout(() => setCopiedVoucher(null), 2500);
   };
 
-  // Danh sách quán gốc (Kết hợp API và demo fallback khi trống)
+  // Danh sách quán gốc (Kết hợp API và demo fallback khi trống sau khi tải xong)
   const storeList = useMemo(() => {
     if (restaurants.length > 0) return restaurants;
-    if (selectedCity?.code === 'hcm' || !selectedCity?.code) return DEFAULT_FOODFAST_STORES;
+    if (!loading && (selectedCity?.code === 'hcm' || !selectedCity?.code)) return DEFAULT_FOODFAST_STORES;
     return [];
-  }, [restaurants, selectedCity?.code]);
+  }, [restaurants, selectedCity?.code, loading]);
 
   // Danh sách các nhà hàng thực sự đang có mã giảm giá trong hệ thống (Ưu đãi hôm nay)
   const todayDeals = useMemo(() => {
@@ -953,7 +958,7 @@ export default function Home() {
   const totalPages = Math.ceil(displayedRestaurants.length / PAGE_SIZE) || 1;
 
   return (
-    <div className="min-h-screen bg-[#ece7dc] dark:bg-[#161412] text-[#2b2721] dark:text-[#ede6d8] relative overflow-x-hidden pb-14 transition-colors">
+    <div className="min-h-screen bg-[#ece7dc] dark:bg-[#161412] text-[#2b2721] dark:text-[#ede6d8] relative overflow-x-clip pb-14 transition-colors">
       {/* Background Wash màu nước nghệ thuật đặc trưng Sổ Tay Ký Họa (ẩn khi Dark Mode tránh chói sáng) */}
       <div
         className="fixed inset-0 pointer-events-none z-0 opacity-45 dark:opacity-0 bg-cover bg-top transition-opacity"

@@ -78,7 +78,7 @@ export default function MerchantStatus() {
           </div>
           <button
             onClick={fetchStatus}
-            className="p-2 rounded-xl bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#845831] border border-[rgba(154,106,62,0.2)] transition-colors flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+            className="p-2 rounded-xl bg-[#f2ece1] dark:bg-[#26211c] hover:bg-[#ebdcc8] dark:hover:bg-[#322b25] text-[#845831] dark:text-[#e5b581] border border-[rgba(154,106,62,0.2)] dark:border-[rgba(214,158,102,0.28)] transition-colors flex items-center gap-1.5 text-xs font-medium cursor-pointer"
             title="Làm mới trạng thái"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -89,13 +89,13 @@ export default function MerchantStatus() {
 
       <div className="max-w-4xl mx-auto px-4 mt-6">
         {/* Tabs Bar */}
-        <div className="sketch-panel rounded-t-3xl border-b border-[rgba(43,39,33,0.12)] px-6 pt-3 flex gap-6 text-sm font-semibold">
+        <div className="sketch-panel rounded-t-3xl border-b border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] px-6 pt-3 flex gap-6 text-sm font-semibold">
           <button
             onClick={() => setActiveTab('my_stores')}
             className={`pb-3 border-b-2 transition-all cursor-pointer ${
               activeTab === 'my_stores'
-                ? 'border-[#9a6a3e] text-[#9a6a3e] font-bold'
-                : 'border-transparent text-[#2b2721]/60 hover:text-[#2b2721]'
+                ? 'border-[#9a6a3e] dark:border-[#d69e66] text-[#9a6a3e] dark:text-[#e5b581] font-bold'
+                : 'border-transparent text-[#2b2721]/60 dark:text-[#ede6d8]/65 hover:text-[#2b2721] dark:hover:text-[#ede6d8]'
             }`}
           >
             Quán của tôi ({status === 'ACTIVE' ? 1 : 0})
@@ -104,8 +104,8 @@ export default function MerchantStatus() {
             onClick={() => setActiveTab('registration')}
             className={`pb-3 border-b-2 transition-all cursor-pointer ${
               activeTab === 'registration'
-                ? 'border-[#9a6a3e] text-[#9a6a3e] font-bold'
-                : 'border-transparent text-[#2b2721]/60 hover:text-[#2b2721]'
+                ? 'border-[#9a6a3e] dark:border-[#d69e66] text-[#9a6a3e] dark:text-[#e5b581] font-bold'
+                : 'border-transparent text-[#2b2721]/60 dark:text-[#ede6d8]/65 hover:text-[#2b2721] dark:hover:text-[#ede6d8]'
             }`}
           >
             Đăng ký quán ({status === 'PENDING' || status === 'REJECTED' ? 1 : 0})
@@ -115,30 +115,30 @@ export default function MerchantStatus() {
         {/* Content Body */}
         <div className="sketch-panel rounded-b-3xl border border-t-0 shadow-sm p-6 sm:p-8">
           {loading ? (
-            <div className="py-12 text-center text-gray-500">
-              <RefreshCw className="w-8 h-8 mx-auto animate-spin text-orange-600 mb-3" />
+            <div className="py-12 text-center text-[#2b2721]/60 dark:text-[#ede6d8]/65">
+              <RefreshCw className="w-8 h-8 mx-auto animate-spin text-orange-600 dark:text-orange-400 mb-3" />
               <p className="text-sm">Đang tải thông tin trạng thái cửa hàng...</p>
             </div>
           ) : errorMsg ? (
-            <div className="p-4 rounded-xl bg-red-50 text-red-700 text-sm flex items-center gap-2">
+            <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-500/35 text-red-700 dark:text-red-300 text-sm flex items-center gap-2">
               <AlertCircle className="w-5 h-5 flex-shrink-0" />
               <span>{errorMsg}</span>
             </div>
           ) : status === 'NOT_REGISTERED' ? (
             /* Chưa đăng ký quán */
             <div className="py-12 text-center space-y-4">
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-orange-100 dark:bg-orange-950/50 border border-orange-200/70 dark:border-orange-500/30 text-orange-600 dark:text-orange-400 flex items-center justify-center">
                 <Store className="w-8 h-8" />
               </div>
               <div>
-                <h3 className="text-lg font-bold text-gray-800">Bạn chưa có cửa hàng nào</h3>
-                <p className="text-sm text-gray-500 max-w-md mx-auto mt-1">
+                <h3 className="text-lg font-bold text-[#2b2721] dark:text-[#ede6d8]">Bạn chưa có cửa hàng nào</h3>
+                <p className="text-sm text-[#2b2721]/65 dark:text-[#ede6d8]/70 max-w-md mx-auto mt-1">
                   Đăng ký mở quán trên FoodFast ngay hôm nay để tiếp cận hàng triệu khách hàng và gia tăng doanh số nhanh chóng.
                 </p>
               </div>
               <button
                 onClick={() => navigate('/merchant/register')}
-                className="px-6 py-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-sm shadow-md shadow-orange-600/20 inline-flex items-center gap-2 transition-all"
+                className="px-6 py-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-sm shadow-md shadow-orange-600/20 inline-flex items-center gap-2 transition-all cursor-pointer"
               >
                 <Plus className="w-5 h-5" /> Đăng ký mở quán ngay
               </button>
@@ -147,34 +147,34 @@ export default function MerchantStatus() {
             /* Đã có hồ sơ cửa hàng */
             <div className="space-y-6">
               {/* Card thông tin quán */}
-              <div className="p-4 sm:p-6 rounded-2xl border border-gray-100 bg-white hover:border-orange-200 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm">
+              <div className="p-4 sm:p-6 rounded-2xl border border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] bg-[#fbf9f4] dark:bg-[#26211c] hover:border-orange-300 dark:hover:border-orange-500/45 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm">
                 <div className="flex items-center gap-4">
                   <img
                     src={store?.image || 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=200&q=80'}
                     alt={store?.name}
-                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border border-gray-100 shadow-sm"
+                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.14)] shadow-sm"
                   />
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="w-6 h-6 rounded-md bg-orange-600 text-white text-xs font-black flex items-center justify-center">
                         F
                       </span>
-                      <h2 className="text-base sm:text-lg font-bold text-gray-900">{store?.name}</h2>
+                      <h2 className="text-base sm:text-lg font-bold text-[#2b2721] dark:text-[#ede6d8]">{store?.name}</h2>
                     </div>
 
-                    <div className="flex items-center gap-2 mt-1.5 text-xs text-gray-500 flex-wrap">
+                    <div className="flex items-center gap-2 mt-1.5 text-xs text-[#2b2721]/65 dark:text-[#ede6d8]/65 flex-wrap">
                       {status === 'PENDING' && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 font-bold">
                           <Clock className="w-3.5 h-3.5" /> Chờ duyệt
                         </span>
                       )}
                       {status === 'ACTIVE' && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300 font-bold">
                           <CheckCircle2 className="w-3.5 h-3.5" /> Đang hoạt động
                         </span>
                       )}
                       {status === 'REJECTED' && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-100 text-red-800 font-bold">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-100 dark:bg-red-950/50 border border-red-200/80 dark:border-red-500/30 text-red-800 dark:text-red-300 font-bold">
                           <XCircle className="w-3.5 h-3.5" /> Bị từ chối
                         </span>
                       )}
@@ -185,7 +185,7 @@ export default function MerchantStatus() {
                       </span>
                     </div>
 
-                    <p className="text-xs text-gray-400 mt-1 line-clamp-1">
+                    <p className="text-xs text-[#2b2721]/60 dark:text-[#ede6d8]/60 mt-1 line-clamp-1">
                       Địa chỉ: {store?.address}
                     </p>
                   </div>
@@ -196,7 +196,7 @@ export default function MerchantStatus() {
                   {status === 'ACTIVE' && (
                     <button
                       onClick={() => navigate('/merchant/dashboard')}
-                      className="px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-sm shadow-md shadow-orange-600/20 inline-flex items-center gap-2 transition-all whitespace-nowrap"
+                      className="px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold text-sm shadow-md shadow-orange-600/20 inline-flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer"
                     >
                       Vào quản lý quán <ArrowRight className="w-4 h-4" />
                     </button>
@@ -204,7 +204,7 @@ export default function MerchantStatus() {
                   {status === 'REJECTED' && (
                     <button
                       onClick={() => navigate('/merchant/register')}
-                      className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm shadow-md shadow-red-600/20 inline-flex items-center gap-2 transition-all whitespace-nowrap"
+                      className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm shadow-md shadow-red-600/20 inline-flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer"
                     >
                       Chỉnh sửa hồ sơ <ArrowRight className="w-4 h-4" />
                     </button>
@@ -214,13 +214,13 @@ export default function MerchantStatus() {
 
               {/* Thông báo chi tiết theo trạng thái (Banner) */}
               {status === 'PENDING' && (
-                <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200/80 text-amber-900 text-sm flex items-start gap-3">
+                <div className="p-4 rounded-xl bg-amber-50/85 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-500/35 text-amber-900 dark:text-amber-200 text-sm flex items-start gap-3">
                   <div className="w-6 h-6 rounded-full bg-amber-500 text-white flex items-center justify-center flex-shrink-0 text-xs font-bold">
                     !
                   </div>
                   <div>
                     <h4 className="font-bold">Đăng ký của bạn đang trong quá trình duyệt</h4>
-                    <p className="text-xs text-amber-700 mt-1 leading-relaxed">
+                    <p className="text-xs text-amber-700 dark:text-amber-300/90 mt-1 leading-relaxed">
                       Ban quản trị FoodFast đang kiểm tra thông tin pháp lý và đối soát thông tin tài khoản ngân hàng của quán. 
                       Kết quả xét duyệt sẽ được hoàn tất trong vòng 24h làm việc. Bạn vui lòng quay lại kiểm tra sau.
                     </p>
@@ -229,14 +229,14 @@ export default function MerchantStatus() {
               )}
 
               {status === 'REJECTED' && (
-                <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-900 text-sm flex items-start gap-3">
-                  <XCircle className="w-6 h-6 text-red-600 flex-shrink-0" />
+                <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-500/35 text-red-900 dark:text-red-200 text-sm flex items-start gap-3">
+                  <XCircle className="w-6 h-6 text-red-600 dark:text-red-400 flex-shrink-0" />
                   <div>
                     <h4 className="font-bold">Hồ sơ đăng ký chưa đạt yêu cầu</h4>
-                    <p className="text-xs text-red-700 mt-1">
+                    <p className="text-xs text-red-700 dark:text-red-300 mt-1">
                       <strong>Lý do từ chối:</strong> {store?.rejectedReason || 'Thông tin giấy tờ hoặc địa chỉ quán chưa đầy đủ.'}
                     </p>
-                    <p className="text-xs text-red-600 mt-2">
+                    <p className="text-xs text-red-600 dark:text-red-300/90 mt-2">
                       Vui lòng bấm nút "Chỉnh sửa hồ sơ" ở trên để bổ sung đầy đủ và gửi lại yêu cầu duyệt.
                     </p>
                   </div>
@@ -244,11 +244,11 @@ export default function MerchantStatus() {
               )}
 
               {status === 'ACTIVE' && (
-                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm flex items-start gap-3">
-                  <CheckCircle2 className="w-6 h-6 text-emerald-600 flex-shrink-0" />
+                <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/35 text-emerald-900 dark:text-emerald-200 text-sm flex items-start gap-3">
+                  <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
                   <div>
                     <h4 className="font-bold">Cửa hàng của bạn đã sẵn sàng mở bán!</h4>
-                    <p className="text-xs text-emerald-700 mt-1">
+                    <p className="text-xs text-emerald-700 dark:text-emerald-300/90 mt-1">
                       Hồ sơ đã được Quản trị viên phê duyệt thành công. Quán của bạn hiện đã hiển thị trên ứng dụng khách hàng FoodFast. 
                       Hãy truy cập trang quản lý để cập nhật danh sách món ăn và đón những đơn hàng đầu tiên!
                     </p>

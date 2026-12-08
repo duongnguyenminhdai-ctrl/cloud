@@ -185,7 +185,7 @@ describe('Order Status & Modify Authorization for Store Owners Only (HTTP Intern
     );
   });
 
-  it('Khách hàng hủy đơn khi PENDING được hoàn Xu qua auth-service API và phát order.cancelled; bị chặn 400 nếu quán đã PREPARING', async () => {
+  it('Khách hàng hủy đơn khi PENDING được hoàn Xu + quy đổi tiền VNPay đã thanh toán sang Xu qua auth-service và phát order.cancelled; bị chặn 400 nếu quán đã PREPARING', async () => {
     const pendingOrder = {
       _id: 'ord_cancel_cust_1',
       restaurantId: storeId,
@@ -194,7 +194,9 @@ describe('Order Status & Modify Authorization for Store Owners Only (HTTP Intern
       paymentMethod: 'VNPAY',
       paymentStatus: 'PAID',
       coinDiscount: 2000,
+      totalPrice: 48000,
       coinsRefunded: false,
+      vnpayRefundedToCoins: false,
       items: [{ name: 'Bún Bò', price: 50000, quantity: 1 }],
       save: jest.fn().mockResolvedValue(true)
     };
@@ -209,16 +211,33 @@ describe('Order Status & Modify Authorization for Store Owners Only (HTTP Intern
     expect(okRes.statusCode).toBe(200);
     expect(pendingOrder.status).toBe('CANCELLED');
     expect(pendingOrder.cancelledBy).toBe('CUSTOMER');
-    expect(pendingOrder.paymentStatus).toBe('REFUND_PENDING');
+    expect(pendingOrder.paymentStatus).toBe('REFUNDED');
     expect(pendingOrder.coinsRefunded).toBe(true);
-    expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/v1/auth/coins/reward'),
-      expect.objectContaining({ method: 'POST' })
+    expect(pendingOrder.vnpayRefundedToCoins).toBe(true);
+    expect(pendingOrder.vnpayRefundCoinsAmount).toBe(48000);
+    expect(okRes.body.refundedCoinsTotal).toBe(50000);
+
+    const coinRewardCalls = global.fetch.mock.calls.filter(([u]) =>
+      String(u).includes('/api/v1/auth/coins/reward')
     );
+    expect(coinRewardCalls).toHaveLength(2);
+    expect(JSON.parse(coinRewardCalls[0][1].body)).toEqual(
+      expect.objectContaining({ userId: outsiderId, amount: 2000, reason: 'ORDER_CANCEL_REFUND' })
+    );
+    expect(JSON.parse(coinRewardCalls[1][1].body)).toEqual(
+      expect.objectContaining({ userId: outsiderId, amount: 48000, reason: 'VNPAY_CANCEL_TO_COINS' })
+    );
+
     expect(publishEvent).toHaveBeenCalledWith(
       DEFAULT_EXCHANGE,
       'order.cancelled',
-      expect.objectContaining({ orderId: 'ord_cancel_cust_1', cancelledBy: 'CUSTOMER' })
+      expect.objectContaining({
+        orderId: 'ord_cancel_cust_1',
+        cancelledBy: 'CUSTOMER',
+        paymentStatus: 'REFUNDED',
+        vnpayRefundedToCoins: true,
+        vnpayRefundCoinsAmount: 48000
+      })
     );
 
     const preparingOrder = {
@@ -275,5 +294,64 @@ describe('Order Status & Modify Authorization for Store Owners Only (HTTP Intern
       .send({ status: 'CANCELLED' });
 
     expect(blockedMerchant.statusCode).toBe(400);
+  });
+
+  it('Chủ quán hủy đơn VNPay đã PAID quy đổi 100% thành Xu; giữ REFUND_PENDING nếu auth-service lỗi mạng', async () => {
+    const vnpayOrder = {
+      _id: 'ord_cancel_merch_vnpay_1',
+      restaurantId: storeId,
+      customerId: 'buyer_vnpay_1',
+      status: 'PREPARING',
+      paymentMethod: 'VNPAY',
+      paymentStatus: 'PAID',
+      coinDiscount: 0,
+      totalPrice: 66000,
+      vnpayRefundedToCoins: false,
+      save: jest.fn().mockResolvedValue(true)
+    };
+    Order.findById.mockResolvedValue(vnpayOrder);
+    mockIsStoreOwner = true;
+
+    const okRes = await request(app)
+      .put('/api/v1/orders/ord_cancel_merch_vnpay_1/status')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'CANCELLED', cancelReason: 'Hết món đặc biệt' });
+
+    expect(okRes.statusCode).toBe(200);
+    expect(vnpayOrder.paymentStatus).toBe('REFUNDED');
+    expect(vnpayOrder.vnpayRefundedToCoins).toBe(true);
+    expect(vnpayOrder.vnpayRefundCoinsAmount).toBe(66000);
+    expect(okRes.body.refundedCoinsTotal).toBe(66000);
+
+    // Fail-safe khi auth-service trả lỗi: không đánh dấu REFUNDED ảo mà giữ REFUND_PENDING
+    const failedAuthOrder = {
+      _id: 'ord_cancel_vnpay_fail_1',
+      restaurantId: storeId,
+      customerId: 'buyer_vnpay_2',
+      status: 'PENDING',
+      paymentMethod: 'VNPAY',
+      paymentStatus: 'PAID',
+      coinDiscount: 0,
+      totalPrice: 75000,
+      vnpayRefundedToCoins: false,
+      save: jest.fn().mockResolvedValue(true)
+    };
+    Order.findById.mockResolvedValue(failedAuthOrder);
+    global.fetch = jest.fn(async (url) => {
+      if (String(url).includes('/api/v1/stores/internal/owner-check')) {
+        return { ok: true, status: 200, json: async () => ({ success: true, isOwner: true }) };
+      }
+      return { ok: false, status: 500, json: async () => ({ success: false }) };
+    });
+
+    const failRes = await request(app)
+      .put('/api/v1/orders/ord_cancel_vnpay_fail_1/status')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'CANCELLED', cancelReason: 'Sự cố bếp' });
+
+    expect(failRes.statusCode).toBe(200);
+    expect(failedAuthOrder.paymentStatus).toBe('REFUND_PENDING');
+    expect(failedAuthOrder.vnpayRefundedToCoins).toBe(false);
+    expect(failedAuthOrder.vnpayRefundCoinsAmount).toBe(0);
   });
 });

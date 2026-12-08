@@ -206,5 +206,25 @@ describe('Payment Service - Unit Tests (Jest + Supertest)', () => {
       expect(createVNPayUrl).not.toHaveBeenCalled();
     });
   });
+
+  describe('Order Cancelled Payment Worker Sync', () => {
+    it('Chuyển Payment sang REFUNDED khi order.cancelled đã hoàn VNPay thành FoodFast Xu', async () => {
+      const { handleOrderCancelledPayment } = require('../src/workers/paymentEventWorker');
+      Payment.findOneAndUpdate.mockResolvedValue({ orderId: 'ord_cancel_1', status: 'REFUNDED' });
+
+      const result = await handleOrderCancelledPayment({
+        orderId: 'ord_cancel_1',
+        paymentStatus: 'REFUNDED',
+        vnpayRefundedToCoins: true
+      });
+
+      expect(result).toEqual({ status: 'REFUNDED' });
+      expect(Payment.findOneAndUpdate).toHaveBeenCalledWith(
+        { orderId: 'ord_cancel_1', status: { $in: ['SUCCESS', 'REFUND_PENDING'] } },
+        { $set: { status: 'REFUNDED' } },
+        { new: true }
+      );
+    });
+  });
 });
 

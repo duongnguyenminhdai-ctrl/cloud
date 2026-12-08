@@ -11,7 +11,16 @@ import { reverseGeocode, searchAddress } from '../utils/geocoding';
  * - Kéo thả bản đồ mượt mà, định vị lại vị trí và Reverse Geocode tự động
  * - Hỗ trợ tìm kiếm theo số nhà, hẻm, tên đường đồng bộ với bản đồ
  */
-export default function AddressPickerModal({ isOpen, onClose, currentLocation, onSelectLocation }) {
+export default function AddressPickerModal({
+  isOpen,
+  onClose,
+  currentLocation,
+  onSelectLocation,
+  title = 'Bạn muốn giao đến đâu?',
+  pinLabel = 'Giao đến điểm này',
+  detailPlaceholder = 'Chi tiết số nhà, số tầng, tòa nhà (tùy chọn)...',
+  confirmText = 'Done'
+}) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
@@ -254,7 +263,7 @@ export default function AddressPickerModal({ isOpen, onClose, currentLocation, o
         {/* =================================================================== */}
         <div className="flex-shrink-0 px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between border-b border-gray-100 dark:border-[rgba(240,234,224,0.12)] bg-white dark:bg-[#1e1a16]">
           <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-[#ede6d8] tracking-tight">
-            Bạn muốn giao đến đâu?
+            {title}
           </h2>
           <button
             onClick={onClose}
@@ -337,7 +346,7 @@ export default function AddressPickerModal({ isOpen, onClose, currentLocation, o
               ) : (
                 <>
                   <MapPin className="w-3 h-3 text-orange-400" />
-                  <span>Giao đến điểm này</span>
+                  <span>{pinLabel}</span>
                 </>
               )}
             </div>
@@ -358,7 +367,7 @@ export default function AddressPickerModal({ isOpen, onClose, currentLocation, o
           </div>
 
           {/* Gợi ý tương tác góc dưới */}
-          <div className="absolute bottom-2.5 left-2.5 z-[1000] bg-white/95 backdrop-blur-md px-2.5 py-1 rounded-lg border border-gray-200/80 shadow-md text-[10px] text-gray-700 font-medium flex items-center gap-1 pointer-events-none">
+          <div className="absolute bottom-2.5 left-2.5 z-[1000] bg-white/95 dark:bg-[#1e1a16]/95 backdrop-blur-md px-2.5 py-1 rounded-lg border border-gray-200/80 dark:border-[rgba(240,234,224,0.16)] shadow-md text-[10px] text-gray-700 dark:text-[#ede6d8] font-medium flex items-center gap-1 pointer-events-none">
             <Navigation className="w-3 h-3 text-orange-500" />
             <span>Kéo hoặc nhấp bản đồ để đổi vị trí</span>
           </div>
@@ -387,7 +396,7 @@ export default function AddressPickerModal({ isOpen, onClose, currentLocation, o
               type="text"
               value={houseDetail}
               onChange={(e) => setHouseDetail(e.target.value)}
-              placeholder="Chi tiết số nhà, số tầng, tòa nhà (tùy chọn)..."
+              placeholder={detailPlaceholder}
               className="w-full bg-transparent text-gray-800 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-[#ede6d8]/40 focus:outline-none text-xs"
             />
           </div>
@@ -399,7 +408,7 @@ export default function AddressPickerModal({ isOpen, onClose, currentLocation, o
             className="w-full py-2.5 sm:py-3 rounded-xl bg-[#0084ff] hover:bg-[#0073e6] active:scale-[0.99] text-white font-bold text-sm sm:text-base shadow-md shadow-blue-500/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <Check className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.5]" />
-            <span>Done</span>
+            <span>{confirmText}</span>
           </button>
         </div>
 

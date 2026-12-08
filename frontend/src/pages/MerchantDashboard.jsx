@@ -61,6 +61,7 @@ import { useTheme } from '../context/ThemeContext';
 import Pagination, { paginateList } from '../components/Pagination';
 import PhoneVerificationBox from '../components/PhoneVerificationBox';
 import MerchantRevenueAnalytics from '../components/MerchantRevenueAnalytics';
+import MerchantStoreProfilePanel from '../components/MerchantStoreProfilePanel';
 import { VIETNAM_VNPAY_BANKS, findVNPayBank } from '../constants/vietnamBanks';
 import { compressAvatarFile, compressReviewImage, isValidAvatarSource } from '../utils/imageHelpers';
 import {
@@ -794,7 +795,7 @@ export default function MerchantDashboard() {
         status: 'CANCELLED',
         cancelReason: merchantCancelReason.trim() || 'Quán từ chối đơn / Hết món'
       });
-      showToast('Đã từ chối / hủy đơn hàng và thông báo hoàn trả cho khách hàng!');
+      showToast('Đã từ chối / hủy đơn hàng và tự động hoàn Xu cho khách hàng!');
       setShowModifyModal(false);
       setSelectedOrder(null);
       fetchOrders();
@@ -1995,7 +1996,7 @@ export default function MerchantDashboard() {
       {/* ===================================================================== */}
       {/* 1. HEADER CHỦ QUÁN (FOODFAST PARTNER HERO BAR) */}
       {/* ===================================================================== */}
-      <div className="bg-[#fffdfa]/95 dark:bg-slate-950 border-b border-[rgba(154,106,62,0.2)] dark:border-slate-800 sticky top-0 z-30 shadow-xs backdrop-blur-md">
+      <div className="bg-[#fffdfa]/[0.98] dark:bg-slate-950 border-b border-[rgba(154,106,62,0.2)] dark:border-slate-800 sticky top-14 sm:top-16 z-30 shadow-xs">
         <div className="max-w-7xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
           {/* Thông tin quán + Ảnh đại diện + Nút đổi trạng thái Mở/Đóng/Quán Bận */}
           <div className="flex items-center gap-3.5 min-w-0">
@@ -2105,6 +2106,23 @@ export default function MerchantDashboard() {
 
           {/* Quick Actions Trạng thái quán & Chuông thông báo */}
           <div className="flex items-center gap-2.5 shrink-0">
+            {/* Nút Chỉnh sửa thông tin hiển thị quán */}
+            {canManageStore && (
+              <button
+                type="button"
+                onClick={() => setActiveMainTab('profile')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer ${
+                  activeMainTab === 'profile'
+                    ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                    : 'bg-[#f2ece1] hover:bg-[#ebdcc8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#845831] dark:text-orange-300 border-[rgba(154,106,62,0.25)] dark:border-slate-700'
+                }`}
+                title="Sửa tên quán, số điện thoại (xác minh OTP), vị trí, mặt bằng, thời gian giao dự kiến"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sửa thông tin quán</span>
+              </button>
+            )}
+
             {/* Nút Đổi ảnh đại diện quán */}
             {canManageStore && (
               <button
@@ -2330,7 +2348,8 @@ export default function MerchantDashboard() {
             { id: 'menu', label: '2. Thực đơn & Topping', icon: UtensilsCrossed, badge: store.menuItems?.length || 0, visible: true },
             { id: 'operations', label: '3. Giờ mở cửa & Quán bận', icon: Clock, visible: canManageStore },
             { id: 'vouchers', label: '4. Voucher của Quán', icon: Ticket, badge: merchantVouchers.filter((v) => v.is_active).length, visible: true },
-            { id: 'wallet', label: '5. Tài chính & Ví đối tác', icon: Wallet, visible: isStoreOwner }
+            { id: 'wallet', label: '5. Tài chính & Ví đối tác', icon: Wallet, visible: isStoreOwner },
+            { id: 'profile', label: '6. Thông tin & Hiển thị', icon: Settings2, visible: canManageStore }
           ].filter((t) => t.visible).map((tab) => {
             const Icon = tab.icon;
             const isActive = activeMainTab === tab.id;
@@ -3751,6 +3770,30 @@ export default function MerchantDashboard() {
             </div>
           </div>
         )}
+
+        {/* ===================================================================== */}
+        {/* PHÂN HỆ 6: CHỈNH SỬA NỘI DUNG HIỂN THỊ, VỊ TRÍ, MẶT BẰNG & SĐT QUÁN */}
+        {/* ===================================================================== */}
+        {activeMainTab === 'profile' && canManageStore && (
+          <MerchantStoreProfilePanel
+            store={store}
+            onStoreUpdated={(updatedStore) => {
+              if (!updatedStore) return;
+              setStore((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      ...updatedStore,
+                      wallet: updatedStore.wallet || prev.wallet
+                    }
+                  : updatedStore
+              );
+              setHeaderAvatarBroken(false);
+            }}
+            onOpenAvatarModal={handleOpenStoreAvatarModal}
+            showToast={showToast}
+          />
+        )}
       </div>
 
       {/* ===================================================================== */}
@@ -3865,7 +3908,7 @@ export default function MerchantDashboard() {
                     <span>Lưu ý khi hủy đơn hàng:</span>
                   </p>
                   <p>• Khách hàng sẽ nhận được thông báo ngay kèm lý do từ chối của quán.</p>
-                  <p>• Xu FoodFast và tiền VNPay (nếu đã thanh toán) sẽ được hoàn trả tự động.</p>
+                  <p>• Xu FoodFast đã dùng và tiền VNPay đã thanh toán (quy đổi 1 VNĐ = 1 Xu) sẽ được hoàn tự động vào ví Xu của khách.</p>
                 </div>
 
                 <div className="space-y-2">

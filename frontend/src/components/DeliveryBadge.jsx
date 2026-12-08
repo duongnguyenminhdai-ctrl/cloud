@@ -21,6 +21,10 @@ export default function DeliveryBadge({ store, userCoord, variant = 'card' }) {
     };
 
     const prepTime = typeof store.prep_time === 'number' && !isNaN(store.prep_time) ? store.prep_time : 15;
+    const deliveryBuffer =
+      typeof store.delivery_time_buffer === 'number' && !isNaN(store.delivery_time_buffer)
+        ? store.delivery_time_buffer
+        : 10;
 
     setLoading(true);
 
@@ -28,6 +32,7 @@ export default function DeliveryBadge({ store, userCoord, variant = 'card' }) {
       userCoord,
       storeCoord,
       prepTime,
+      deliveryBuffer,
       storeId: store._id || store.id
     })
       .then((res) => {
@@ -52,6 +57,7 @@ export default function DeliveryBadge({ store, userCoord, variant = 'card' }) {
     store?.latitude,
     store?.longitude,
     store?.prep_time,
+    store?.delivery_time_buffer,
     userCoord?.lat,
     userCoord?.lng
   ]);

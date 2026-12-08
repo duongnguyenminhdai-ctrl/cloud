@@ -16,6 +16,53 @@ const STORE_IMAGE_URL_REGEX = /^https?:\/\/\S+$/i;
 const MAX_STORE_IMAGE_BASE64_LENGTH = 7_000_000;
 const MAX_STORE_IMAGE_FALLBACK_LENGTH = 2_500_000;
 
+const ALLOWED_PREMISES_TYPES = new Set(['STOREFRONT', 'ALLEY', 'MALL_KIOSK', 'CLOUD_KITCHEN', 'HOME_KITCHEN']);
+const STORE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizeStringTagList(rawVal, maxItems = 15, maxLen = 40) {
+  const rawArr = Array.isArray(rawVal)
+    ? rawVal
+    : typeof rawVal === 'string'
+    ? rawVal.split(',')
+    : [];
+  const seen = new Set();
+  const result = [];
+  for (const item of rawArr) {
+    const clean = String(item || '').trim().slice(0, maxLen);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+    if (result.length >= maxItems) break;
+  }
+  return result;
+}
+
+async function checkStorePhoneVerificationRequirement() {
+  let requirePhoneVerification = process.env.REQUIRE_PHONE_VERIFICATION !== 'false';
+  if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
+    const cfgController = new AbortController();
+    const cfgTimeout = setTimeout(() => cfgController.abort(), 4500);
+    try {
+      const cfgResp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/internal/config/phone-verification`, {
+        method: 'GET',
+        headers: getInternalServiceHeaders(),
+        signal: cfgController.signal
+      });
+      if (cfgResp.ok) {
+        const cfgData = await cfgResp.json();
+        if (typeof cfgData?.requirePhoneVerification === 'boolean') {
+          requirePhoneVerification = cfgData.requirePhoneVerification;
+        }
+      }
+    } catch {} finally {
+      clearTimeout(cfgTimeout);
+    }
+  }
+  return requirePhoneVerification;
+}
+
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -615,26 +662,7 @@ exports.registerStore = async (req, res) => {
       }
     }
 
-    let requirePhoneVerification = process.env.REQUIRE_PHONE_VERIFICATION !== 'false';
-    if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
-      const cfgController = new AbortController();
-      const cfgTimeout = setTimeout(() => cfgController.abort(), 4500);
-      try {
-        const cfgResp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/internal/config/phone-verification`, {
-          method: 'GET',
-          headers: getInternalServiceHeaders(),
-          signal: cfgController.signal
-        });
-        if (cfgResp.ok) {
-          const cfgData = await cfgResp.json();
-          if (typeof cfgData?.requirePhoneVerification === 'boolean') {
-            requirePhoneVerification = cfgData.requirePhoneVerification;
-          }
-        }
-      } catch {} finally {
-        clearTimeout(cfgTimeout);
-      }
-    }
+    const requirePhoneVerification = await checkStorePhoneVerificationRequirement();
 
     if (!isStorePhoneVerified && requirePhoneVerification) {
       return res.status(400).json({
@@ -840,46 +868,407 @@ exports.getMyStore = async (req, res) => {
   }
 };
 
-// 8. Cập nhật thông tin quán của người dùng hiện tại
+// 8. Cập nhật thông tin quán của người dùng hiện tại (Tên, SĐT xác minh lại, Vị trí, Mặt bằng, ETA...)
 exports.updateMyStore = async (req, res) => {
   try {
     const access = await requireStoreAccess(req, res, MANAGER_ROLES);
     if (!access) return;
-    const { store } = access;
+    const { store, userId } = access;
+
+    if (store.status === 'BANNED' || store.status === 'LOCKED') {
+      return res.status(403).json({
+        success: false,
+        message: 'Cửa hàng đang bị tạm khóa nên không thể chỉnh sửa thông tin hiển thị.'
+      });
+    }
 
     const nextPayload = { ...(req.body && typeof req.body === 'object' ? req.body : {}) };
+    const oldCityCode = String(store.city_code || 'hcm').toLowerCase().trim();
+    const changedFields = [];
+    const changedLabels = new Set();
+
+    const markChanged = (field, label) => {
+      if (!changedFields.includes(field)) changedFields.push(field);
+      if (label) changedLabels.add(label);
+    };
+
     if (nextPayload.image !== undefined) {
       const imageCheck = await resolveStoreImageInput(nextPayload.image, { folder: 'foodfast/stores', label: 'Ảnh đại diện quán' });
       if (!imageCheck.ok) {
         return res.status(imageCheck.status).json({ success: false, message: imageCheck.message });
       }
-      nextPayload.image = imageCheck.value;
+      if (imageCheck.value !== store.image) {
+        store.image = imageCheck.value;
+        markChanged('image', 'Ảnh đại diện quán');
+      }
     }
     if (nextPayload.coverImage !== undefined) {
       const coverCheck = await resolveStoreImageInput(nextPayload.coverImage, { folder: 'foodfast/stores', label: 'Ảnh bìa quán' });
       if (!coverCheck.ok) {
         return res.status(coverCheck.status).json({ success: false, message: coverCheck.message });
       }
-      nextPayload.coverImage = coverCheck.value;
+      if (coverCheck.value !== store.coverImage) {
+        store.coverImage = coverCheck.value;
+        markChanged('coverImage', 'Ảnh bìa & mặt bằng quán');
+      }
     }
 
-    const allowedUpdates = [
-      'name', 'phone', 'address', 'image', 'coverImage',
-      'latitude', 'longitude', 'prep_time',
-      'operatingHours', 'parkingFee', 'serviceTypes', 'cuisineTypes', 'featuredDishes'
-    ];
-    allowedUpdates.forEach((field) => {
-      if (nextPayload[field] !== undefined) {
-        store[field] = nextPayload[field];
+    // 8.1 Tên quán & nhận diện hiển thị
+    if (nextPayload.name !== undefined) {
+      const cleanName = String(nextPayload.name || '').trim();
+      if (cleanName.length < 2 || cleanName.length > 120) {
+        return res.status(400).json({
+          success: false,
+          message: 'Tên quán hiển thị phải có từ 2 đến 120 ký tự.'
+        });
       }
-    });
+      if (cleanName !== store.name) {
+        store.name = cleanName;
+        markChanged('name', 'Tên quán');
+      }
+    }
+    if (nextPayload.brandName !== undefined) {
+      const val = String(nextPayload.brandName || '').trim().slice(0, 80);
+      if (val !== (store.brandName || '')) {
+        store.brandName = val;
+        markChanged('brandName', 'Tên quán');
+      }
+    }
+    if (nextPayload.specialtyDish !== undefined) {
+      const val = String(nextPayload.specialtyDish || '').trim().slice(0, 80);
+      if (val !== (store.specialtyDish || '')) {
+        store.specialtyDish = val;
+        markChanged('specialtyDish', 'Món đặc trưng');
+      }
+    }
+    if (nextPayload.areaStreet !== undefined) {
+      const val = String(nextPayload.areaStreet || '').trim().slice(0, 80);
+      if (val !== (store.areaStreet || '')) {
+        store.areaStreet = val;
+        markChanged('areaStreet', 'Khu vực hiển thị');
+      }
+    }
+    if (nextPayload.description !== undefined) {
+      const val = String(nextPayload.description || '').trim().slice(0, 500);
+      if (val !== (store.description || '')) {
+        store.description = val;
+        markChanged('description', 'Giới thiệu quán');
+      }
+    }
 
-    const updated = await store.save();
+    // 8.2 Số điện thoại hotline quán (bắt buộc xác minh lại khi thay đổi số mới)
+    if (nextPayload.phone !== undefined) {
+      const normPhone = normalizeVietnamPhone(String(nextPayload.phone || ''));
+      if (!normPhone.valid) {
+        return res.status(400).json({ success: false, message: normPhone.reason });
+      }
+      const oldNorm = normalizeVietnamPhone(String(store.phone || '')).local || String(store.phone || '').trim();
+      const isPhoneChanged = normPhone.local !== oldNorm;
+
+      if (isPhoneChanged) {
+        const dupStore = await Restaurant.findOne({
+          _id: { $ne: store._id },
+          ownerId: { $ne: store.ownerId },
+          phone: normPhone.local,
+          phoneVerified: true
+        });
+        if (
+          dupStore &&
+          String(dupStore._id) !== String(store._id) &&
+          String(dupStore.ownerId || '') !== String(store.ownerId || '')
+        ) {
+          return res.status(409).json({
+            success: false,
+            message: `Số điện thoại ${normPhone.local} đã được liên kết với một cửa hàng khác trên hệ thống.`
+          });
+        }
+      }
+
+      if (nextPayload.storePhoneProofToken) {
+        let decodedProof = null;
+        try {
+          decodedProof = jwt.verify(String(nextPayload.storePhoneProofToken), JWT_SECRET);
+        } catch {
+          return res.status(400).json({
+            success: false,
+            message: 'Mã xác thực số điện thoại quán đã hết hạn hoặc không hợp lệ. Vui lòng xác thực SMS lại.'
+          });
+        }
+        const proofPhoneNorm = normalizeVietnamPhone(String(decodedProof?.phone || '')).local;
+        if (
+          !decodedProof ||
+          decodedProof.type !== 'STORE_PHONE_PROOF' ||
+          String(decodedProof.userId) !== String(userId) ||
+          proofPhoneNorm !== normPhone.local
+        ) {
+          return res.status(400).json({
+            success: false,
+            message: 'Mã xác thực số điện thoại không khớp với tài khoản hoặc số điện thoại mới.'
+          });
+        }
+        store.phoneVerified = true;
+      } else if (isPhoneChanged) {
+        const requirePhoneVerification = await checkStorePhoneVerificationRequirement();
+        if (requirePhoneVerification) {
+          return res.status(400).json({
+            success: false,
+            message: 'Số điện thoại quán đã thay đổi — vui lòng xác thực lại OTP trước khi lưu.'
+          });
+        }
+        store.phoneVerified = false;
+      }
+
+      if (isPhoneChanged) {
+        store.phone = normPhone.local;
+        const oldRepNorm = normalizeVietnamPhone(String(store.repPhone || '')).local;
+        if (nextPayload.syncRepPhone === true || !store.repPhone || oldRepNorm === oldNorm) {
+          store.repPhone = normPhone.local;
+        }
+        markChanged('phone', 'Số điện thoại liên hệ');
+      } else if (nextPayload.storePhoneProofToken) {
+        markChanged('phoneVerified', 'Xác thực số điện thoại');
+      }
+    }
+
+    if (nextPayload.repAltPhone !== undefined) {
+      const rawAlt = String(nextPayload.repAltPhone || '').trim();
+      if (!rawAlt) {
+        if (store.repAltPhone) {
+          store.repAltPhone = '';
+          markChanged('repAltPhone', 'Số điện thoại dự phòng');
+        }
+      } else {
+        const normAlt = normalizeVietnamPhone(rawAlt);
+        if (!normAlt.valid) {
+          return res.status(400).json({
+            success: false,
+            message: `Số điện thoại dự phòng không hợp lệ: ${normAlt.reason}`
+          });
+        }
+        if (normAlt.local !== (store.repAltPhone || '')) {
+          store.repAltPhone = normAlt.local;
+          markChanged('repAltPhone', 'Số điện thoại dự phòng');
+        }
+      }
+    }
+
+    if (nextPayload.repEmail !== undefined) {
+      const cleanEmail = String(nextPayload.repEmail || '').trim().toLowerCase();
+      if (cleanEmail && !STORE_EMAIL_REGEX.test(cleanEmail)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Email liên hệ quán không đúng định dạng.'
+        });
+      }
+      if (cleanEmail !== String(store.repEmail || '').toLowerCase()) {
+        store.repEmail = cleanEmail;
+        markChanged('repEmail', 'Email liên hệ');
+      }
+    }
+
+    // 8.3 Vị trí, địa chỉ & tọa độ bản đồ (ảnh hưởng OSRM + bộ lọc Thành phố/Quận)
+    if (nextPayload.city_code !== undefined || nextPayload.cityCode !== undefined) {
+      const nextCityCode = String(nextPayload.city_code ?? nextPayload.cityCode ?? '').toLowerCase().trim();
+      if (nextCityCode && nextCityCode !== (store.city_code || '')) {
+        store.city_code = nextCityCode;
+        markChanged('city_code', 'Vị trí & Địa chỉ');
+      }
+    }
+    if (nextPayload.city_name !== undefined || nextPayload.city !== undefined) {
+      const nextCityName = String(nextPayload.city_name ?? nextPayload.city ?? '').trim().slice(0, 80);
+      if (nextCityName) {
+        if (nextCityName !== (store.city || '') || nextCityName !== (store.city_name || '')) {
+          store.city = nextCityName;
+          store.city_name = nextCityName;
+          markChanged('city', 'Vị trí & Địa chỉ');
+        }
+      }
+    }
+    if (nextPayload.district !== undefined) {
+      const val = String(nextPayload.district || '').trim().slice(0, 80);
+      if (val !== (store.district || '')) {
+        store.district = val;
+        markChanged('district', 'Vị trí & Địa chỉ');
+      }
+    }
+    if (nextPayload.ward !== undefined) {
+      const val = String(nextPayload.ward || '').trim().slice(0, 80);
+      if (val !== (store.ward || '')) {
+        store.ward = val;
+        markChanged('ward', 'Vị trí & Địa chỉ');
+      }
+    }
+    if (nextPayload.streetAddress !== undefined) {
+      const val = String(nextPayload.streetAddress || '').trim().slice(0, 150);
+      if (val !== (store.streetAddress || '')) {
+        store.streetAddress = val;
+        store.address_detail = val;
+        markChanged('streetAddress', 'Vị trí & Địa chỉ');
+      }
+    } else if (nextPayload.address_detail !== undefined) {
+      const val = String(nextPayload.address_detail || '').trim().slice(0, 150);
+      if (val !== (store.address_detail || '')) {
+        store.address_detail = val;
+        markChanged('address_detail', 'Vị trí & Địa chỉ');
+      }
+    }
+    if (nextPayload.address !== undefined) {
+      const cleanAddress = String(nextPayload.address || '').trim().slice(0, 260);
+      if (cleanAddress.length < 4) {
+        return res.status(400).json({
+          success: false,
+          message: 'Địa chỉ hiển thị của quán phải có ít nhất 4 ký tự.'
+        });
+      }
+      if (cleanAddress !== store.address) {
+        store.address = cleanAddress;
+        markChanged('address', 'Vị trí & Địa chỉ');
+      }
+    }
+    if (nextPayload.latitude !== undefined) {
+      const lat = Number(nextPayload.latitude);
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+        return res.status(400).json({ success: false, message: 'Vĩ độ (latitude) không hợp lệ.' });
+      }
+      if (lat !== store.latitude) {
+        store.latitude = lat;
+        markChanged('latitude', 'Tọa độ bản đồ');
+      }
+    }
+    if (nextPayload.longitude !== undefined) {
+      const lng = Number(nextPayload.longitude);
+      if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+        return res.status(400).json({ success: false, message: 'Kinh độ (longitude) không hợp lệ.' });
+      }
+      if (lng !== store.longitude) {
+        store.longitude = lng;
+        markChanged('longitude', 'Tọa độ bản đồ');
+      }
+    }
+
+    // 8.4 Mặt bằng kinh doanh & tiện ích nhận hàng
+    if (nextPayload.premisesType !== undefined) {
+      const pType = String(nextPayload.premisesType || '').trim().toUpperCase();
+      if (!ALLOWED_PREMISES_TYPES.has(pType)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Loại mặt bằng kinh doanh không hợp lệ.'
+        });
+      }
+      if (pType !== (store.premisesType || 'STOREFRONT')) {
+        store.premisesType = pType;
+        markChanged('premisesType', 'Mặt bằng kinh doanh');
+      }
+    }
+    if (nextPayload.pickupNote !== undefined) {
+      const val = String(nextPayload.pickupNote || '').trim().slice(0, 250);
+      if (val !== (store.pickupNote || '')) {
+        store.pickupNote = val;
+        markChanged('pickupNote', 'Chỉ dẫn mặt bằng / nhận đơn');
+      }
+    }
+    if (nextPayload.parkingFee !== undefined) {
+      const val = String(nextPayload.parkingFee || '').trim().slice(0, 60) || 'Miễn phí';
+      if (val !== (store.parkingFee || '')) {
+        store.parkingFee = val;
+        markChanged('parkingFee', 'Phí gửi xe');
+      }
+    }
+
+    // 8.5 Thời gian chuẩn bị & Biên độ giao hàng dự kiến + Đơn tối thiểu
+    if (nextPayload.prep_time !== undefined) {
+      const prep = Math.round(Number(nextPayload.prep_time));
+      if (!Number.isFinite(prep) || prep < 5 || prep > 90) {
+        return res.status(400).json({
+          success: false,
+          message: 'Thời gian chuẩn bị món (prep_time) phải từ 5 đến 90 phút.'
+        });
+      }
+      if (prep !== store.prep_time) {
+        store.prep_time = prep;
+        markChanged('prep_time', 'Thời gian chuẩn bị & giao dự kiến');
+      }
+    }
+    if (nextPayload.delivery_time_buffer !== undefined) {
+      const buf = Math.round(Number(nextPayload.delivery_time_buffer));
+      if (!Number.isFinite(buf) || buf < 5 || buf > 30) {
+        return res.status(400).json({
+          success: false,
+          message: 'Biên độ giao hàng dự kiến phải từ 5 đến 30 phút.'
+        });
+      }
+      if (buf !== (store.delivery_time_buffer ?? 10)) {
+        store.delivery_time_buffer = buf;
+        markChanged('delivery_time_buffer', 'Thời gian chuẩn bị & giao dự kiến');
+      }
+    }
+    if (nextPayload.min_order_value !== undefined) {
+      const minOrd = Math.round(Number(nextPayload.min_order_value));
+      if (!Number.isFinite(minOrd) || minOrd < 0 || minOrd > 5000000) {
+        return res.status(400).json({
+          success: false,
+          message: 'Giá trị đơn tối thiểu không hợp lệ (từ 0đ đến 5.000.000đ).'
+        });
+      }
+      if (minOrd !== (store.min_order_value ?? 20000)) {
+        store.min_order_value = minOrd;
+        markChanged('min_order_value', 'Đơn hàng tối thiểu');
+      }
+    }
+
+    // 8.6 Thẻ phân loại hiển thị & Giờ hoạt động
+    if (nextPayload.cuisineTypes !== undefined) {
+      const tags = normalizeStringTagList(nextPayload.cuisineTypes, 15, 40);
+      if (tags.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Vui lòng chọn hoặc nhập ít nhất 1 loại ẩm thực.'
+        });
+      }
+      store.cuisineTypes = tags;
+      markChanged('cuisineTypes', 'Danh mục ẩm thực');
+    }
+    if (nextPayload.serviceTypes !== undefined) {
+      const tags = normalizeStringTagList(nextPayload.serviceTypes, 10, 40);
+      store.serviceTypes = tags.length > 0 ? tags : ['Quán ăn'];
+      markChanged('serviceTypes', 'Loại hình dịch vụ');
+    }
+    if (nextPayload.featuredDishes !== undefined) {
+      store.featuredDishes = normalizeStringTagList(nextPayload.featuredDishes, 10, 40);
+      markChanged('featuredDishes', 'Món đặc trưng');
+    }
+    if (nextPayload.operatingHours !== undefined && nextPayload.operatingHours && typeof nextPayload.operatingHours === 'object') {
+      store.operatingHours = nextPayload.operatingHours;
+      markChanged('operatingHours', 'Giờ mở cửa');
+    }
+
+    if (changedLabels.size > 0) {
+      const existingLogs = Array.isArray(store.profileChangeLogs) ? store.profileChangeLogs : [];
+      const newLog = {
+        changedAt: new Date(),
+        changedBy: String(req.user?.name || req.user?.email || userId),
+        fields: changedFields,
+        summary: `Cập nhật ${Array.from(changedLabels).join(', ')}`
+      };
+      store.profileChangeLogs = [newLog, ...existingLogs].slice(0, 20);
+    }
+
+    await store.save();
+    const updated = store;
+    const newCityCode = String(updated.city_code || '').toLowerCase().trim();
     if (updated.ownerId) {
       await deleteCache(`store_status:${updated.ownerId}`);
     }
+    if (newCityCode && oldCityCode && newCityCode !== oldCityCode) {
+      await deleteCache(`restaurants:city:${oldCityCode}`, `restaurants:city:${newCityCode}`);
+    }
     await invalidateRestaurantCache(updated._id.toString());
-    emitStoreUpdate({ store: updated, event: 'store.updated', includePublic: true });
+    emitStoreUpdate({
+      store: updated,
+      event: 'store.updated',
+      includePublic: true,
+      extra: { changedFields }
+    });
 
     const storeObj = typeof updated.toObject === 'function' ? updated.toObject() : { ...updated };
     if (storeObj.wallet) {
@@ -888,7 +1277,11 @@ exports.updateMyStore = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Cập nhật thông tin cửa hàng thành công!',
+      message:
+        changedLabels.size > 0
+          ? `Đã cập nhật: ${Array.from(changedLabels).join(', ')}!`
+          : 'Không có thay đổi mới nào cần cập nhật.',
+      changedFields,
       data: storeObj
     });
   } catch (error) {
