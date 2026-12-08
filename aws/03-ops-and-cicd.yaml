@@ -1,0 +1,186 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  FoodFast AWS Operations & CI/CD Stack: Monthly AWS Budget Alert (email notifications at
+  50%, 80% actual and 100% forecasted spend) and least-privilege GitHub Actions OIDC IAM Role
+  for keyless Continuous Deployment to Amazon ECR and ECS Fargate.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  FoundationStackName:
+    Type: String
+    Default: foodfast-aws
+    Description: Foundation stack name used to scope ECR and ECS resource ARNs.
+  ServicesStackName:
+    Type: String
+    Default: foodfast-aws-services
+    Description: ECS services stack name used to scope CloudFormation read access.
+  GitHubRepo:
+    Type: String
+    Default: duongnguyenminhdai-ctrl/cloud
+    AllowedPattern: '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+    Description: GitHub repository (owner/repo) allowed to assume the OIDC deploy role.
+  TaskExecutionRoleArn:
+    Type: String
+    Description: ECS Task Execution Role ARN scoped for iam:PassRole.
+  TaskRoleArn:
+    Type: String
+    Description: ECS Task Role ARN scoped for iam:PassRole.
+  AlertEmail:
+    Type: String
+    Description: Email address receiving AWS Budget alerts.
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 20
+    MinValue: 1
+    MaxValue: 1000
+    Description: Monthly USD cost threshold for AWS Budget alerts.
+
+Resources:
+  # ============================================================================
+  # 1. AWS Budget Alert (Free tier allows up to 2 budgets/account)
+  # ============================================================================
+  FoodFastMonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Prevents unexpected AWS billing charges during project development and demo.
+        must: Send alerts at 50%, 80% actual spend and 100% forecasted spend.
+    Properties:
+      Budget:
+        BudgetName: FoodFast-Monthly-Budget
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+        CostTypes:
+          IncludeTax: true
+          IncludeSubscription: true
+          UseBlended: false
+          IncludeRefund: false
+          IncludeCredit: false
+          IncludeUpfront: true
+          IncludeRecurring: true
+          IncludeOtherSubscription: true
+          IncludeSupport: true
+          IncludeDiscount: true
+          UseAmortized: false
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+  # ============================================================================
+  # 2. GitHub Actions OIDC IAM Role (Zero long-term AWS Access Keys)
+  # ============================================================================
+  GitHubActionsDeployRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Allows GitHub Actions CD workflow to push images to ECR and rolling-update ECS via short-lived OIDC tokens.
+        must: Restrict sub claim strictly to GitHubRepo main/master/production environment and scope iam:PassRole only to ECS task roles.
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-github-cd-role'
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowGitHubActionsOidcForFoodFastRepo
+            Effect: Allow
+            Principal:
+              Federated: !Sub 'arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub:
+                  - !Sub 'repo:${GitHubRepo}:ref:refs/heads/main'
+                  - !Sub 'repo:${GitHubRepo}:ref:refs/heads/master'
+                  - !Sub 'repo:${GitHubRepo}:environment:production'
+      Policies:
+        - PolicyName: EcrPushFoodFastReposOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: EcrAuthToken
+                Effect: Allow
+                Action:
+                  - ecr:GetAuthorizationToken
+                Resource: '*'
+              - Sid: EcrPushScopedRepositories
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:CompleteLayerUpload
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                  - ecr:BatchGetImage
+                  - ecr:DescribeImages
+                Resource: !Sub 'arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/${FoundationStackName}-*'
+        - PolicyName: EcsRollingDeployFoodFastOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: EcsUpdateClusterServices
+                Effect: Allow
+                Action:
+                  - ecs:DescribeServices
+                  - ecs:UpdateService
+                Resource: !Sub 'arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:service/${FoundationStackName}-cluster/*'
+              - Sid: EcsRegisterAndDescribeTaskDefs
+                Effect: Allow
+                Action:
+                  - ecs:DescribeTaskDefinition
+                  - ecs:RegisterTaskDefinition
+                Resource: '*'
+              - Sid: PassOnlyFoodFastTaskRoles
+                Effect: Allow
+                Action:
+                  - iam:PassRole
+                Resource:
+                  - !Ref TaskExecutionRoleArn
+                  - !Ref TaskRoleArn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: ecs-tasks.amazonaws.com
+              - Sid: ReadFoodFastStackOutputs
+                Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                Resource:
+                  - !Sub 'arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${FoundationStackName}/*'
+                  - !Sub 'arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ServicesStackName}/*'
+
+Outputs:
+  GitHubDeployRoleArn:
+    Description: IAM Role ARN to configure as GitHub Actions secret AWS_DEPLOY_ROLE_ARN
+    Value: !GetAtt GitHubActionsDeployRole.Arn
+  MonthlyBudgetName:
+    Description: AWS Budget name tracking FoodFast monthly USD spend
+    Value: !Ref FoodFastMonthlyBudget

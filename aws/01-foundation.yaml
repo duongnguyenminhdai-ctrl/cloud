@@ -1,0 +1,653 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  FoodFast AWS Foundation Stack: VPC (Public Subnets without NAT Gateway for cost control),
+  6 ECR repositories (frontend + 5 backend microservices), Application Load Balancer with
+  unified path-based routing (SPA + REST + WebSocket + SSE), ECS Fargate Cluster with
+  Service Connect, CloudWatch Log Groups, and least-privilege IAM roles.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues:
+      - prod
+      - staging
+      - dev
+    Description: Deployment environment label.
+  ParameterPrefix:
+    Type: String
+    Default: foodfast
+    AllowedPattern: '^[a-zA-Z0-9_-]+$'
+    Description: SSM Parameter Store prefix (without leading slash) where service secrets are stored.
+
+Resources:
+  # ============================================================================
+  # 1. VPC & Public Networking (Zero NAT Gateway to avoid ~$33/month idle cost)
+  # ============================================================================
+  Vpc:
+    Type: AWS::EC2::VPC
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Isolated VPC for FoodFast ALB and ECS Fargate microservices.
+        must: EnableDnsSupport and EnableDnsHostnames must remain true for ECS Service Connect and ECR endpoints.
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-vpc'
+        - Key: Environment
+          Value: !Ref Environment
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-igw'
+
+  VpcGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: 10.0.1.0/24
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public-subnet-1'
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: 10.0.2.0/24
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public-subnet-2'
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-public-rt'
+
+  DefaultPublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VpcGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
+      RouteTableId: !Ref PublicRouteTable
+
+  # ============================================================================
+  # 2. Security Groups (ECS tasks only accept traffic from ALB or peer tasks)
+  # ============================================================================
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Internet-facing ALB security group serving FoodFast web app and APIs.
+        must: Only expose port 80/443 on ALB; never open backend ports directly to internet.
+    Properties:
+      GroupDescription: !Sub 'ALB Security Group for ${AWS::StackName}'
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: Allow HTTP traffic to public ALB
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: Allow outbound traffic to ECS targets
+
+  EcsTasksSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Locks down ECS Fargate containers in public subnets so internet traffic cannot reach tasks directly.
+        must: Never allow 0.0.0.0/0 ingress; only accept traffic from AlbSecurityGroup or peer ECS tasks.
+    Properties:
+      GroupDescription: !Sub 'ECS Tasks Security Group for ${AWS::StackName}'
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3005
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+          Description: Allow ALB traffic to frontend (3000) and backend microservice ports (3001-3005)
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: Allow outbound HTTPS/AMQPS/TLS to ECR, MongoDB Atlas, Upstash, CloudAMQP, Cloudinary, VNPay
+
+  EcsTasksInternalIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref EcsTasksSecurityGroup
+      IpProtocol: tcp
+      FromPort: 3001
+      ToPort: 3005
+      SourceSecurityGroupId: !Ref EcsTasksSecurityGroup
+      Description: Allow inter-service communication over ECS Service Connect
+
+  # ============================================================================
+  # 3. Amazon ECR Repositories (Frontend + 5 Microservices, ScanOnPush, Keep 5)
+  # ============================================================================
+  FrontendEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub '${AWS::StackName}-frontend'
+      EmptyOnDelete: true
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep last 5 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  AuthEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub '${AWS::StackName}-auth-service'
+      EmptyOnDelete: true
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep last 5 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  RestaurantEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub '${AWS::StackName}-restaurant-service'
+      EmptyOnDelete: true
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep last 5 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  OrderEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub '${AWS::StackName}-order-service'
+      EmptyOnDelete: true
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep last 5 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  PaymentEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub '${AWS::StackName}-payment-service'
+      EmptyOnDelete: true
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep last 5 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  DeliveryEcrRepo:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub '${AWS::StackName}-delivery-service'
+      EmptyOnDelete: true
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep last 5 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  # ============================================================================
+  # 4. Application Load Balancer & 6 Target Groups (Frontend + 5 Microservices)
+  # ============================================================================
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Unified entry point serving React SPA (default) and path-based API/WebSocket/SSE proxy.
+        must: Keep idle_timeout >= 180s so SSE notification streams and Socket.IO connections do not drop early.
+    Properties:
+      Name: !Sub '${AWS::StackName}-alb'
+      Scheme: internet-facing
+      Type: application
+      IpAddressType: ipv4
+      Subnets:
+        - !Ref PublicSubnet1
+        - !Ref PublicSubnet2
+      SecurityGroups:
+        - !Ref AlbSecurityGroup
+      LoadBalancerAttributes:
+        - Key: idle_timeout.timeout_seconds
+          Value: '180'
+
+  FrontendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-fe-tg'
+      VpcId: !Ref Vpc
+      Port: 3000
+      Protocol: HTTP
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '15'
+
+  AuthTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-auth-tg'
+      VpcId: !Ref Vpc
+      Port: 3005
+      Protocol: HTTP
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '15'
+
+  RestaurantTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-rest-tg'
+      VpcId: !Ref Vpc
+      Port: 3001
+      Protocol: HTTP
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '15'
+
+  OrderTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-order-tg'
+      VpcId: !Ref Vpc
+      Port: 3002
+      Protocol: HTTP
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '15'
+
+  PaymentTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${AWS::StackName}-pay-tg'
+      VpcId: !Ref Vpc
+      Port: 3003
+      Protocol: HTTP
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '15'
+
+  DeliveryTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Serves delivery REST APIs and Socket.IO WebSocket connections.
+        must: Keep lb_cookie stickiness enabled so Socket.IO HTTP handshake stays pinned to the same task.
+    Properties:
+      Name: !Sub '${AWS::StackName}-deliv-tg'
+      VpcId: !Ref Vpc
+      Port: 3004
+      Protocol: HTTP
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '15'
+        - Key: stickiness.enabled
+          Value: 'true'
+        - Key: stickiness.type
+          Value: lb_cookie
+
+  AlbHttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref FrontendTargetGroup
+
+  HealthRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref AlbHttpListener
+      Priority: 5
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /health
+      Actions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: '200'
+            ContentType: application/json
+            MessageBody: '{"status":"UP","gateway":"aws-alb"}'
+
+  AuthListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref AlbHttpListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/auth
+            - /api/v1/auth/*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AuthTargetGroup
+
+  RestaurantListenerRulePrimary:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref AlbHttpListener
+      Priority: 20
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/restaurants*
+            - /api/v1/stores*
+            - /api/v1/vouchers*
+            - /api/v1/admin/vouchers*
+            - /api/v1/reviews*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref RestaurantTargetGroup
+
+  RestaurantListenerRuleSecondary:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref AlbHttpListener
+      Priority: 25
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/notifications*
+            - /api/v1/customer-notifications*
+            - /api/v1/upload*
+            - /api/v1/users*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref RestaurantTargetGroup
+
+  OrderListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref AlbHttpListener
+      Priority: 30
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/orders*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref OrderTargetGroup
+
+  PaymentListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref AlbHttpListener
+      Priority: 40
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/payments*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref PaymentTargetGroup
+
+  DeliveryListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref AlbHttpListener
+      Priority: 50
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/v1/deliveries*
+            - /socket.io*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref DeliveryTargetGroup
+
+  # ============================================================================
+  # 5. ECS Cluster, Service Connect Namespace, CloudWatch Logs & IAM Roles
+  # ============================================================================
+  ServiceConnectNamespace:
+    Type: AWS::ServiceDiscovery::HttpNamespace
+    Properties:
+      Name: !Sub '${AWS::StackName}.local'
+      Description: Internal ECS Service Connect namespace for FoodFast microservices
+
+  EcsCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub '${AWS::StackName}-cluster'
+      CapacityProviders:
+        - FARGATE
+        - FARGATE_SPOT
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: FARGATE_SPOT
+          Weight: 1
+      ServiceConnectDefaults:
+        Namespace: !GetAtt ServiceConnectNamespace.Arn
+
+  FrontendLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}/frontend'
+      RetentionInDays: 7
+
+  AuthLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}/auth-service'
+      RetentionInDays: 7
+
+  RestaurantLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}/restaurant-service'
+      RetentionInDays: 7
+
+  OrderLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}/order-service'
+      RetentionInDays: 7
+
+  PaymentLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}/payment-service'
+      RetentionInDays: 7
+
+  DeliveryLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}/delivery-service'
+      RetentionInDays: 7
+
+  EcsTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Used by ECS Fargate runtime to pull ECR images, write CloudWatch logs, and inject SSM secrets.
+        must: Scope ssm:GetParameters strictly to the ParameterPrefix path and keep aws:SourceAccount in trust policy.
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: ReadFoodFastSsmParameters
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameters
+                  - ssm:GetParameter
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/*'
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+
+  EcsTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+Outputs:
+  AppUrl:
+    Description: Unified FoodFast Web App and API Gateway URL on AWS ALB
+    Value: !Sub 'http://${ApplicationLoadBalancer.DNSName}'
+  AlbDnsName:
+    Description: Direct ALB DNS name (HTTP port 80)
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+  PublicSubnets:
+    Description: Comma-separated public subnet IDs for ECS Fargate tasks
+    Value: !Sub '${PublicSubnet1},${PublicSubnet2}'
+  EcsSecurityGroupId:
+    Description: Security Group ID for ECS Fargate tasks
+    Value: !Ref EcsTasksSecurityGroup
+  EcsClusterName:
+    Description: ECS Cluster name
+    Value: !Ref EcsCluster
+  ServiceConnectNamespaceArn:
+    Description: ECS Service Connect HTTP Namespace ARN
+    Value: !GetAtt ServiceConnectNamespace.Arn
+  TaskExecutionRoleArn:
+    Description: IAM Task Execution Role ARN
+    Value: !GetAtt EcsTaskExecutionRole.Arn
+  TaskRoleArn:
+    Description: IAM Task Role ARN
+    Value: !GetAtt EcsTaskRole.Arn
+  FrontendEcrUri:
+    Description: ECR URI for frontend
+    Value: !GetAtt FrontendEcrRepo.RepositoryUri
+  AuthEcrUri:
+    Description: ECR URI for auth-service
+    Value: !GetAtt AuthEcrRepo.RepositoryUri
+  RestaurantEcrUri:
+    Description: ECR URI for restaurant-service
+    Value: !GetAtt RestaurantEcrRepo.RepositoryUri
+  OrderEcrUri:
+    Description: ECR URI for order-service
+    Value: !GetAtt OrderEcrRepo.RepositoryUri
+  PaymentEcrUri:
+    Description: ECR URI for payment-service
+    Value: !GetAtt PaymentEcrRepo.RepositoryUri
+  DeliveryEcrUri:
+    Description: ECR URI for delivery-service
+    Value: !GetAtt DeliveryEcrRepo.RepositoryUri
+  FrontendTargetGroupArn:
+    Description: ALB Target Group ARN for frontend
+    Value: !Ref FrontendTargetGroup
+  AuthTargetGroupArn:
+    Description: ALB Target Group ARN for auth-service
+    Value: !Ref AuthTargetGroup
+  RestaurantTargetGroupArn:
+    Description: ALB Target Group ARN for restaurant-service
+    Value: !Ref RestaurantTargetGroup
+  OrderTargetGroupArn:
+    Description: ALB Target Group ARN for order-service
+    Value: !Ref OrderTargetGroup
+  PaymentTargetGroupArn:
+    Description: ALB Target Group ARN for payment-service
+    Value: !Ref PaymentTargetGroup
+  DeliveryTargetGroupArn:
+    Description: ALB Target Group ARN for delivery-service
+    Value: !Ref DeliveryTargetGroup

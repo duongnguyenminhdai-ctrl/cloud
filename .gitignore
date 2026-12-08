@@ -10,6 +10,7 @@ node_modules/
 *.env
 services/*/.env
 services/*/*.env
+aws/.env.aws
 
 # Build outputs
 dist/
@@ -31,7 +32,5 @@ Thumbs.db
 .idea/
 .agents/
 graphify-out/
-.archify/
-.security-audit/
 
 
