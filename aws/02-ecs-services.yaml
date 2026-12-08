@@ -1,0 +1,968 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  FoodFast AWS ECS Fargate Services Stack: 5 Microservice Task Definitions and ECS Services
+  (auth, restaurant, order, payment, delivery) with SSM Parameter Store secrets injection,
+  ECS Service Connect internal networking, ALB target registration, and Deployment Circuit Breaker.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  FoundationStackName:
+    Type: String
+    Default: foodfast-aws
+    Description: Name of the deployed 01-foundation CloudFormation stack (used for CloudWatch log group prefix).
+  ParameterPrefix:
+    Type: String
+    Default: foodfast
+    AllowedPattern: '^[a-zA-Z0-9_-]+$'
+    Description: SSM Parameter Store prefix (without leading slash) containing application secrets.
+  EcsClusterName:
+    Type: String
+    Description: Target ECS Cluster name from Foundation stack.
+  ServiceConnectNamespaceArn:
+    Type: String
+    Description: Service Connect HTTP Namespace ARN from Foundation stack.
+  PublicSubnets:
+    Type: CommaDelimitedList
+    Description: Public subnet IDs from Foundation stack.
+  EcsSecurityGroupId:
+    Type: String
+    Description: Security group ID for ECS tasks from Foundation stack.
+  TaskExecutionRoleArn:
+    Type: String
+    Description: IAM Task Execution Role ARN from Foundation stack.
+  TaskRoleArn:
+    Type: String
+    Description: IAM Task Role ARN from Foundation stack.
+  AppUrl:
+    Type: String
+    Description: Unified FoodFast public URL (no trailing slash), e.g. http://<alb-dns>.
+  ImageTag:
+    Type: String
+    Default: latest
+    Description: Docker image tag pushed to all 5 ECR repositories.
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 5
+    Description: Number of running Fargate tasks per service (set 0 to pause Fargate compute cost).
+  MinCapacity:
+    Type: Number
+    Default: 1
+    MinValue: 0
+    MaxValue: 5
+    Description: Minimum ECS Auto Scaling task count per service.
+  MaxCapacity:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 10
+    Description: Maximum ECS Auto Scaling task count per service.
+  AlbFullName:
+    Type: String
+    Description: Full ARN suffix of the ALB for CloudWatch metrics (e.g. app/foodfast-aws-alb/xxxx).
+  AlertEmail:
+    Type: String
+    Description: Email address receiving CloudWatch Alarm alerts via SNS.
+  CapacityProvider:
+    Type: String
+    Default: FARGATE_SPOT
+    AllowedValues:
+      - FARGATE_SPOT
+      - FARGATE
+    Description: FARGATE_SPOT saves ~70% for student/demo workloads; use FARGATE for guaranteed on-demand capacity.
+  RequirePhoneVerification:
+    Type: String
+    Default: 'true'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Toggle Firebase phone verification requirement on auth-service and restaurant-service.
+  FrontendEcrUri:
+    Type: String
+    Description: ECR repository URI for frontend.
+  AuthEcrUri:
+    Type: String
+    Description: ECR repository URI for auth-service.
+  RestaurantEcrUri:
+    Type: String
+    Description: ECR repository URI for restaurant-service.
+  OrderEcrUri:
+    Type: String
+    Description: ECR repository URI for order-service.
+  PaymentEcrUri:
+    Type: String
+    Description: ECR repository URI for payment-service.
+  DeliveryEcrUri:
+    Type: String
+    Description: ECR repository URI for delivery-service.
+  FrontendTargetGroupArn:
+    Type: String
+    Description: ALB Target Group ARN for frontend.
+  AuthTargetGroupArn:
+    Type: String
+    Description: ALB Target Group ARN for auth-service.
+  RestaurantTargetGroupArn:
+    Type: String
+    Description: ALB Target Group ARN for restaurant-service.
+  OrderTargetGroupArn:
+    Type: String
+    Description: ALB Target Group ARN for order-service.
+  PaymentTargetGroupArn:
+    Type: String
+    Description: ALB Target Group ARN for payment-service.
+  DeliveryTargetGroupArn:
+    Type: String
+    Description: ALB Target Group ARN for delivery-service.
+
+Resources:
+  # ============================================================================
+  # 0. Frontend Web App (React + Vite + Nginx on Port 3000)
+  # ============================================================================
+  FrontendTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Serves FoodFast React SPA via Nginx on Fargate behind ALB default route.
+        must: Expose port 3000 and /health endpoint matching FrontendTargetGroup.
+    Properties:
+      Family: !Sub '${AWS::StackName}-frontend'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: '256'
+      Memory: '512'
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref TaskExecutionRoleArn
+      TaskRoleArn: !Ref TaskRoleArn
+      ContainerDefinitions:
+        - Name: frontend
+          Image: !Sub '${FrontendEcrUri}:${ImageTag}'
+          Essential: true
+          PortMappings:
+            - Name: frontend
+              ContainerPort: 3000
+              Protocol: tcp
+              AppProtocol: http
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Sub '/ecs/${FoundationStackName}/frontend'
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  FrontendService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: frontend
+      Cluster: !Ref EcsClusterName
+      TaskDefinition: !Ref FrontendTaskDefinition
+      DesiredCount: !Ref DesiredCount
+      CapacityProviderStrategy:
+        - CapacityProvider: !Ref CapacityProvider
+          Weight: 1
+      HealthCheckGracePeriodSeconds: 30
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref PublicSubnets
+          SecurityGroups:
+            - !Ref EcsSecurityGroupId
+      LoadBalancers:
+        - ContainerName: frontend
+          ContainerPort: 3000
+          TargetGroupArn: !Ref FrontendTargetGroupArn
+
+  # ============================================================================
+  # 1. Auth Service (Port 3005)
+  # ============================================================================
+  AuthTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Runs FoodFast auth-service on Fargate with SSM secrets and CloudFront OAuth callback URL.
+        must: Inject all credentials via Secrets from SSM Parameter Store; never hardcode plaintext secrets.
+    Properties:
+      Family: !Sub '${AWS::StackName}-auth-service'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: '256'
+      Memory: '512'
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref TaskExecutionRoleArn
+      TaskRoleArn: !Ref TaskRoleArn
+      ContainerDefinitions:
+        - Name: auth-service
+          Image: !Sub '${AuthEcrUri}:${ImageTag}'
+          Essential: true
+          PortMappings:
+            - Name: auth
+              ContainerPort: 3005
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: NODE_ENV
+              Value: production
+            - Name: TZ
+              Value: Asia/Ho_Chi_Minh
+            - Name: PORT
+              Value: '3005'
+            - Name: REQUIRE_PHONE_VERIFICATION
+              Value: !Ref RequirePhoneVerification
+            - Name: ALLOW_DEV_OTP
+              Value: 'false'
+            - Name: FRONTEND_URL
+              Value: !Ref AppUrl
+            - Name: GOOGLE_CALLBACK_URL
+              Value: !Sub '${AppUrl}/api/v1/auth/google/callback'
+          Secrets:
+            - Name: MONGO_URI
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_AUTH'
+            - Name: MONGO_URI_AUTH
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_AUTH'
+            - Name: JWT_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/JWT_SECRET'
+            - Name: INTERNAL_API_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
+            - Name: INTERNAL_SERVICE_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
+            - Name: REDIS_URL
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/REDIS_URL'
+            - Name: EMAIL_USER
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/EMAIL_USER'
+            - Name: EMAIL_APP_PASS
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/EMAIL_APP_PASS'
+            - Name: EMAIL_APP_PASSWORD
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/EMAIL_APP_PASS'
+            - Name: GOOGLE_CLIENT_ID
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/GOOGLE_CLIENT_ID'
+            - Name: GOOGLE_CLIENT_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/GOOGLE_CLIENT_SECRET'
+            - Name: CLOUDINARY_CLOUD_NAME
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/CLOUDINARY_CLOUD_NAME'
+            - Name: CLOUDINARY_API_KEY
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/CLOUDINARY_API_KEY'
+            - Name: CLOUDINARY_API_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/CLOUDINARY_API_SECRET'
+            - Name: FIREBASE_SERVICE_ACCOUNT_JSON
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/FIREBASE_SERVICE_ACCOUNT_JSON'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Sub '/ecs/${FoundationStackName}/auth-service'
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  AuthService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: auth-service
+      Cluster: !Ref EcsClusterName
+      TaskDefinition: !Ref AuthTaskDefinition
+      DesiredCount: !Ref DesiredCount
+      CapacityProviderStrategy:
+        - CapacityProvider: !Ref CapacityProvider
+          Weight: 1
+      HealthCheckGracePeriodSeconds: 60
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref PublicSubnets
+          SecurityGroups:
+            - !Ref EcsSecurityGroupId
+      LoadBalancers:
+        - ContainerName: auth-service
+          ContainerPort: 3005
+          TargetGroupArn: !Ref AuthTargetGroupArn
+      ServiceConnectConfiguration:
+        Enabled: true
+        Namespace: !Ref ServiceConnectNamespaceArn
+        Services:
+          - PortName: auth
+            DiscoveryName: auth-service
+            ClientAliases:
+              - Port: 3005
+                DnsName: auth-service
+
+  # ============================================================================
+  # 2. Restaurant Service (Port 3001)
+  # ============================================================================
+  RestaurantTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-restaurant-service'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: '256'
+      Memory: '512'
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref TaskExecutionRoleArn
+      TaskRoleArn: !Ref TaskRoleArn
+      ContainerDefinitions:
+        - Name: restaurant-service
+          Image: !Sub '${RestaurantEcrUri}:${ImageTag}'
+          Essential: true
+          PortMappings:
+            - Name: restaurant
+              ContainerPort: 3001
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: NODE_ENV
+              Value: production
+            - Name: TZ
+              Value: Asia/Ho_Chi_Minh
+            - Name: PORT
+              Value: '3001'
+            - Name: REQUIRE_PHONE_VERIFICATION
+              Value: !Ref RequirePhoneVerification
+            - Name: AUTH_SERVICE_URL
+              Value: http://auth-service:3005
+            - Name: ORDER_SERVICE_URL
+              Value: http://order-service:3002
+          Secrets:
+            - Name: MONGO_URI
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_RESTAURANT'
+            - Name: MONGO_URI_RESTAURANT
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_RESTAURANT'
+            - Name: JWT_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/JWT_SECRET'
+            - Name: INTERNAL_API_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
+            - Name: INTERNAL_SERVICE_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
+            - Name: REDIS_URL
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/REDIS_URL'
+            - Name: RABBITMQ_URL
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/RABBITMQ_URL'
+            - Name: CLOUDINARY_CLOUD_NAME
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/CLOUDINARY_CLOUD_NAME'
+            - Name: CLOUDINARY_API_KEY
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/CLOUDINARY_API_KEY'
+            - Name: CLOUDINARY_API_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/CLOUDINARY_API_SECRET'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Sub '/ecs/${FoundationStackName}/restaurant-service'
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  RestaurantService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: restaurant-service
+      Cluster: !Ref EcsClusterName
+      TaskDefinition: !Ref RestaurantTaskDefinition
+      DesiredCount: !Ref DesiredCount
+      CapacityProviderStrategy:
+        - CapacityProvider: !Ref CapacityProvider
+          Weight: 1
+      HealthCheckGracePeriodSeconds: 60
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref PublicSubnets
+          SecurityGroups:
+            - !Ref EcsSecurityGroupId
+      LoadBalancers:
+        - ContainerName: restaurant-service
+          ContainerPort: 3001
+          TargetGroupArn: !Ref RestaurantTargetGroupArn
+      ServiceConnectConfiguration:
+        Enabled: true
+        Namespace: !Ref ServiceConnectNamespaceArn
+        Services:
+          - PortName: restaurant
+            DiscoveryName: restaurant-service
+            ClientAliases:
+              - Port: 3001
+                DnsName: restaurant-service
+
+  # ============================================================================
+  # 3. Order Service (Port 3002)
+  # ============================================================================
+  OrderTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-order-service'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: '256'
+      Memory: '512'
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref TaskExecutionRoleArn
+      TaskRoleArn: !Ref TaskRoleArn
+      ContainerDefinitions:
+        - Name: order-service
+          Image: !Sub '${OrderEcrUri}:${ImageTag}'
+          Essential: true
+          PortMappings:
+            - Name: order
+              ContainerPort: 3002
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: NODE_ENV
+              Value: production
+            - Name: TZ
+              Value: Asia/Ho_Chi_Minh
+            - Name: PORT
+              Value: '3002'
+            - Name: AUTH_SERVICE_URL
+              Value: http://auth-service:3005
+            - Name: RESTAURANT_SERVICE_URL
+              Value: http://restaurant-service:3001
+          Secrets:
+            - Name: MONGO_URI
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_ORDER'
+            - Name: MONGO_URI_ORDER
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_ORDER'
+            - Name: JWT_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/JWT_SECRET'
+            - Name: INTERNAL_API_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
+            - Name: INTERNAL_SERVICE_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
+            - Name: RABBITMQ_URL
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/RABBITMQ_URL'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Sub '/ecs/${FoundationStackName}/order-service'
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  OrderService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: order-service
+      Cluster: !Ref EcsClusterName
+      TaskDefinition: !Ref OrderTaskDefinition
+      DesiredCount: !Ref DesiredCount
+      CapacityProviderStrategy:
+        - CapacityProvider: !Ref CapacityProvider
+          Weight: 1
+      HealthCheckGracePeriodSeconds: 60
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref PublicSubnets
+          SecurityGroups:
+            - !Ref EcsSecurityGroupId
+      LoadBalancers:
+        - ContainerName: order-service
+          ContainerPort: 3002
+          TargetGroupArn: !Ref OrderTargetGroupArn
+      ServiceConnectConfiguration:
+        Enabled: true
+        Namespace: !Ref ServiceConnectNamespaceArn
+        Services:
+          - PortName: order
+            DiscoveryName: order-service
+            ClientAliases:
+              - Port: 3002
+                DnsName: order-service
+
+  # ============================================================================
+  # 4. Payment Service (Port 3003)
+  # ============================================================================
+  PaymentTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-payment-service'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: '256'
+      Memory: '512'
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref TaskExecutionRoleArn
+      TaskRoleArn: !Ref TaskRoleArn
+      ContainerDefinitions:
+        - Name: payment-service
+          Image: !Sub '${PaymentEcrUri}:${ImageTag}'
+          Essential: true
+          PortMappings:
+            - Name: payment
+              ContainerPort: 3003
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: NODE_ENV
+              Value: production
+            - Name: TZ
+              Value: Asia/Ho_Chi_Minh
+            - Name: PORT
+              Value: '3003'
+            - Name: ORDER_SERVICE_URL
+              Value: http://order-service:3002
+            - Name: FRONTEND_URL
+              Value: !Ref AppUrl
+            - Name: VNP_URL
+              Value: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html
+            - Name: VNP_RETURN_URL
+              Value: !Sub '${AppUrl}/api/v1/payments/vnpay-return'
+          Secrets:
+            - Name: MONGO_URI
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_PAYMENT'
+            - Name: MONGO_URI_PAYMENT
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_PAYMENT'
+            - Name: JWT_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/JWT_SECRET'
+            - Name: INTERNAL_API_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
+            - Name: INTERNAL_SERVICE_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
+            - Name: RABBITMQ_URL
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/RABBITMQ_URL'
+            - Name: VNP_TMN_CODE
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/VNP_TMN_CODE'
+            - Name: VNP_HASH_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/VNP_HASH_SECRET'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Sub '/ecs/${FoundationStackName}/payment-service'
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  PaymentService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: payment-service
+      Cluster: !Ref EcsClusterName
+      TaskDefinition: !Ref PaymentTaskDefinition
+      DesiredCount: !Ref DesiredCount
+      CapacityProviderStrategy:
+        - CapacityProvider: !Ref CapacityProvider
+          Weight: 1
+      HealthCheckGracePeriodSeconds: 60
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref PublicSubnets
+          SecurityGroups:
+            - !Ref EcsSecurityGroupId
+      LoadBalancers:
+        - ContainerName: payment-service
+          ContainerPort: 3003
+          TargetGroupArn: !Ref PaymentTargetGroupArn
+      ServiceConnectConfiguration:
+        Enabled: true
+        Namespace: !Ref ServiceConnectNamespaceArn
+        Services:
+          - PortName: payment
+            DiscoveryName: payment-service
+            ClientAliases:
+              - Port: 3003
+                DnsName: payment-service
+
+  # ============================================================================
+  # 5. Delivery Service (Port 3004 - REST + Socket.IO WebSocket)
+  # ============================================================================
+  DeliveryTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-delivery-service'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: '256'
+      Memory: '512'
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !Ref TaskExecutionRoleArn
+      TaskRoleArn: !Ref TaskRoleArn
+      ContainerDefinitions:
+        - Name: delivery-service
+          Image: !Sub '${DeliveryEcrUri}:${ImageTag}'
+          Essential: true
+          PortMappings:
+            - Name: delivery
+              ContainerPort: 3004
+              Protocol: tcp
+              AppProtocol: http
+          Environment:
+            - Name: NODE_ENV
+              Value: production
+            - Name: TZ
+              Value: Asia/Ho_Chi_Minh
+            - Name: PORT
+              Value: '3004'
+            - Name: ENABLE_DELIVERY_SIMULATION
+              Value: 'true'
+          Secrets:
+            - Name: MONGO_URI
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_DELIVERY'
+            - Name: MONGO_URI_DELIVERY
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_DELIVERY'
+            - Name: JWT_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/JWT_SECRET'
+            - Name: INTERNAL_API_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
+            - Name: INTERNAL_SERVICE_SECRET
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
+            - Name: REDIS_URL
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/REDIS_URL'
+            - Name: RABBITMQ_URL
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/RABBITMQ_URL'
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Sub '/ecs/${FoundationStackName}/delivery-service'
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  DeliveryService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: delivery-service
+      Cluster: !Ref EcsClusterName
+      TaskDefinition: !Ref DeliveryTaskDefinition
+      DesiredCount: !Ref DesiredCount
+      CapacityProviderStrategy:
+        - CapacityProvider: !Ref CapacityProvider
+          Weight: 1
+      HealthCheckGracePeriodSeconds: 60
+      DeploymentConfiguration:
+        MaximumPercent: 200
+        MinimumHealthyPercent: 50
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref PublicSubnets
+          SecurityGroups:
+            - !Ref EcsSecurityGroupId
+      LoadBalancers:
+        - ContainerName: delivery-service
+          ContainerPort: 3004
+          TargetGroupArn: !Ref DeliveryTargetGroupArn
+      ServiceConnectConfiguration:
+        Enabled: true
+        Namespace: !Ref ServiceConnectNamespaceArn
+        Services:
+          - PortName: delivery
+            DiscoveryName: delivery-service
+            ClientAliases:
+              - Port: 3004
+                DnsName: delivery-service
+
+  # ============================================================================
+  # 6. ECS Service Auto Scaling (Min=1, Max=3, CPU Target Tracking 70%)
+  # ============================================================================
+  FrontendScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: FrontendService
+    Properties:
+      MaxCapacity: !Ref MaxCapacity
+      MinCapacity: !Ref MinCapacity
+      ResourceId: !Sub 'service/${EcsClusterName}/frontend'
+      RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService'
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  FrontendCpuScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub '${AWS::StackName}-frontend-cpu-scaling'
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref FrontendScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        TargetValue: 70
+        ScaleInCooldown: 120
+        ScaleOutCooldown: 60
+
+  AuthScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: AuthService
+    Properties:
+      MaxCapacity: !Ref MaxCapacity
+      MinCapacity: !Ref MinCapacity
+      ResourceId: !Sub 'service/${EcsClusterName}/auth-service'
+      RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService'
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  AuthCpuScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub '${AWS::StackName}-auth-cpu-scaling'
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref AuthScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        TargetValue: 70
+        ScaleInCooldown: 120
+        ScaleOutCooldown: 60
+
+  RestaurantScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: RestaurantService
+    Properties:
+      MaxCapacity: !Ref MaxCapacity
+      MinCapacity: !Ref MinCapacity
+      ResourceId: !Sub 'service/${EcsClusterName}/restaurant-service'
+      RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService'
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  RestaurantCpuScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub '${AWS::StackName}-restaurant-cpu-scaling'
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref RestaurantScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        TargetValue: 70
+        ScaleInCooldown: 120
+        ScaleOutCooldown: 60
+
+  OrderScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: OrderService
+    Properties:
+      MaxCapacity: !Ref MaxCapacity
+      MinCapacity: !Ref MinCapacity
+      ResourceId: !Sub 'service/${EcsClusterName}/order-service'
+      RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService'
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  OrderCpuScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub '${AWS::StackName}-order-cpu-scaling'
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref OrderScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        TargetValue: 70
+        ScaleInCooldown: 120
+        ScaleOutCooldown: 60
+
+  PaymentScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: PaymentService
+    Properties:
+      MaxCapacity: !Ref MaxCapacity
+      MinCapacity: !Ref MinCapacity
+      ResourceId: !Sub 'service/${EcsClusterName}/payment-service'
+      RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService'
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  PaymentCpuScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub '${AWS::StackName}-payment-cpu-scaling'
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref PaymentScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        TargetValue: 70
+        ScaleInCooldown: 120
+        ScaleOutCooldown: 60
+
+  DeliveryScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: DeliveryService
+    Properties:
+      MaxCapacity: !Ref MaxCapacity
+      MinCapacity: !Ref MinCapacity
+      ResourceId: !Sub 'service/${EcsClusterName}/delivery-service'
+      RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService'
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+
+  DeliveryCpuScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub '${AWS::StackName}-delivery-cpu-scaling'
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref DeliveryScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        TargetValue: 70
+        ScaleInCooldown: 120
+        ScaleOutCooldown: 60
+
+  # ============================================================================
+  # 7. Monitoring & Alerting: SNS Topic (KMS Encrypted) + 3 CloudWatch Alarms
+  # ============================================================================
+  AlertsSnsTopic:
+    Type: AWS::SNS::Topic
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Sends CloudWatch Alarm notifications for ALB 5xx errors and high ECS CPU to operator email.
+        must: Keep KmsMasterKeyId enabled for encryption at rest.
+    Properties:
+      TopicName: !Sub '${AWS::StackName}-alerts'
+      KmsMasterKeyId: alias/aws/sns
+
+  AlertsSnsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref AlertsSnsTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudWatchAlarmsPublish
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertsSnsTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  AlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertsSnsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  AlbTarget5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-alb-target-5xx'
+      AlarmDescription: Alert when FoodFast backend targets return >= 5 HTTP 5xx errors within 1 minute.
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_Target_5XX_Count
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !Ref AlbFullName
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertsSnsTopic
+
+  EcsRestaurantHighCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-restaurant-high-cpu'
+      AlarmDescription: Alert when restaurant-service average CPU exceeds 80% for 2 consecutive minutes.
+      Namespace: AWS/ECS
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: ClusterName
+          Value: !Ref EcsClusterName
+        - Name: ServiceName
+          Value: restaurant-service
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertsSnsTopic
+
+  EcsOrderHighCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-order-high-cpu'
+      AlarmDescription: Alert when order-service average CPU exceeds 80% for 2 consecutive minutes.
+      Namespace: AWS/ECS
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: ClusterName
+          Value: !Ref EcsClusterName
+        - Name: ServiceName
+          Value: order-service
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertsSnsTopic
+
+Outputs:
+  AlertsSnsTopicArn:
+    Description: SNS Topic ARN for CloudWatch Alarm email alerts
+    Value: !Ref AlertsSnsTopic
+  FrontendServiceName:
+    Description: Deployed ECS service name for frontend
+    Value: !GetAtt FrontendService.Name
+  AuthServiceName:
+    Description: Deployed ECS service name for auth-service
+    Value: !GetAtt AuthService.Name
+  RestaurantServiceName:
+    Description: Deployed ECS service name for restaurant-service
+    Value: !GetAtt RestaurantService.Name
+  OrderServiceName:
+    Description: Deployed ECS service name for order-service
+    Value: !GetAtt OrderService.Name
+  PaymentServiceName:
+    Description: Deployed ECS service name for payment-service
+    Value: !GetAtt PaymentService.Name
+  DeliveryServiceName:
+    Description: Deployed ECS service name for delivery-service
+    Value: !GetAtt DeliveryService.Name

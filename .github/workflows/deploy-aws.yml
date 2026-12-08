@@ -1,0 +1,135 @@
+name: FoodFast CD to AWS ECS
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-1
+  FOUNDATION_STACK: foodfast-aws
+  ECS_CLUSTER: foodfast-aws-cluster
+  NODE_ENV: test
+  JWT_SECRET: ci_test_jwt_secret_foodfast_123
+  INTERNAL_API_SECRET: ci_test_internal_secret_foodfast_123
+
+jobs:
+  verify:
+    name: CI - Unit, E2E & Frontend Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          npm install --no-audit --no-fund
+          for svc in auth-service restaurant-service order-service payment-service delivery-service; do
+            npm install --prefix "services/$svc" --no-audit --no-fund
+          done
+          npm install --prefix frontend --no-audit --no-fund
+
+      - name: Run 5-Microservice Unit & Security Tests
+        run: npm test
+
+      - name: Run E2E Integration Tests
+        run: npm run test:e2e
+
+      - name: Build Frontend Production Bundle
+        run: npm run build --prefix frontend
+
+      - name: Enforce Zero Sparkles Icon Policy
+        run: |
+          if grep -ri "sparkles" frontend/src; then
+            echo "Error: Forbidden Sparkles icon detected in frontend/src"
+            exit 1
+          fi
+
+  deploy:
+    name: CD - Build ECR & Rolling-Update 6 ECS Services
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials via OIDC (Keyless)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, Push 6 Images & Rolling-Update ECS Services
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # 1. Build & Push Frontend (Dockerfile.aws)
+          FE_IMAGE="$ECR_REGISTRY/$FOUNDATION_STACK-frontend:$IMAGE_TAG"
+          echo "=== Building & Pushing frontend ($FE_IMAGE) ==="
+          docker build --platform linux/amd64 -f frontend/Dockerfile.aws -t "$FE_IMAGE" frontend
+          docker push "$FE_IMAGE"
+
+          # 2. Build & Push 5 Backend Microservices
+          for svc in auth-service restaurant-service order-service payment-service delivery-service; do
+            IMG="$ECR_REGISTRY/$FOUNDATION_STACK-$svc:$IMAGE_TAG"
+            echo "=== Building & Pushing $svc ($IMG) ==="
+            docker build --platform linux/amd64 -t "$IMG" "services/$svc"
+            docker push "$IMG"
+          done
+
+          # 3. Register new Task Definition revisions & rolling-update all 6 ECS services
+          for svc in frontend auth-service restaurant-service order-service payment-service delivery-service; do
+            IMG="$ECR_REGISTRY/$FOUNDATION_STACK-$svc:$IMAGE_TAG"
+            echo "=== Updating ECS service: $svc -> $IMG ==="
+            CURRENT_TD_ARN=$(aws ecs describe-services \
+              --cluster "$ECS_CLUSTER" \
+              --services "$svc" \
+              --query "services[0].taskDefinition" \
+              --output text)
+
+            NEW_TD_JSON=$(aws ecs describe-task-definition \
+              --task-definition "$CURRENT_TD_ARN" \
+              --query "taskDefinition" \
+              --output json | jq --arg IMG "$IMG" '
+                .containerDefinitions[0].image = $IMG
+                | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)
+              ')
+
+            NEW_TD_ARN=$(aws ecs register-task-definition \
+              --cli-input-json "$NEW_TD_JSON" \
+              --query "taskDefinition.taskDefinitionArn" \
+              --output text)
+
+            aws ecs update-service \
+              --cluster "$ECS_CLUSTER" \
+              --service "$svc" \
+              --task-definition "$NEW_TD_ARN" \
+              --force-new-deployment \
+              --no-cli-pager > /dev/null
+          done
+
+          echo "=== Waiting for all 6 ECS services to stabilize ==="
+          aws ecs wait services-stable \
+            --cluster "$ECS_CLUSTER" \
+            --services frontend auth-service restaurant-service order-service payment-service delivery-service
+          echo "Deploy to AWS ECS completed successfully!"

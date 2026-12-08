@@ -10,6 +10,7 @@ node_modules/
 *.env
 services/*/.env
 services/*/*.env
+aws/.env.aws
 
 # Build outputs
 dist/
