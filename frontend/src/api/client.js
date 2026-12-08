@@ -808,11 +808,6 @@ export const voucherApi = {
           });
         } catch {}
       }
-      try {
-        return await axios.get('https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/vouchers', {
-          params: { store_id }
-        });
-      } catch {}
       throw err;
     }
   },
@@ -829,9 +824,6 @@ export const voucherApi = {
           return await axios.get('http://localhost:3001/api/v1/vouchers/banners');
         } catch {}
       }
-      try {
-        return await axios.get('https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/vouchers/banners');
-      } catch {}
       throw err;
     }
   },
@@ -978,13 +970,6 @@ export const adminApi = {
           return await axios.get('http://localhost:3001/api/v1/admin/vouchers', { params });
         } catch {}
       }
-      try {
-        const token = localStorage.getItem('token');
-        return await axios.get('https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/admin/vouchers', {
-          params,
-          headers: token ? { Authorization: `Bearer ${token}` } : {}
-        });
-      } catch {}
       throw err;
     }
   },
@@ -1003,12 +988,6 @@ export const adminApi = {
           });
         } catch {}
       }
-      try {
-        const token = localStorage.getItem('token');
-        return await axios.post('https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/admin/vouchers', voucherData, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {}
-        });
-      } catch {}
       throw err;
     }
   },
@@ -1027,12 +1006,6 @@ export const adminApi = {
           });
         } catch {}
       }
-      try {
-        const token = localStorage.getItem('token');
-        return await axios.put(`https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/admin/vouchers/${id}`, voucherData, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {}
-        });
-      } catch {}
       throw err;
     }
   },
@@ -1051,12 +1024,6 @@ export const adminApi = {
           });
         } catch {}
       }
-      try {
-        const token = localStorage.getItem('token');
-        return await axios.patch(`https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/admin/vouchers/${id}/toggle`, {}, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {}
-        });
-      } catch {}
       throw err;
     }
   },
@@ -1075,12 +1042,6 @@ export const adminApi = {
           });
         } catch {}
       }
-      try {
-        const token = localStorage.getItem('token');
-        return await axios.delete(`https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/admin/vouchers/${id}`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {}
-        });
-      } catch {}
       throw err;
     }
   },
