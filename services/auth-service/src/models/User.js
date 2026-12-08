@@ -39,6 +39,14 @@ const userSchema = new mongoose.Schema(
       enum: ['LOCAL', 'GOOGLE'],
       default: 'LOCAL'
     },
+    hasPassword: {
+      type: Boolean,
+      default: false
+    },
+    googlePasswordPromptSent: {
+      type: Boolean,
+      default: false
+    },
     phone: {
       type: String,
       default: '',
@@ -188,6 +196,9 @@ const userSchema = new mongoose.Schema(
 
 // Tự động mã hóa mật khẩu trước khi lưu vào MongoDB Atlas (nếu có mật khẩu và có sửa đổi)
 userSchema.pre('save', async function (next) {
+  if (this.password) {
+    this.hasPassword = true;
+  }
   if (!this.password || !this.isModified('password')) {
     return next();
   }

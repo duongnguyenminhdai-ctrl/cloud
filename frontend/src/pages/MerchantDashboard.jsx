@@ -59,6 +59,7 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import Pagination, { paginateList } from '../components/Pagination';
 import PhoneVerificationBox from '../components/PhoneVerificationBox';
+import MerchantRevenueAnalytics from '../components/MerchantRevenueAnalytics';
 import { VIETNAM_VNPAY_BANKS, findVNPayBank } from '../constants/vietnamBanks';
 import { compressReviewImage } from '../utils/imageHelpers';
 import {
@@ -228,9 +229,11 @@ export default function MerchantDashboard() {
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
   const [withdrawStep, setWithdrawStep] = useState('amount'); // 'amount' | 'pin' | 'success'
   const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [withdrawNote, setWithdrawNote] = useState('');
   const [enteredPin, setEnteredPin] = useState('');
   const [pinError, setPinError] = useState('');
   const [lastPayoutRecord, setLastPayoutRecord] = useState(null);
+  const [revenueRefreshTick, setRevenueRefreshTick] = useState(0);
 
   // Modal Thiết lập / Đổi / Quên mã PIN rút tiền 6 số (Xác minh SĐT)
   const [showPinModal, setShowPinModal] = useState(false);
@@ -489,6 +492,9 @@ export default function MerchantDashboard() {
         if (evtName === 'order.updated' && storeRef.current?._id) {
           fetchOrders(storeRef.current._id);
         }
+        if (['order.updated', 'wallet.settled', 'wallet.withdrawn', 'wallet.updated'].includes(evtName)) {
+          setRevenueRefreshTick((t) => t + 1);
+        }
       },
       onPoll: async () => {
         await Promise.all([
@@ -515,6 +521,9 @@ export default function MerchantDashboard() {
       events: ['order.created', 'order.updated'],
       broadcastChannels: ['order'],
       fallbackIntervalMs: 4000,
+      onEvent: () => {
+        setRevenueRefreshTick((t) => t + 1);
+      },
       onPoll: async () => {
         await fetchOrders(store._id);
       }
@@ -1363,6 +1372,7 @@ export default function MerchantDashboard() {
   const handleOpenWithdrawModal = () => {
     setWithdrawStep('amount');
     setWithdrawAmount('');
+    setWithdrawNote('');
     setEnteredPin('');
     setPinError('');
     setShowWithdrawModal(true);
@@ -1557,13 +1567,16 @@ export default function MerchantDashboard() {
       const res = await storeApi.manageWallet({
         action: 'withdraw',
         amount: Number(withdrawAmount),
-        pin: pin
+        pin: pin,
+        note: withdrawNote.trim()
       });
       if (res.data?.success) {
         setLastPayoutRecord(res.data.data.payout);
         setWithdrawStep('success');
+        setRevenueRefreshTick((t) => t + 1);
         fetchStoreData({ silent: true });
         publishRealtimeSignal('restaurant', { type: 'wallet.withdrawn', storeId: store?._id });
+        publishRealtimeSignal('admin', { type: 'withdrawal.created', storeId: store?._id });
       }
     } catch (err) {
       setPinError(err.response?.data?.message || 'Mã PIN bảo mật không chính xác. Vui lòng thử lại!');
@@ -3356,6 +3369,9 @@ export default function MerchantDashboard() {
               </div>
             </div>
 
+            {/* Thống kê Doanh thu Quán theo Ngày / Tháng / Năm + Lịch chọn khoảng thời gian */}
+            <MerchantRevenueAnalytics store={store} refreshTrigger={revenueRefreshTick} />
+
             {/* Bảng Quyết toán Tổng hợp Thuế & Voucher Hộ Kinh Doanh từ các đơn hoàn tất */}
             <div className="bg-[#fffdfa] dark:bg-slate-800/80 rounded-2xl p-5 border border-[rgba(154,106,62,0.2)] dark:border-slate-700 space-y-4 shadow-xs transition-colors">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(154,106,62,0.15)] dark:border-slate-700 pb-3">
@@ -3410,7 +3426,7 @@ export default function MerchantDashboard() {
                   <span className="text-rose-600 dark:text-rose-400 font-semibold">-{formatVND(walletSummary.withholdingTax)}</span>
                 </div>
                 {(walletSummary.taxSavedByStoreVoucher > 0 || walletSummary.commissionSavedByStoreVoucher > 0) && (
-                  <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-400">
+                  <div className="pt-2 border-t border-[rgba(154,106,62,0.18)] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-700 dark:text-emerald-400">
                     <span>Quyền lợi giảm trừ từ Voucher Quán tự tạo:</span>
                     <span>
                       Tiết kiệm <strong>{formatVND(walletSummary.taxSavedByStoreVoucher)}</strong> tiền thuế &amp;{' '}
@@ -3926,11 +3942,15 @@ export default function MerchantDashboard() {
       {/* MODAL 4: RÚT TIỀN THỦ CÔNG & BÀN PHÍM PIN 6 SỐ (Images 17, 18) */}
       {/* ===================================================================== */}
       {showWithdrawModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="font-bold text-white text-base">Rút tiền về tài khoản ngân hàng</h3>
-              <button onClick={() => setShowWithdrawModal(false)} className="text-slate-400 hover:text-white">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-[#fffdfa] dark:bg-[#1e1b18] border border-[rgba(43,39,33,0.16)] dark:border-[rgba(240,234,224,0.16)] rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl text-[#2b2721] dark:text-[#ede6d8]">
+            <div className="flex items-center justify-between border-b border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] pb-3">
+              <h3 className="font-bold text-base">Rút tiền về tài khoản ngân hàng</h3>
+              <button
+                type="button"
+                onClick={() => setShowWithdrawModal(false)}
+                className="p-1.5 rounded-xl text-[#7d7165] dark:text-slate-400 hover:text-[#2b2721] dark:hover:text-white hover:bg-[#f2ece1] dark:hover:bg-[#2a241e] cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -3938,36 +3958,50 @@ export default function MerchantDashboard() {
             {/* BƯỚC 1: NHẬP SỐ TIỀN RÚT */}
             {withdrawStep === 'amount' && (
               <div className="space-y-4">
-                <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 text-xs space-y-1">
-                  <span className="text-slate-400">Số dư khả dụng:</span>
-                  <p className="text-xl font-black text-emerald-400">
+                <div className="p-3.5 rounded-2xl bg-[#fbf8f2] dark:bg-[#161412] border border-[rgba(154,106,62,0.18)] dark:border-[rgba(240,234,224,0.12)] text-xs space-y-1">
+                  <span className="text-[#7d7165] dark:text-slate-400">Số dư khả dụng:</span>
+                  <p className="text-xl font-black text-emerald-700 dark:text-emerald-400">
                     {formatVND(realMetrics.availableBalance)}
                   </p>
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-300">Số tiền muốn rút (VNĐ):</label>
+                  <label className="text-xs font-bold text-[#2b2721]/85 dark:text-slate-300">Số tiền muốn rút (VNĐ):</label>
                   <div className="relative">
                     <input
                       type="number"
                       value={withdrawAmount}
                       onChange={(e) => setWithdrawAmount(e.target.value)}
                       placeholder="Tối thiểu 100.000đ"
-                      className="w-full px-4 py-3 bg-slate-800 border border-slate-700 rounded-xl text-white text-sm font-bold focus:outline-none focus:border-orange-500"
+                      className="w-full px-4 py-3 bg-[#fffdfa] dark:bg-[#161412] border border-[rgba(43,39,33,0.2)] dark:border-[rgba(240,234,224,0.18)] rounded-xl text-[#2b2721] dark:text-white text-sm font-bold focus:outline-none focus:border-orange-500"
                     />
                     <button
                       type="button"
                       onClick={() => setWithdrawAmount(String(realMetrics.availableBalance))}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-orange-600/20 text-orange-400 text-xs font-bold hover:bg-orange-600/30"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-orange-500/15 text-orange-700 dark:text-orange-400 text-xs font-bold hover:bg-orange-500/25 cursor-pointer"
                     >
                       Rút toàn bộ
                     </button>
                   </div>
                 </div>
 
-                <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs space-y-1 text-slate-400">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-[#2b2721]/85 dark:text-slate-300">
+                    Ghi chú gửi Quản trị viên (Tùy chọn):
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={300}
+                    value={withdrawNote}
+                    onChange={(e) => setWithdrawNote(e.target.value)}
+                    placeholder="VD: Đề nghị chuyển khoản trong ngày, đối soát doanh thu tháng..."
+                    className="w-full px-3.5 py-2.5 bg-[#fffdfa] dark:bg-[#161412] border border-[rgba(43,39,33,0.18)] dark:border-[rgba(240,234,224,0.16)] rounded-xl text-xs text-[#2b2721] dark:text-[#ede6d8] placeholder:text-[#2b2721]/45 dark:placeholder:text-[#ede6d8]/45 focus:outline-none focus:border-orange-500"
+                  />
+                </div>
+
+                <div className="p-3 rounded-2xl bg-[#f8f4ec] dark:bg-[#24201b] border border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] text-xs space-y-1 text-[#7d7165] dark:text-slate-300">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="font-bold text-white">Ngân hàng nhận tiền:</p>
+                    <p className="font-bold text-[#2b2721] dark:text-white">Ngân hàng nhận tiền:</p>
                     {isStoreOwner && (
                       <button
                         type="button"
@@ -3975,7 +4009,7 @@ export default function MerchantDashboard() {
                           setShowWithdrawModal(false);
                           handleOpenBankModal();
                         }}
-                        className="text-[11px] text-orange-400 hover:underline font-semibold cursor-pointer"
+                        className="text-[11px] text-orange-600 dark:text-orange-400 hover:underline font-semibold cursor-pointer"
                       >
                         Đổi ngân hàng
                       </button>
@@ -3986,9 +4020,9 @@ export default function MerchantDashboard() {
                 </div>
 
                 {!hasWalletPin && (
-                  <div className="p-3 rounded-2xl bg-amber-950/50 border border-amber-700/50 text-xs text-amber-200 space-y-2">
+                  <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700/50 text-xs text-amber-900 dark:text-amber-200 space-y-2">
                     <p className="font-semibold flex items-center gap-1.5">
-                      <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
+                      <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                       Bạn chưa thiết lập mã PIN rút tiền 6 số.
                     </p>
                     <button
@@ -4014,13 +4048,15 @@ export default function MerchantDashboard() {
               </div>
             )}
 
-            {/* BƯỚC 2: BÀN PHÍM SỐ BẢO MẬT NHẬP MÃ PIN 6 SỐ (Image 18) */}
+            {/* BƯỚC 2: BÀN PHÍM SỐ BẢO MẬT NHẬP MÃ PIN 6 SỐ */}
             {withdrawStep === 'pin' && (
               <div className="space-y-5 text-center">
                 <div className="space-y-1">
-                  <KeyRound className="w-8 h-8 text-orange-400 mx-auto" />
-                  <h4 className="font-bold text-white text-base">Nhập mã PIN bảo mật</h4>
-                  <p className="text-xs text-slate-400">Nhập mã PIN 6 số để xác nhận lệnh rút tiền về ví</p>
+                  <KeyRound className="w-8 h-8 text-orange-600 dark:text-orange-400 mx-auto" />
+                  <h4 className="font-bold text-base">Nhập mã PIN bảo mật</h4>
+                  <p className="text-xs text-[#7d7165] dark:text-slate-400">
+                    Nhập mã PIN 6 số để gửi yêu cầu rút tiền tới Quản trị viên FoodFast
+                  </p>
                 </div>
 
                 {/* 6 ô tròn mã PIN */}
@@ -4031,14 +4067,14 @@ export default function MerchantDashboard() {
                       className={`w-4 h-4 rounded-full border-2 transition-all ${
                         enteredPin.length > i
                           ? 'bg-orange-500 border-orange-500 scale-110'
-                          : 'border-slate-600 bg-transparent'
+                          : 'border-[#c5b9aa] dark:border-slate-600 bg-transparent'
                       }`}
                     />
                   ))}
                 </div>
 
                 {pinError && (
-                  <p className="text-xs text-rose-400 font-semibold">{pinError}</p>
+                  <p className="text-xs text-rose-600 dark:text-rose-400 font-semibold">{pinError}</p>
                 )}
 
                 {/* Bàn phím số bảo mật 0 - 9 */}
@@ -4048,7 +4084,7 @@ export default function MerchantDashboard() {
                       key={digit}
                       type="button"
                       onClick={() => handlePinKeyPress(String(digit))}
-                      className="h-12 rounded-2xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-white font-extrabold text-lg transition-all border border-slate-700/60 flex items-center justify-center"
+                      className="h-12 rounded-2xl bg-[#f2ece1] dark:bg-[#2a241e] hover:bg-[#e7decb] dark:hover:bg-[#352d25] active:scale-95 text-[#2b2721] dark:text-white font-extrabold text-lg transition-all border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.14)] flex items-center justify-center cursor-pointer"
                     >
                       {digit}
                     </button>
@@ -4057,14 +4093,14 @@ export default function MerchantDashboard() {
                   <button
                     type="button"
                     onClick={() => handlePinKeyPress('0')}
-                    className="h-12 rounded-2xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-white font-extrabold text-lg transition-all border border-slate-700/60 flex items-center justify-center"
+                    className="h-12 rounded-2xl bg-[#f2ece1] dark:bg-[#2a241e] hover:bg-[#e7decb] dark:hover:bg-[#352d25] active:scale-95 text-[#2b2721] dark:text-white font-extrabold text-lg transition-all border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.14)] flex items-center justify-center cursor-pointer"
                   >
                     0
                   </button>
                   <button
                     type="button"
                     onClick={handlePinDelete}
-                    className="h-12 rounded-2xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 font-bold text-sm transition-all border border-slate-700/60 flex items-center justify-center"
+                    className="h-12 rounded-2xl bg-[#f2ece1] dark:bg-[#2a241e] hover:bg-[#e7decb] dark:hover:bg-[#352d25] active:scale-95 text-[#5c5044] dark:text-slate-300 font-bold text-sm transition-all border border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.14)] flex items-center justify-center cursor-pointer"
                   >
                     ⌫
                   </button>
@@ -4077,7 +4113,7 @@ export default function MerchantDashboard() {
                       setShowWithdrawModal(false);
                       handleOpenPinModal('reset_phone');
                     }}
-                    className="text-xs text-orange-400 hover:text-orange-300 hover:underline font-semibold cursor-pointer"
+                    className="text-xs text-orange-600 dark:text-orange-400 hover:underline font-semibold cursor-pointer"
                   >
                     Quên mã PIN? Đặt lại bằng SĐT chủ quán
                   </button>
@@ -4085,31 +4121,36 @@ export default function MerchantDashboard() {
               </div>
             )}
 
-            {/* BƯỚC 3: THÔNG BÁO RÚT TIỀN THÀNH CÔNG (Image 18) */}
+            {/* BƯỚC 3: THÔNG BÁO RÚT TIỀN THÀNH CÔNG */}
             {withdrawStep === 'success' && (
               <div className="text-center space-y-4 py-4">
-                <div className="w-16 h-16 bg-emerald-500/20 text-emerald-400 rounded-full flex items-center justify-center mx-auto">
+                <div className="w-16 h-16 bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center mx-auto">
                   <CheckCircle2 className="w-8 h-8" />
                 </div>
-                <h4 className="font-bold text-white text-lg">Yêu cầu rút tiền thành công!</h4>
-                <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 text-xs space-y-1.5 text-left text-slate-300">
+                <div className="space-y-1">
+                  <h4 className="font-bold text-lg">Yêu cầu rút tiền thành công!</h4>
+                  <p className="text-xs text-[#7d7165] dark:text-slate-400">
+                    Thông tin lệnh rút tiền đã được gửi tới Quản trị viên FoodFast để đối soát và giải ngân.
+                  </p>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-[#f8f4ec] dark:bg-[#24201b] border border-[rgba(43,39,33,0.12)] dark:border-[rgba(240,234,224,0.12)] text-xs space-y-1.5 text-left">
                   <div className="flex justify-between">
-                    <span className="text-slate-400">Số tiền rút:</span>
-                    <span className="font-bold text-emerald-400">{formatVND(withdrawAmount)}</span>
+                    <span className="text-[#7d7165] dark:text-slate-400">Số tiền rút:</span>
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400">{formatVND(withdrawAmount)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400">Mã giao dịch:</span>
-                    <span className="font-mono">{lastPayoutRecord?.code || '---'}</span>
+                    <span className="text-[#7d7165] dark:text-slate-400">Mã giao dịch:</span>
+                    <span className="font-mono font-bold">{lastPayoutRecord?.code || '---'}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400">Thời gian nhận tiền:</span>
-                    <span>Từ 2 - 4 ngày làm việc</span>
+                    <span className="text-[#7d7165] dark:text-slate-400">Trạng thái:</span>
+                    <span className="font-semibold text-amber-700 dark:text-amber-400">Chờ Admin xử lý (2 - 4 ngày làm việc)</span>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowWithdrawModal(false)}
-                  className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-sm"
+                  className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-sm cursor-pointer"
                 >
                   Đã xong
                 </button>

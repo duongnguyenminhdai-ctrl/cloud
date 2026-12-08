@@ -66,7 +66,7 @@ describe('Customer Notification Service - Unit Tests', () => {
 
     const res = await request(app).get('/api/v1/notifications/my-notifications');
 
-    expect(res.status).toBe(200);
+    expect(res.statusCode).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.count).toBe(1);
     expect(res.body.unreadCount).toBe(1);
@@ -78,9 +78,60 @@ describe('Customer Notification Service - Unit Tests', () => {
 
     const res = await request(app).put('/api/v1/notifications/read-all');
 
-    expect(res.status).toBe(200);
+    expect(res.statusCode).toBe(200);
     expect(res.body.success).toBe(true);
     expect(CustomerNotification.updateMany).toHaveBeenCalled();
   });
-});
 
+  it('POST /api/v1/notifications/internal/system: Tạo thông báo hệ thống Google đăng nhập lần đầu và chống gửi trùng theo dedupeKey', async () => {
+    CustomerNotification.findOne.mockResolvedValueOnce(null);
+    CustomerNotification.create.mockResolvedValueOnce({
+      _id: 'notif_sys_google_1',
+      userId: 'google_user_1',
+      type: 'SYSTEM',
+      title: 'Thiết lập mật khẩu đăng nhập',
+      content: 'Bạn có thể thiết lập mật khẩu và đăng nhập bằng email và mật khẩu thay vì Google',
+      actionUrl: '/profile?tab=password',
+      actionLabel: 'Thiết lập mật khẩu',
+      dedupeKey: 'google_first_login_password_prompt:google_user_1',
+      isRead: false
+    });
+
+    const firstRes = await request(app)
+      .post('/api/v1/notifications/internal/system')
+      .send({
+        userId: 'google_user_1',
+        title: 'Thiết lập mật khẩu đăng nhập',
+        content: 'Bạn có thể thiết lập mật khẩu và đăng nhập bằng email và mật khẩu thay vì Google',
+        actionUrl: '/profile?tab=password',
+        actionLabel: 'Thiết lập mật khẩu',
+        dedupeKey: 'google_first_login_password_prompt:google_user_1'
+      });
+
+    expect(firstRes.statusCode).toBe(201);
+    expect(firstRes.body.success).toBe(true);
+    expect(firstRes.body.deduplicated).toBe(false);
+    expect(CustomerNotification.create).toHaveBeenCalledTimes(1);
+
+    // Lần thứ 2 cùng dedupeKey -> trả 200 deduplicated=true và không tạo bản ghi thứ 2
+    CustomerNotification.findOne.mockResolvedValueOnce({
+      _id: 'notif_sys_google_1',
+      userId: 'google_user_1',
+      dedupeKey: 'google_first_login_password_prompt:google_user_1'
+    });
+
+    const secondRes = await request(app)
+      .post('/api/v1/notifications/internal/system')
+      .send({
+        userId: 'google_user_1',
+        title: 'Thiết lập mật khẩu đăng nhập',
+        content: 'Bạn có thể thiết lập mật khẩu và đăng nhập bằng email và mật khẩu thay vì Google',
+        dedupeKey: 'google_first_login_password_prompt:google_user_1'
+      });
+
+    expect(secondRes.statusCode).toBe(200);
+    expect(secondRes.body.success).toBe(true);
+    expect(secondRes.body.deduplicated).toBe(true);
+    expect(CustomerNotification.create).toHaveBeenCalledTimes(1);
+  });
+});

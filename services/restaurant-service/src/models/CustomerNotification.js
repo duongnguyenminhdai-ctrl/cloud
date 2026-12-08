@@ -9,17 +9,17 @@ const customerNotificationSchema = new mongoose.Schema(
     },
     orderId: {
       type: String,
-      required: true,
+      default: '',
       index: true
     },
     storeId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Restaurant',
-      required: true
+      default: null
     },
     storeName: {
       type: String,
-      required: true,
+      default: 'FoodFast',
       trim: true
     },
     storeImage: {
@@ -30,6 +30,21 @@ const customerNotificationSchema = new mongoose.Schema(
       type: String,
       enum: ['ORDER_REVIEW_PROMPT', 'SYSTEM', 'COINS_REWARD', 'STAFF_INVITATION'],
       default: 'ORDER_REVIEW_PROMPT'
+    },
+    actionUrl: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    actionLabel: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    dedupeKey: {
+      type: String,
+      default: '',
+      index: true
     },
     staffRole: {
       type: String,

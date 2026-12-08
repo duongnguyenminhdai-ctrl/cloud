@@ -1,7 +1,14 @@
 const express = require('express');
 const router = express.Router();
 const customerNotificationController = require('../controllers/customerNotificationController');
-const { verifyToken } = require('../middlewares/authMiddleware');
+const { verifyToken, verifyInternalService } = require('../middlewares/authMiddleware');
+
+// 0. API nội bộ (Auth/Order Service gửi thông báo hệ thống tới chuông người dùng)
+router.post(
+  ['/internal/system'],
+  verifyInternalService,
+  customerNotificationController.internalCreateSystemNotification
+);
 
 // 1. Lấy danh sách thông báo chuông của người dùng hiện tại
 router.get(

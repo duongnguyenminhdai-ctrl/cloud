@@ -2,6 +2,7 @@ const Order = require('../models/Order');
 const mongoose = require('mongoose');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 const { subscribe, emitOrderEvent } = require('../utils/realtimeHub');
+const { calculateMerchantSettlement } = require('../utils/settlementEngine');
 
 const ALLOWED_PAYMENT_METHODS = new Set(['VNPAY', 'COD']);
 const MIN_SHIPPING_FEE = 16000;
@@ -1254,5 +1255,285 @@ exports.internalSyncDeliveryStatus = async (req, res) => {
     return res.status(200).json({ success: true, data: updated });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+function toVnDateParts(dateInput) {
+  const d = new Date(dateInput || Date.now());
+  const shifted = new Date(d.getTime() + VN_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  const pad = (n) => String(n).padStart(2, '0');
+  return {
+    year,
+    month,
+    day,
+    dayKey: `${year}-${pad(month)}-${pad(day)}`,
+    monthKey: `${year}-${pad(month)}`,
+    yearKey: `${year}`
+  };
+}
+
+function createEmptyRevenueBucket(key, label) {
+  return {
+    key,
+    label,
+    orderCount: 0,
+    cancelledCount: 0,
+    pendingCount: 0,
+    grossRevenue: 0,
+    storeVoucherDiscount: 0,
+    platformVoucherDiscount: 0,
+    taxableRevenue: 0,
+    platformCommission: 0,
+    withholdingTax: 0,
+    packagingFee: 0,
+    netRevenue: 0
+  };
+}
+
+function accumulateSettlementToBucket(bucket, s) {
+  bucket.orderCount += 1;
+  bucket.grossRevenue += s.grossFoodTotal;
+  bucket.storeVoucherDiscount += s.storeVoucherDiscount;
+  bucket.platformVoucherDiscount += s.platformVoucherDiscount;
+  bucket.taxableRevenue += s.taxableRevenue;
+  bucket.platformCommission += s.platformCommission;
+  bucket.withholdingTax += s.withholdingTax;
+  bucket.packagingFee += s.packagingFee;
+  bucket.netRevenue += s.netMerchant;
+}
+
+function formatBucketLabel(groupBy, key) {
+  if (groupBy === 'day') {
+    const [y, m, d] = key.split('-');
+    return `${d}/${m}/${y}`;
+  }
+  if (groupBy === 'month') {
+    const [y, m] = key.split('-');
+    return `Tháng ${m}/${y}`;
+  }
+  return `Năm ${key}`;
+}
+
+async function fetchStoreConfigForSettlement(restaurantId) {
+  const defaultStore = { commissionRate: 0.25, merchantType: 'HOUSEHOLD' };
+  if (typeof fetch !== 'function') return defaultStore;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 1500 : 5000);
+  try {
+    const resp = await fetch(
+      `${getRestaurantServiceUrl()}/api/v1/stores/internal/${encodeURIComponent(String(restaurantId))}`,
+      {
+        method: 'GET',
+        headers: getInternalHeaders(),
+        signal: controller.signal
+      }
+    );
+    if (!resp.ok) return defaultStore;
+    const json = await resp.json();
+    if (json?.success && json?.data) {
+      return {
+        commissionRate:
+          json.data.commissionRate !== undefined && json.data.commissionRate !== null
+            ? Number(json.data.commissionRate)
+            : 0.25,
+        merchantType: json.data.merchantType || 'HOUSEHOLD'
+      };
+    }
+    return defaultStore;
+  } catch {
+    return defaultStore;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+// 8. Thống kê doanh thu thật của Quán theo Ngày / Tháng / Năm & Khoảng thời gian (GET /api/v1/orders/restaurant/:restaurantId/revenue-stats)
+exports.getRestaurantRevenueStats = async (req, res) => {
+  try {
+    const userId = req.user && (req.user.userId || req.user.id || req.user._id);
+    const userRole = String(req.user?.role || req.user?.userRole || '').toUpperCase();
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để xem thống kê doanh thu.' });
+    }
+
+    const restaurantId = String(req.params.restaurantId || '').trim();
+    if (!restaurantId) {
+      return res.status(400).json({ success: false, message: 'Thiếu mã cửa hàng (restaurantId).' });
+    }
+
+    if (userRole !== 'ADMIN') {
+      const isStoreMember = await isStoreOwnerOrActiveStaff(userId, restaurantId);
+      if (!isStoreMember) {
+        return res.status(403).json({
+          success: false,
+          message: 'Bạn không có quyền xem thống kê doanh thu của cửa hàng này.'
+        });
+      }
+    }
+
+    const rawGroupBy = String(req.query?.groupBy || 'day').trim().toLowerCase();
+    const groupBy = ['day', 'month', 'year'].includes(rawGroupBy) ? rawGroupBy : 'day';
+
+    const nowParts = toVnDateParts(new Date());
+    const pad = (n) => String(n).padStart(2, '0');
+    let defaultStart = nowParts.dayKey;
+    if (groupBy === 'day') {
+      const d14 = new Date(Date.now() - 13 * 24 * 60 * 60 * 1000);
+      defaultStart = toVnDateParts(d14).dayKey;
+    } else if (groupBy === 'month') {
+      defaultStart = `${nowParts.year}-01-01`;
+    } else {
+      defaultStart = `${Math.max(2023, nowParts.year - 2)}-01-01`;
+    }
+
+    const reqStart =
+      req.query?.startDate && /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.startDate).trim())
+        ? String(req.query.startDate).trim()
+        : defaultStart;
+    const reqEnd =
+      req.query?.endDate && /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.endDate).trim())
+        ? String(req.query.endDate).trim()
+        : nowParts.dayKey;
+
+    const startDate = reqStart <= reqEnd ? reqStart : reqEnd;
+    const endDate = reqStart <= reqEnd ? reqEnd : reqStart;
+    const rangeStartMs = new Date(`${startDate}T00:00:00+07:00`).getTime();
+    const rangeEndMs = new Date(`${endDate}T23:59:59.999+07:00`).getTime();
+
+    const storeIdFilters = mongoose.isValidObjectId(restaurantId)
+      ? [restaurantId, new mongoose.Types.ObjectId(restaurantId)]
+      : [restaurantId];
+
+    const [storeConfig, orderQueryResult] = await Promise.all([
+      fetchStoreConfigForSettlement(restaurantId),
+      (() => {
+        const q = Order.find({
+          restaurantId: { $in: storeIdFilters },
+          $nor: [{ paymentMethod: 'VNPAY', paymentStatus: 'UNPAID' }]
+        });
+        if (q && typeof q.lean === 'function') {
+          return q.lean();
+        }
+        return q;
+      })()
+    ]);
+
+    const allOrders = Array.isArray(orderQueryResult) ? orderQueryResult : [];
+
+    const todaySummary = createEmptyRevenueBucket(nowParts.dayKey, 'Hôm nay');
+    const thisMonthSummary = createEmptyRevenueBucket(nowParts.monthKey, 'Tháng này');
+    const thisYearSummary = createEmptyRevenueBucket(nowParts.yearKey, 'Năm nay');
+    const rangeSummary = createEmptyRevenueBucket(`${startDate}..${endDate}`, `${startDate} - ${endDate}`);
+
+    const bucketsMap = new Map();
+
+    // Khởi tạo sẵn các mốc liên tục trong khoảng đã chọn để biểu đồ & bảng liền mạch
+    if (groupBy === 'day') {
+      const sUtc = new Date(`${startDate}T00:00:00Z`).getTime();
+      const eUtc = new Date(`${endDate}T00:00:00Z`).getTime();
+      const totalDays = Math.floor((eUtc - sUtc) / (24 * 60 * 60 * 1000)) + 1;
+      if (totalDays > 0 && totalDays <= 93) {
+        for (let i = 0; i < totalDays; i++) {
+          const cur = new Date(sUtc + i * 24 * 60 * 60 * 1000);
+          const key = `${cur.getUTCFullYear()}-${pad(cur.getUTCMonth() + 1)}-${pad(cur.getUTCDate())}`;
+          bucketsMap.set(key, createEmptyRevenueBucket(key, formatBucketLabel('day', key)));
+        }
+      }
+    } else if (groupBy === 'month') {
+      const [sy, sm] = startDate.split('-').map(Number);
+      const [ey, em] = endDate.split('-').map(Number);
+      const totalMonths = (ey - sy) * 12 + (em - sm) + 1;
+      if (totalMonths > 0 && totalMonths <= 36) {
+        for (let i = 0; i < totalMonths; i++) {
+          const y = sy + Math.floor((sm - 1 + i) / 12);
+          const m = ((sm - 1 + i) % 12) + 1;
+          const key = `${y}-${pad(m)}`;
+          bucketsMap.set(key, createEmptyRevenueBucket(key, formatBucketLabel('month', key)));
+        }
+      }
+    } else if (groupBy === 'year') {
+      const sy = Number(startDate.slice(0, 4));
+      const ey = Number(endDate.slice(0, 4));
+      if (ey >= sy && ey - sy <= 20) {
+        for (let y = sy; y <= ey; y++) {
+          const key = String(y);
+          bucketsMap.set(key, createEmptyRevenueBucket(key, formatBucketLabel('year', key)));
+        }
+      }
+    }
+
+    for (const ord of allOrders) {
+      if (!ord) continue;
+      const ordDate = new Date(ord.createdAt || ord.deliveredAt || ord.updatedAt || Date.now());
+      const ordMs = ordDate.getTime();
+      if (Number.isNaN(ordMs)) continue;
+
+      const parts = toVnDateParts(ordDate);
+      const isCompleted = ['DELIVERED', 'COMPLETED'].includes(ord.status);
+      const isCancelled = ['CANCELLED', 'FAILED'].includes(ord.status);
+      const inSelectedRange = ordMs >= rangeStartMs && ordMs <= rangeEndMs;
+
+      if (isCompleted) {
+        const s = calculateMerchantSettlement(ord, storeConfig);
+        if (parts.dayKey === nowParts.dayKey) accumulateSettlementToBucket(todaySummary, s);
+        if (parts.monthKey === nowParts.monthKey) accumulateSettlementToBucket(thisMonthSummary, s);
+        if (parts.yearKey === nowParts.yearKey) accumulateSettlementToBucket(thisYearSummary, s);
+
+        if (inSelectedRange) {
+          accumulateSettlementToBucket(rangeSummary, s);
+          const bKey =
+            groupBy === 'day' ? parts.dayKey : groupBy === 'month' ? parts.monthKey : parts.yearKey;
+          if (!bucketsMap.has(bKey)) {
+            bucketsMap.set(bKey, createEmptyRevenueBucket(bKey, formatBucketLabel(groupBy, bKey)));
+          }
+          accumulateSettlementToBucket(bucketsMap.get(bKey), s);
+        }
+      } else if (inSelectedRange) {
+        const bKey =
+          groupBy === 'day' ? parts.dayKey : groupBy === 'month' ? parts.monthKey : parts.yearKey;
+        if (!bucketsMap.has(bKey)) {
+          bucketsMap.set(bKey, createEmptyRevenueBucket(bKey, formatBucketLabel(groupBy, bKey)));
+        }
+        if (isCancelled) {
+          rangeSummary.cancelledCount += 1;
+          bucketsMap.get(bKey).cancelledCount += 1;
+        } else {
+          rangeSummary.pendingCount += 1;
+          bucketsMap.get(bKey).pendingCount += 1;
+        }
+      }
+    }
+
+    const series = Array.from(bucketsMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+    const avgOrderNetRevenue =
+      rangeSummary.orderCount > 0 ? Math.round(rangeSummary.netRevenue / rangeSummary.orderCount) : 0;
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        restaurantId,
+        groupBy,
+        startDate,
+        endDate,
+        storeConfig,
+        periods: {
+          today: todaySummary,
+          thisMonth: thisMonthSummary,
+          thisYear: thisYearSummary,
+          selectedRange: {
+            ...rangeSummary,
+            avgOrderNetRevenue
+          }
+        },
+        series
+      }
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi thống kê doanh thu cửa hàng: ' + error.message });
   }
 };

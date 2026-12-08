@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { ShieldCheck, Lock, Mail, AlertCircle, ArrowRight, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -12,6 +12,20 @@ export default function AdminLogin() {
 
   const { loginWithToken } = useAuth();
   const navigate = useNavigate();
+
+  // Hiển thị thông báo nếu phiên quản trị vừa bị thu hồi
+  useEffect(() => {
+    try {
+      if (typeof sessionStorage === 'undefined') return;
+      const rawNotice = sessionStorage.getItem('foodfast_auth_notice');
+      if (!rawNotice) return;
+      sessionStorage.removeItem('foodfast_auth_notice');
+      const parsed = JSON.parse(rawNotice);
+      if (parsed?.message) {
+        setErrorMsg(parsed.message);
+      }
+    } catch {}
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

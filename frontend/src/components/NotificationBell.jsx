@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Bell, Gift, Check, Trash2, Clock, Star, X, CheckCircle2, Camera, Upload } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Bell, Gift, Check, Trash2, Clock, Star, X, CheckCircle2, Camera, Upload, KeyRound, ChevronRight } from 'lucide-react';
 import { notificationApi, reviewApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { compressReviewImage } from '../utils/imageHelpers';
 import { playNotificationChime, publishRealtimeSignal, subscribeRealtimeStream } from '../utils/realtimeSync';
 
 export default function NotificationBell({ onReviewOrder }) {
+  const navigate = useNavigate();
   const { user, isAuthenticated, updateUserProfile } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -135,6 +137,22 @@ export default function NotificationBell({ onReviewOrder }) {
     setIsOpen(false);
   };
 
+  const handleOpenNotificationAction = async (notif) => {
+    try {
+      if (!notif.isRead && notif._id) {
+        await notificationApi.markAsRead(notif._id);
+        setNotifications((prev) =>
+          prev.map((n) => (n._id === notif._id ? { ...n, isRead: true } : n))
+        );
+        setUnreadCount((prev) => Math.max(0, prev - 1));
+      }
+    } catch {}
+    setIsOpen(false);
+    if (notif.actionUrl) {
+      navigate(notif.actionUrl);
+    }
+  };
+
   const handleSubmitReviewFromBell = async (e) => {
     e.preventDefault();
     if (!activeReviewModal) return;
@@ -251,6 +269,11 @@ export default function NotificationBell({ onReviewOrder }) {
             ) : (
               notifications.map((notif) => {
                 const daysLeft = getDaysRemaining(notif.expiresAt);
+                const isReviewPrompt =
+                  notif.type === 'ORDER_REVIEW_PROMPT' ||
+                  (!notif.type && Boolean(notif.orderId) && Boolean(notif.storeId));
+                const isPasswordSetup =
+                  notif.type === 'SYSTEM' && String(notif.actionUrl || '').includes('password');
 
                 return (
                   <div
@@ -259,21 +282,37 @@ export default function NotificationBell({ onReviewOrder }) {
                       !notif.isRead ? 'bg-[#f7f2ea] dark:bg-[#25211c]' : ''
                     }`}
                   >
-                    <div className="w-10 h-10 rounded-xl bg-[#f2ece1] dark:bg-[#2d2721] text-[#9a6a3e] dark:text-[#e5b887] flex items-center justify-center shrink-0 border border-[rgba(154,106,62,0.25)] dark:border-[rgba(181,129,76,0.25)] shadow-2xs">
-                      <Gift className="w-5 h-5" />
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border shadow-2xs ${
+                        isPasswordSetup
+                          ? 'bg-amber-100/90 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-500/40'
+                          : isReviewPrompt
+                          ? 'bg-[#f2ece1] dark:bg-[#2d2721] text-[#9a6a3e] dark:text-[#e5b887] border-[rgba(154,106,62,0.25)] dark:border-[rgba(181,129,76,0.25)]'
+                          : 'bg-blue-100/80 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-500/35'
+                      }`}
+                    >
+                      {isPasswordSetup ? (
+                        <KeyRound className="w-5 h-5" />
+                      ) : isReviewPrompt ? (
+                        <Gift className="w-5 h-5" />
+                      ) : (
+                        <Bell className="w-5 h-5" />
+                      )}
                     </div>
 
                     <div className="flex-1 min-w-0 space-y-1.5">
                       <div className="flex items-center justify-between gap-1">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <p className="text-xs font-black text-[#2b2721] dark:text-[#ede6d8] truncate">
-                            {notif.title || 'Đơn hàng đã giao thành công!'}
+                            {notif.title || (isReviewPrompt ? 'Đơn hàng đã giao thành công!' : 'Thông báo từ FoodFast')}
                           </p>
                         </div>
-                        <span className="text-[10px] font-bold text-[#2b2721]/60 dark:text-[#ede6d8]/60 bg-[#ece7dc] dark:bg-[#2b2621] px-1.5 py-0.5 rounded-full shrink-0 flex items-center gap-0.5">
-                          <Clock className="w-3 h-3 text-[#2b2721]/40 dark:text-[#ede6d8]/40" />
-                          Còn {daysLeft} ngày
-                        </span>
+                        {isReviewPrompt && (
+                          <span className="text-[10px] font-bold text-[#2b2721]/60 dark:text-[#ede6d8]/60 bg-[#ece7dc] dark:bg-[#2b2621] px-1.5 py-0.5 rounded-full shrink-0 flex items-center gap-0.5">
+                            <Clock className="w-3 h-3 text-[#2b2721]/40 dark:text-[#ede6d8]/40" />
+                            Còn {daysLeft} ngày
+                          </span>
+                        )}
                       </div>
 
                       <p className="text-[11px] text-[#2b2721]/80 dark:text-[#ede6d8]/80 leading-relaxed">
@@ -281,17 +320,35 @@ export default function NotificationBell({ onReviewOrder }) {
                       </p>
 
                       <div className="pt-1 flex items-center justify-between gap-2">
-                        <button
-                          onClick={() => handleOpenReview(notif)}
-                          className="px-2.5 py-1 bg-gradient-to-r from-[#9a6a3e] to-[#c28448] dark:from-[#b5814c] dark:to-[#845831] hover:brightness-105 text-white text-[11px] font-extrabold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
-                        >
-                          <Star className="w-3 h-3 fill-amber-300 text-amber-300" />
-                          <span>Đánh giá (+1.000 Xu)</span>
-                        </button>
+                        {isReviewPrompt ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenReview(notif)}
+                            className="px-2.5 py-1 bg-gradient-to-r from-[#9a6a3e] to-[#c28448] dark:from-[#b5814c] dark:to-[#845831] hover:brightness-105 text-white text-[11px] font-extrabold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                          >
+                            <Star className="w-3 h-3 fill-amber-300 text-amber-300" />
+                            <span>Đánh giá (+1.000 Xu)</span>
+                          </button>
+                        ) : notif.actionUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenNotificationAction(notif)}
+                            className="px-2.5 py-1 bg-[#9a6a3e] hover:bg-[#845831] dark:bg-[#c68a4c] dark:hover:bg-[#d49859] text-white dark:text-[#161412] text-[11px] font-extrabold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>{notif.actionLabel || 'Thiết lập ngay'}</span>
+                            <ChevronRight className="w-3 h-3" />
+                          </button>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-[#2b2721]/50 dark:text-[#ede6d8]/50">
+                            {notif.createdAt ? new Date(notif.createdAt).toLocaleString('vi-VN') : 'Thông báo hệ thống'}
+                          </span>
+                        )}
 
                         <button
+                          type="button"
                           onClick={(e) => handleDeleteNotification(notif._id, e)}
-                          className="p-1 text-[#2b2721]/30 dark:text-[#ede6d8]/30 hover:text-red-500 transition-colors opacity-0 group-hover:opacity-100 cursor-pointer"
+                          className="p-1 text-[#2b2721]/45 dark:text-[#ede6d8]/45 hover:text-red-500 transition-colors opacity-80 group-hover:opacity-100 cursor-pointer"
                           title="Xóa thông báo"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

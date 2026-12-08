@@ -28,6 +28,7 @@ const {
   formatLockBlockMessage,
   formatDeletedBlockMessage
 } = require('../utils/userAccountStatus');
+const { subscribeSessionStream, emitSessionRevoked } = require('../utils/sessionHub');
 
 const JWT_SECRET =
   process.env.JWT_SECRET ||
@@ -102,6 +103,27 @@ async function syncOwnerStoresInDb(userId, patch = {}) {
   return { synced: Boolean(res?.synced) };
 }
 
+// Gửi thông báo tới chuông người dùng duy nhất 1 lần khi đăng nhập Google lần đầu tiên
+async function sendFirstGoogleLoginPasswordNotification(user) {
+  if (!user || !user._id) return false;
+  const uid = String(user._id).trim();
+  if (!uid) return false;
+  try {
+    const res = await callRestaurantInternal('POST', '/api/v1/notifications/internal/system', {
+      userId: uid,
+      title: 'Thiết lập mật khẩu đăng nhập',
+      content: 'Bạn có thể thiết lập mật khẩu và đăng nhập bằng email và mật khẩu thay vì Google',
+      actionUrl: '/profile?tab=password',
+      actionLabel: 'Thiết lập mật khẩu',
+      dedupeKey: `google_first_login_password_prompt:${uid}`,
+      expiresInDays: 30
+    });
+    return Boolean(res?.success);
+  } catch {
+    return false;
+  }
+}
+
 async function clearUserLockMetadata(user) {
   if (!user) return;
   user.isActive = true;
@@ -119,17 +141,17 @@ async function clearUserLockMetadata(user) {
 
 async function enforceActiveAccount(user) {
   if (!user) {
-    return { ok: false, status: 404, message: 'Không tìm thấy tài khoản.' };
+    return { ok: false, status: 404, code: 'ACCOUNT_NOT_FOUND', message: 'Không tìm thấy tài khoản.' };
   }
   if (user.deletedAt) {
-    return { ok: false, status: 403, message: formatDeletedBlockMessage(user) };
+    return { ok: false, status: 403, code: 'ACCOUNT_DELETED', message: formatDeletedBlockMessage(user) };
   }
   if (user.isActive === false) {
     if (isLockExpired(user)) {
       await clearUserLockMetadata(user);
       return { ok: true };
     }
-    return { ok: false, status: 403, message: formatLockBlockMessage(user) };
+    return { ok: false, status: 403, code: 'ACCOUNT_LOCKED', message: formatLockBlockMessage(user) };
   }
   return { ok: true };
 }
@@ -178,24 +200,33 @@ async function purgeExpiredDeletedUsers() {
 }
 
 // Chuẩn hóa thông tin user trả về cho Client
-const formatAuthUser = (user) => ({
-  id: user._id,
-  name: user.name,
-  email: user.email,
-  role: user.role,
-  avatar: user.avatar || '',
-  authProvider: user.authProvider || 'LOCAL',
-  has_store: user.has_store || false,
-  store_id: user.store_id || null,
-  phone: user.phone || '',
-  phoneVerified: Boolean(user.phoneVerified),
-  phoneVerifiedAt: user.phoneVerifiedAt || null,
-  birthYear: user.birthYear || null,
-  address: user.address || '',
-  addresses: Array.isArray(user.addresses) ? user.addresses : [],
-  coins: Number(user.coins) || 0,
-  createdAt: user.createdAt
-});
+const formatAuthUser = (user) => {
+  const provider = user.authProvider || 'LOCAL';
+  const hasPassword =
+    typeof user.hasPassword === 'boolean'
+      ? user.hasPassword
+      : Boolean(user.password) || provider !== 'GOOGLE';
+
+  return {
+    id: user._id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    avatar: user.avatar || '',
+    authProvider: provider,
+    hasPassword,
+    has_store: user.has_store || false,
+    store_id: user.store_id || null,
+    phone: user.phone || '',
+    phoneVerified: Boolean(user.phoneVerified),
+    phoneVerifiedAt: user.phoneVerifiedAt || null,
+    birthYear: user.birthYear || null,
+    address: user.address || '',
+    addresses: Array.isArray(user.addresses) ? user.addresses : [],
+    coins: Number(user.coins) || 0,
+    createdAt: user.createdAt
+  };
+};
 
 // Hàm sinh JWT Token
 const generateToken = (user) => {
@@ -574,8 +605,14 @@ exports.resetPassword = async (req, res) => {
 
     // Cập nhật mật khẩu mới và vô hiệu hóa toàn bộ JWT cũ
     user.password = newPassword;
+    user.hasPassword = true;
     user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     await user.save();
+
+    emitSessionRevoked(String(user._id), {
+      code: 'SESSION_REVOKED',
+      message: 'Mật khẩu tài khoản vừa được đặt lại. Vui lòng đăng nhập lại bằng mật khẩu mới.'
+    });
 
     // Xóa OTP sau khi đổi mật khẩu thành công
     await deleteOTP('FORGOT_PASSWORD', cleanEmail);
@@ -655,11 +692,12 @@ exports.login = async (req, res) => {
 // 6. Xác thực và kiểm tra tính hợp lệ của Token (GET /api/v1/auth/verify)
 exports.verify = async (req, res) => {
   try {
-    const user = await User.findById(req.user.userId).select('-password');
+    const user = await User.findById(req.user.userId);
     if (!user) {
-      return res.status(404).json({
+      return res.status(401).json({
         success: false,
-        message: 'Người dùng trong token không tồn tại'
+        code: 'ACCOUNT_NOT_FOUND',
+        message: 'Tài khoản không tồn tại hoặc đã bị xóa'
       });
     }
 
@@ -667,6 +705,7 @@ exports.verify = async (req, res) => {
     if (!verifyActiveCheck.ok) {
       return res.status(verifyActiveCheck.status).json({
         success: false,
+        code: verifyActiveCheck.code || 'SESSION_REVOKED',
         message: verifyActiveCheck.message
       });
     }
@@ -677,6 +716,7 @@ exports.verify = async (req, res) => {
     ) {
       return res.status(401).json({
         success: false,
+        code: 'SESSION_REVOKED',
         message: 'Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.'
       });
     }
@@ -693,6 +733,24 @@ exports.verify = async (req, res) => {
       message: 'Lỗi server khi xác thực token: ' + error.message
     });
   }
+};
+
+// 6b. Luồng SSE theo dõi thu hồi phiên tức thì cho user đang đăng nhập (GET /api/v1/auth/session/stream)
+exports.streamSession = (req, res) => {
+  const uid = String(req.user?.userId || req.user?.id || '').trim();
+  if (!uid) {
+    return res.status(401).json({
+      success: false,
+      code: 'TOKEN_INVALID',
+      message: 'Phiên đăng nhập không hợp lệ.'
+    });
+  }
+  const rawToken =
+    req.authToken ||
+    (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')
+      ? req.headers.authorization.split(' ')[1]
+      : '');
+  return subscribeSessionStream(req, res, uid, rawToken);
 };
 
 // =============================================================================
@@ -815,6 +873,10 @@ exports.googleAuthCallback = async (req, res) => {
         user.avatar = picture;
         modified = true;
       }
+      if (user.password && user.hasPassword !== true) {
+        user.hasPassword = true;
+        modified = true;
+      }
       if (user.authProvider !== 'GOOGLE') {
         user.authProvider = 'GOOGLE';
         modified = true;
@@ -830,8 +892,11 @@ exports.googleAuthCallback = async (req, res) => {
         googleId,
         avatar: picture || '',
         authProvider: 'GOOGLE',
+        hasPassword: false,
+        googlePasswordPromptSent: true,
         role: 'CUSTOMER'
       });
+      await sendFirstGoogleLoginPasswordNotification(user);
       console.log(`[authController] 🆕 Đã tạo tài khoản mới từ Google: ${cleanEmail}`);
     }
 
@@ -925,6 +990,10 @@ exports.googleCredentialLogin = async (req, res) => {
         user.avatar = picture;
         modified = true;
       }
+      if (user.password && user.hasPassword !== true) {
+        user.hasPassword = true;
+        modified = true;
+      }
       if (modified) {
         await user.save();
       }
@@ -935,8 +1004,11 @@ exports.googleCredentialLogin = async (req, res) => {
         googleId,
         avatar: picture || '',
         authProvider: 'GOOGLE',
+        hasPassword: false,
+        googlePasswordPromptSent: true,
         role: 'CUSTOMER'
       });
+      await sendFirstGoogleLoginPasswordNotification(user);
     }
 
     const token = generateToken(user);
@@ -1195,17 +1267,24 @@ exports.adminUpdateUser = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy người dùng' });
     }
 
+    const prevRole = user.role;
+    const prevIsActive = user.isActive;
+    let roleChanged = false;
+    let wasLocked = false;
+
     if (name) user.name = name;
-    if (role && ['USER', 'ADMIN', 'CUSTOMER'].includes(role) && role !== user.role) {
+    if (role && ['USER', 'ADMIN', 'CUSTOMER'].includes(role) && role !== prevRole) {
       user.role = role;
       user.tokenVersion = Number(user.tokenVersion || 0) + 1;
+      roleChanged = true;
     }
     if (phone !== undefined) user.phone = phone;
     if (isActive !== undefined) {
-      if (isActive === false && user.isActive !== false) {
+      if (isActive === false && prevIsActive !== false) {
         user.tokenVersion = Number(user.tokenVersion || 0) + 1;
         user.lockedAt = new Date();
-      } else if (isActive === true && user.isActive === false) {
+        wasLocked = true;
+      } else if (isActive === true && prevIsActive === false) {
         user.lockedAt = null;
         user.lockedUntil = null;
         user.lockIsPermanent = false;
@@ -1219,6 +1298,18 @@ exports.adminUpdateUser = async (req, res) => {
     if (has_store !== undefined) user.has_store = has_store;
 
     await user.save();
+
+    if (wasLocked) {
+      emitSessionRevoked(String(user._id), {
+        code: 'ACCOUNT_LOCKED',
+        message: formatLockBlockMessage(user)
+      });
+    } else if (roleChanged) {
+      emitSessionRevoked(String(user._id), {
+        code: 'SESSION_REVOKED',
+        message: 'Vai trò tài khoản của bạn đã được cập nhật bởi Quản trị viên. Vui lòng đăng nhập lại.'
+      });
+    }
 
     // Đồng bộ thông tin chủ quán sang restaurant_db & làm mới cache restaurant-service
     await syncOwnerStoresInDb(user._id, { name: user.name, email: user.email, phone: user.phone });
@@ -1262,6 +1353,11 @@ exports.adminDeleteUser = async (req, res) => {
         return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản cần xóa.' });
       }
 
+      emitSessionRevoked(String(user._id || id), {
+        code: 'ACCOUNT_NOT_FOUND',
+        message: 'Tài khoản của bạn đã bị Quản trị viên xóa vĩnh viễn khỏi hệ thống.'
+      });
+
       const cascadeRes = await callRestaurantInternal(
         'DELETE',
         `/api/v1/stores/internal/by-owner/${encodeURIComponent(String(user._id || id))}`,
@@ -1302,6 +1398,11 @@ exports.adminDeleteUser = async (req, res) => {
     user.isActive = false;
     user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     await user.save();
+
+    emitSessionRevoked(String(user._id || id), {
+      code: 'ACCOUNT_DELETED',
+      message: formatDeletedBlockMessage(user)
+    });
 
     const suspendRes = await callRestaurantInternal(
       'POST',
@@ -1416,6 +1517,11 @@ exports.adminLockUser = async (req, res) => {
     user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     await user.save();
 
+    emitSessionRevoked(String(user._id || id), {
+      code: 'ACCOUNT_LOCKED',
+      message: formatLockBlockMessage(user)
+    });
+
     return res.status(200).json({
       success: true,
       message: `Đã khóa tài khoản [${user.email}] (${expiry.lockDurationLabel})!`,
@@ -1523,8 +1629,15 @@ exports.adminChangePassword = async (req, res) => {
     }
 
     user.password = newPassword;
+    user.hasPassword = true;
     user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     await user.save();
+
+    emitSessionRevoked(String(user._id), {
+      code: 'SESSION_REVOKED',
+      message: 'Mật khẩu tài khoản quản trị đã được thay đổi. Vui lòng đăng nhập lại.',
+      excludeToken: req.authToken || ''
+    });
 
     return res.status(200).json({
       success: true,
@@ -1542,7 +1655,7 @@ exports.adminChangePassword = async (req, res) => {
 // Lấy thông tin tài khoản người dùng hiện tại (GET /api/v1/auth/profile)
 exports.getProfile = async (req, res) => {
   try {
-    const user = await User.findById(req.user.userId).select('-password');
+    const user = await User.findById(req.user.userId);
     if (!user) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản người dùng' });
     }
@@ -1935,14 +2048,23 @@ exports.changeUserPassword = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản người dùng' });
     }
 
-    // Nếu tài khoản Google chưa có mật khẩu
-    if (user.authProvider === 'GOOGLE' && !user.password) {
+    // Nếu tài khoản Google chưa thiết lập mật khẩu (cho phép nhập bất kỳ mật khẩu hiện tại nào)
+    if ((user.authProvider === 'GOOGLE' || user.googleId) && !user.password) {
       user.password = newPassword;
+      user.hasPassword = true;
       user.tokenVersion = Number(user.tokenVersion || 0) + 1;
       await user.save();
+      emitSessionRevoked(String(user._id), {
+        code: 'SESSION_REVOKED',
+        message: 'Mật khẩu tài khoản đã được thiết lập từ phiên khác. Vui lòng đăng nhập lại bằng mật khẩu mới.',
+        excludeToken: req.authToken || ''
+      });
+      const refreshedToken = generateToken(user);
       return res.status(200).json({
         success: true,
-        message: 'Đã thiết lập mật khẩu mới cho tài khoản thành công!'
+        message: 'Đã thiết lập mật khẩu mới cho tài khoản thành công! Từ giờ bạn có thể đăng nhập bằng email và mật khẩu.',
+        token: refreshedToken,
+        user: formatAuthUser(user)
       });
     }
 
@@ -1952,12 +2074,21 @@ exports.changeUserPassword = async (req, res) => {
     }
 
     user.password = newPassword;
+    user.hasPassword = true;
     user.tokenVersion = Number(user.tokenVersion || 0) + 1;
     await user.save();
+    emitSessionRevoked(String(user._id), {
+      code: 'SESSION_REVOKED',
+      message: 'Mật khẩu tài khoản vừa được thay đổi. Vui lòng đăng nhập lại bằng mật khẩu mới.',
+      excludeToken: req.authToken || ''
+    });
+    const refreshedToken = generateToken(user);
 
     return res.status(200).json({
       success: true,
-      message: 'Đổi mật khẩu thành công!'
+      message: 'Đổi mật khẩu thành công!',
+      token: refreshedToken,
+      user: formatAuthUser(user)
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Lỗi đổi mật khẩu: ' + error.message });

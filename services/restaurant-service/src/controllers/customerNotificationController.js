@@ -1,4 +1,5 @@
 const CustomerNotification = require('../models/CustomerNotification');
+const { emitUserEvent } = require('../utils/realtimeHub');
 
 /**
  * 1. GET /api/v1/notifications/my-notifications (hoặc /api/v1/customer-notifications)
@@ -119,6 +120,81 @@ exports.deleteNotification = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Lỗi xóa thông báo: ' + error.message
+    });
+  }
+};
+
+/**
+ * 4. POST /api/v1/notifications/internal/system (Internal HTTP API giữa các microservices)
+ * Tạo thông báo hệ thống tới chuông người dùng (hỗ trợ dedupeKey chống gửi trùng lặp) + bắn SSE realtime
+ */
+exports.internalCreateSystemNotification = async (req, res) => {
+  try {
+    const {
+      userId,
+      title,
+      content,
+      actionUrl = '',
+      actionLabel = '',
+      dedupeKey = '',
+      expiresInDays = 30
+    } = req.body || {};
+
+    const cleanUserId = String(userId || '').trim();
+    const cleanContent = String(content || '').trim();
+    if (!cleanUserId || !cleanContent) {
+      return res.status(400).json({
+        success: false,
+        message: 'Thiếu userId hoặc nội dung thông báo'
+      });
+    }
+
+    const cleanDedupeKey = String(dedupeKey || '').trim();
+    if (cleanDedupeKey) {
+      const existing = await CustomerNotification.findOne({
+        userId: cleanUserId,
+        dedupeKey: cleanDedupeKey
+      });
+      if (existing) {
+        return res.status(200).json({
+          success: true,
+          deduplicated: true,
+          data: existing
+        });
+      }
+    }
+
+    const safeDays = Math.min(90, Math.max(1, Number(expiresInDays) || 30));
+    const created = await CustomerNotification.create({
+      userId: cleanUserId,
+      orderId: '',
+      storeId: null,
+      storeName: 'FoodFast',
+      type: 'SYSTEM',
+      title: String(title || 'Thông báo từ FoodFast').trim(),
+      content: cleanContent,
+      actionUrl: String(actionUrl || '').trim(),
+      actionLabel: String(actionLabel || '').trim(),
+      dedupeKey: cleanDedupeKey,
+      rewardCoins: 0,
+      isRead: false,
+      isCompleted: false,
+      expiresAt: new Date(Date.now() + safeDays * 24 * 60 * 60 * 1000)
+    });
+
+    emitUserEvent(cleanUserId, 'notification.created', {
+      notification: created
+    });
+
+    return res.status(201).json({
+      success: true,
+      deduplicated: false,
+      data: created
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi tạo thông báo hệ thống: ' + error.message
     });
   }
 };

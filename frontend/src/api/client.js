@@ -45,6 +45,73 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
+export const SESSION_REVOCATION_CODES = new Set([
+  'ACCOUNT_DELETED',
+  'ACCOUNT_LOCKED',
+  'ACCOUNT_NOT_FOUND',
+  'SESSION_REVOKED',
+]);
+
+const PUBLIC_AUTH_ENDPOINT_REGEX =
+  /\/auth\/(login|register|forgot-password|reset-password|send-otp|verify-otp|google(\/exchange)?|firebase-phone)(\/|\?|$)|\/auth\/admin\/login(\?|$)/i;
+
+const CHANGE_PASSWORD_ENDPOINT_REGEX = /\/auth\/(admin\/)?change-password(\?|$)/i;
+
+export const dispatchSessionRevokedIfNeeded = ({ status, code, message, url = '' } = {}) => {
+  if (typeof window === 'undefined') return false;
+  const savedToken = localStorage.getItem('token');
+  if (!savedToken) return false;
+
+  const normalizedUrl = String(url || '');
+  const isExplicitRevocation = Boolean(code && SESSION_REVOCATION_CODES.has(code));
+  const isPublicAuthRequest = PUBLIC_AUTH_ENDPOINT_REGEX.test(normalizedUrl);
+  const isChangePasswordWrongOld =
+    CHANGE_PASSWORD_ENDPOINT_REGEX.test(normalizedUrl) &&
+    code !== 'TOKEN_INVALID' &&
+    !isExplicitRevocation;
+
+  const isAuthenticated401 =
+    status === 401 &&
+    !isPublicAuthRequest &&
+    !isChangePasswordWrongOld &&
+    code !== 'TOKEN_MISSING';
+
+  if (isExplicitRevocation || isAuthenticated401) {
+    window.dispatchEvent(
+      new CustomEvent('foodfast:session-revoked', {
+        detail: {
+          status: status || 401,
+          code: code || 'SESSION_REVOKED',
+          message:
+            message ||
+            'Phiên đăng nhập đã hết hiệu lực hoặc tài khoản đã bị cập nhật. Vui lòng đăng nhập lại.',
+        },
+      })
+    );
+    return true;
+  }
+  return false;
+};
+
+// 2b. Tự động phát hiện phiên bị thu hồi (xóa/khóa tài khoản, đổi mật khẩu/role) để đá về trang đăng nhập
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const data = error?.response?.data || {};
+    const url = error?.config?.url || '';
+    if (status === 401 || status === 403) {
+      dispatchSessionRevokedIfNeeded({
+        status,
+        code: data.code,
+        message: data.message,
+        url,
+      });
+    }
+    return Promise.reject(error);
+  }
+);
+
 // Helper tạo URL linh hoạt:
 // Mặc định luôn ưu tiên đi qua Vercel Reverse Proxy / API Gateway tập trung (/api/v1/...)
 // để che giấu hoàn toàn 5 domain backend Render và triệt tiêu lỗi CORS.
@@ -131,7 +198,17 @@ export const authApi = {
           return await axios.get('http://localhost:3005/api/v1/auth/verify', {
             headers: token ? { Authorization: `Bearer ${token}` } : {}
           });
-        } catch {}
+        } catch (fallbackErr) {
+          if (fallbackErr?.response) {
+            dispatchSessionRevokedIfNeeded({
+              status: fallbackErr.response.status,
+              code: fallbackErr.response.data?.code,
+              message: fallbackErr.response.data?.message,
+              url: '/auth/verify',
+            });
+            throw fallbackErr;
+          }
+        }
       }
       throw err;
     }
@@ -432,6 +509,25 @@ export const orderApi = {
     try {
       return await attemptCreate();
     } catch (err) {
+      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !ORDER_SERVICE_URL) {
+        const token = localStorage.getItem('token');
+        try {
+          return await axios.post('http://localhost:3002/api/v1/orders', orderData, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {}
+          });
+        } catch (fallbackErr) {
+          if (fallbackErr?.response) {
+            dispatchSessionRevokedIfNeeded({
+              status: fallbackErr.response.status,
+              code: fallbackErr.response.data?.code,
+              message: fallbackErr.response.data?.message,
+              url: '/orders',
+            });
+            throw fallbackErr;
+          }
+        }
+      }
+
       const status = err.response?.status;
       const isColdStartOrTransient =
         status === 502 ||
@@ -439,15 +535,6 @@ export const orderApi = {
         status === 504 ||
         err.code === 'ECONNABORTED' ||
         err.code === 'ERR_NETWORK';
-
-      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !ORDER_SERVICE_URL) {
-        const token = localStorage.getItem('token');
-        try {
-          return await axios.post('http://localhost:3002/api/v1/orders', orderData, {
-            headers: token ? { Authorization: `Bearer ${token}` } : {}
-          });
-        } catch {}
-      }
 
       if (isColdStartOrTransient) {
         await new Promise((r) => setTimeout(r, 2000));
@@ -481,6 +568,38 @@ export const orderApi = {
   },
   cleanupStale: async () => {
     return await apiClient.post(buildUrl(ORDER_SERVICE_URL, '/orders/cleanup-stale'));
+  },
+  getRestaurantRevenueStats: async (restaurantId, params = {}) => {
+    try {
+      return await apiClient.get(
+        buildUrl(ORDER_SERVICE_URL, `/orders/restaurant/${restaurantId}/revenue-stats`),
+        { params }
+      );
+    } catch (err) {
+      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !ORDER_SERVICE_URL) {
+        const token = localStorage.getItem('token');
+        try {
+          return await axios.get(
+            `http://localhost:3002/api/v1/orders/restaurant/${restaurantId}/revenue-stats`,
+            {
+              params,
+              headers: token ? { Authorization: `Bearer ${token}` } : {}
+            }
+          );
+        } catch (fallbackErr) {
+          if (fallbackErr?.response) {
+            dispatchSessionRevokedIfNeeded({
+              status: fallbackErr.response.status,
+              code: fallbackErr.response.data?.code,
+              message: fallbackErr.response.data?.message,
+              url: `/orders/restaurant/${restaurantId}/revenue-stats`,
+            });
+            throw fallbackErr;
+          }
+        }
+      }
+      throw err;
+    }
   },
 };
 
@@ -948,6 +1067,41 @@ export const adminApi = {
   deleteRestaurant: async (id) => {
     return await apiClient.delete(buildUrl(RESTAURANT_SERVICE_URL, `/restaurants/admin/${id}`));
   },
+  // Quản lý Yêu cầu rút tiền từ Chủ cửa hàng (Admin Withdrawal Requests)
+  getWithdrawals: async (params = {}) => {
+    try {
+      return await apiClient.get(buildUrl(RESTAURANT_SERVICE_URL, '/restaurants/admin/withdrawals'), { params });
+    } catch (err) {
+      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
+        const token = localStorage.getItem('token');
+        try {
+          return await axios.get('http://localhost:3001/api/v1/restaurants/admin/withdrawals', {
+            params,
+            headers: token ? { Authorization: `Bearer ${token}` } : {}
+          });
+        } catch {}
+      }
+      throw err;
+    }
+  },
+  updateWithdrawalStatus: async (id, payload) => {
+    return await apiClient.patch(
+      buildUrl(RESTAURANT_SERVICE_URL, `/restaurants/admin/withdrawals/${id}/status`),
+      payload
+    );
+  },
+  deleteWithdrawal: async (id, params = {}) => {
+    return await apiClient.delete(
+      buildUrl(RESTAURANT_SERVICE_URL, `/restaurants/admin/withdrawals/${id}`),
+      { params }
+    );
+  },
+  bulkDeleteWithdrawals: async (payload) => {
+    return await apiClient.post(
+      buildUrl(RESTAURANT_SERVICE_URL, '/restaurants/admin/withdrawals/bulk-delete'),
+      payload
+    );
+  },
   // Quản trị mã giảm giá (Admin Voucher Management)
   getVouchers: async (params = {}) => {
     try {
@@ -1343,7 +1497,17 @@ export const groupOrderApi = {
           return await axios.post(`http://localhost:3002/api/v1/orders/group-order/${roomCode}/checkout`, payload, {
             headers: token ? { Authorization: `Bearer ${token}` } : {}
           });
-        } catch {}
+        } catch (fallbackErr) {
+          if (fallbackErr?.response) {
+            dispatchSessionRevokedIfNeeded({
+              status: fallbackErr.response.status,
+              code: fallbackErr.response.data?.code,
+              message: fallbackErr.response.data?.message,
+              url: `/orders/group-order/${roomCode}/checkout`,
+            });
+            throw fallbackErr;
+          }
+        }
       }
       throw err;
     }

@@ -52,6 +52,13 @@ router.get(
   authController.verify
 );
 
+// 6b. Realtime SSE theo dõi thu hồi phiên đăng nhập (xóa/khóa tài khoản, đổi mật khẩu)
+router.get(
+  ['/session/stream', '/auth/session/stream', '/api/auth/session/stream', '/api/v1/auth/session/stream'],
+  verifyToken,
+  authController.streamSession
+);
+
 // 7. Khởi tạo đăng nhập Google OAuth 2.0
 router.get(
   ['/google', '/auth/google', '/api/auth/google', '/api/v1/auth/google'],

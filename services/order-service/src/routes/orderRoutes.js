@@ -29,6 +29,11 @@ router.patch(['/internal/:id/sync-delivery-status', '/orders/internal/:id/sync-d
 router.get(['/internal/:id', '/orders/internal/:id'], verifyInternalService, orderController.internalGetOrderById);
 
 // Order Management Routes
+router.get(
+  ['/restaurant/:restaurantId/revenue-stats', '/orders/restaurant/:restaurantId/revenue-stats'],
+  verifyToken,
+  orderController.getRestaurantRevenueStats
+);
 router.post(['/', '/orders'], verifyToken, orderController.createOrder);
 router.get(['/', '/orders'], verifyToken, orderController.getAllOrders);
 router.post(['/cleanup-stale', '/orders/cleanup-stale'], verifyToken, requireAdmin, orderController.cleanupStaleOrders);

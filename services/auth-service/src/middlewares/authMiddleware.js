@@ -33,6 +33,7 @@ const verifyToken = async (req, res, next) => {
   if (!JWT_SECRET) {
     return res.status(500).json({
       success: false,
+      code: 'SERVER_CONFIG_ERROR',
       message: 'Cấu hình xác thực JWT_SECRET chưa sẵn sàng trên máy chủ.'
     });
   }
@@ -50,6 +51,7 @@ const verifyToken = async (req, res, next) => {
   if (!token) {
     return res.status(401).json({
       success: false,
+      code: 'TOKEN_MISSING',
       message: 'Không tìm thấy Token xác thực. Vui lòng đính kèm Bearer Token vào header Authorization.'
     });
   }
@@ -65,12 +67,14 @@ const verifyToken = async (req, res, next) => {
       if (!dbUser) {
         return res.status(401).json({
           success: false,
+          code: 'ACCOUNT_NOT_FOUND',
           message: 'Tài khoản không tồn tại hoặc đã bị xóa.'
         });
       }
       if (dbUser.deletedAt) {
         return res.status(403).json({
           success: false,
+          code: 'ACCOUNT_DELETED',
           message: formatDeletedBlockMessage(dbUser)
         });
       }
@@ -94,6 +98,7 @@ const verifyToken = async (req, res, next) => {
         } else {
           return res.status(403).json({
             success: false,
+            code: 'ACCOUNT_LOCKED',
             message: formatLockBlockMessage(dbUser)
           });
         }
@@ -104,16 +109,19 @@ const verifyToken = async (req, res, next) => {
       ) {
         return res.status(401).json({
           success: false,
+          code: 'SESSION_REVOKED',
           message: 'Phiên đăng nhập đã bị thu hồi. Vui lòng đăng nhập lại.'
         });
       }
     }
 
+    req.authToken = token;
     req.user = decoded; // { userId, role, email, tokenVersion, iat, exp }
     next();
   } catch (error) {
     return res.status(401).json({
       success: false,
+      code: 'TOKEN_INVALID',
       message: 'Token không hợp lệ hoặc đã hết hạn: ' + error.message
     });
   }

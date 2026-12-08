@@ -1,6 +1,7 @@
 const bcrypt = require('bcryptjs');
 const Restaurant = require('../models/Restaurant');
 const CustomerNotification = require('../models/CustomerNotification');
+const WithdrawalRequest = require('../models/WithdrawalRequest');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const { getCache, setCache, deleteCache, invalidateRestaurantCache, TTL } = require('../config/redis');
@@ -1733,7 +1734,7 @@ exports.manageWallet = async (req, res) => {
       await store.save();
     }
 
-    const { action, amount, pin, oldPin, newPin, confirmPin, bankAccount, phoneProofToken } = req.body || {};
+    const { action, amount, pin, oldPin, newPin, confirmPin, bankAccount, phoneProofToken, note } = req.body || {};
 
     const verifyWalletPin = async (enteredPin, storedPin) => {
       if (!enteredPin || !storedPin) return false;
@@ -1964,16 +1965,41 @@ exports.manageWallet = async (req, res) => {
       store.wallet.failedPinAttempts = 0;
       store.wallet.pinLockedUntil = null;
 
+      const cleanNote = String(note || '').trim().slice(0, 300);
+      const bankSnapshot = store.wallet.bankAccount
+        ? {
+            bankCode: store.wallet.bankAccount.bankCode || '',
+            bankName: store.wallet.bankAccount.bankName || store.bankName || '',
+            accountNumber: store.wallet.bankAccount.accountNumber || store.bankAccountNumber || '',
+            accountHolder:
+              store.wallet.bankAccount.accountHolder ||
+              store.bankAccountHolder ||
+              store.representativeName ||
+              '',
+            branch: store.wallet.bankAccount.branch || store.bankBranch || ''
+          }
+        : {
+            bankCode: '',
+            bankName: store.bankName || '',
+            accountNumber: store.bankAccountNumber || '',
+            accountHolder: store.bankAccountHolder || store.representativeName || '',
+            branch: store.bankBranch || ''
+          };
+
+      const requesterName = req.user?.name || store.representativeName || bankSnapshot.accountHolder || 'Chủ cửa hàng';
+      const requesterEmail = req.user?.email || store.repEmail || '';
+      const requesterPhone = req.user?.phone || store.repPhone || store.phone || '';
+
       const payoutRecord = {
         id: 'WD_' + Date.now(),
         code: 'WD-' + Math.floor(100000 + Math.random() * 900000),
         amount: withdrawAmount,
         status: 'PENDING',
-        bankInfo: store.wallet.bankAccount || {
-          bankName: store.bankName,
-          accountNumber: store.bankAccountNumber,
-          accountHolder: store.bankAccountHolder
-        },
+        bankInfo: bankSnapshot,
+        note: cleanNote,
+        requesterName,
+        requesterEmail,
+        requesterPhone,
         requestedAt: new Date()
       };
 
@@ -1986,20 +2012,66 @@ exports.manageWallet = async (req, res) => {
         code: payoutRecord.code,
         type: 'WITHDRAWAL',
         amount: -withdrawAmount,
-        desc: `Rút tiền thủ công về ${payoutRecord.bankInfo?.bankName || 'Ngân hàng'} (${payoutRecord.bankInfo?.accountNumber || 'N/A'})`,
+        desc: `Rút tiền thủ công về ${bankSnapshot.bankName || 'Ngân hàng'} (${bankSnapshot.accountNumber || 'N/A'})${
+          cleanNote ? ` • ${cleanNote}` : ''
+        }`,
         status: 'PENDING',
-        createdBy: userId || 'OWNER',
+        createdBy: requesterEmail || userId || 'OWNER',
         createdAt: new Date()
       });
 
       await store.save();
-      emitStoreUpdate({ store, event: 'wallet.withdrawn' });
+
+      let savedWithdrawalRequest = null;
+      const canPersistWithdrawalDoc =
+        process.env.NODE_ENV !== 'test' ||
+        (mongoose.connection && mongoose.connection.readyState === 1) ||
+        Boolean(WithdrawalRequest?.create?.mock);
+
+      if (canPersistWithdrawalDoc && typeof WithdrawalRequest.create === 'function') {
+        try {
+          savedWithdrawalRequest = await WithdrawalRequest.create({
+            requestId: payoutRecord.id,
+            code: payoutRecord.code,
+            restaurantId: store._id,
+            storeName: store.name || 'Quán đối tác',
+            storeCity: store.city || '',
+            storePhone: store.phone || store.repPhone || '',
+            ownerId: String(store.ownerId || userId || ''),
+            requesterUserId: String(userId || ''),
+            requesterName,
+            requesterEmail,
+            requesterPhone,
+            amount: withdrawAmount,
+            bankInfo: bankSnapshot,
+            note: cleanNote,
+            status: 'PENDING',
+            requestedAt: payoutRecord.requestedAt
+          });
+        } catch (wdErr) {
+          console.warn('[manageWallet] ⚠️ Không thể tạo WithdrawalRequest:', wdErr.message);
+        }
+      }
+
+      emitStoreUpdate({
+        store,
+        event: 'wallet.withdrawn',
+        includePublic: false,
+        extra: { withdrawalRequest: savedWithdrawalRequest || payoutRecord }
+      });
+      broadcastAdminEvent('withdrawal.created', {
+        storeId: String(store._id),
+        storeName: store.name,
+        withdrawalRequest: savedWithdrawalRequest || payoutRecord
+      });
+
       return res.status(200).json({
         success: true,
-        message: 'Tạo yêu cầu rút tiền thành công! Tiền sẽ được chuyển về tài khoản ngân hàng từ 2 - 4 ngày làm việc.',
+        message: 'Tạo yêu cầu rút tiền thành công! Thông tin đã được gửi tới Quản trị viên FoodFast để xử lý chuyển khoản trong 2 - 4 ngày làm việc.',
         data: {
           wallet: sanitizeWallet(store.wallet),
           payout: payoutRecord,
+          withdrawalRequest: savedWithdrawalRequest || payoutRecord,
           walletTransactions: store.walletTransactions
         }
       });

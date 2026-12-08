@@ -51,6 +51,14 @@ export default function ProfilePage() {
 
   const tabFromQuery = searchParams.get('tab') || 'profile';
   const [activeTab, setActiveTab] = useState(tabFromQuery); // 'profile' | 'password' | 'address'
+  const isGoogleWithoutPassword = user?.authProvider === 'GOOGLE' && user?.hasPassword === false;
+
+  useEffect(() => {
+    const qTab = searchParams.get('tab');
+    if (qTab && ['profile', 'password', 'address'].includes(qTab) && qTab !== activeTab) {
+      setActiveTab(qTab);
+    }
+  }, [searchParams]);
 
   // Form Thông tin cá nhân
   const [profileForm, setProfileForm] = useState({
@@ -549,6 +557,11 @@ export default function ProfilePage() {
       });
 
       if (res.data?.success) {
+        if (res.data?.token && res.data?.user) {
+          loginWithToken(res.data.token, res.data.user);
+        } else {
+          updateUserProfile({ hasPassword: true });
+        }
         showMsg('success', res.data?.message || 'Đổi mật khẩu thành công! Hãy ghi nhớ mật khẩu mới.');
         setPasswordForm({ oldPassword: '', newPassword: '', confirmPassword: '' });
       } else {
@@ -1095,6 +1108,22 @@ export default function ProfilePage() {
                 </p>
               </div>
 
+              {isGoogleWithoutPassword && (
+                <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-500/45 text-amber-950 dark:text-amber-100 flex items-start gap-3 max-w-lg shadow-2xs">
+                  <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-300/80 dark:border-amber-500/35 flex items-center justify-center shrink-0 mt-0.5">
+                    <Key className="w-4 h-4" />
+                  </div>
+                  <div className="text-xs sm:text-[13px] leading-relaxed space-y-1">
+                    <p className="font-extrabold text-amber-950 dark:text-amber-200">
+                      Hướng dẫn thiết lập mật khẩu cho tài khoản đăng nhập bằng Google
+                    </p>
+                    <p className="text-amber-900/90 dark:text-amber-100/90">
+                      Bạn có thể thiết lập mật khẩu bằng cách: <strong>nhập mật khẩu bất kỳ ở trường mật khẩu hiện tại, rồi tạo mật khẩu mới bên dưới</strong>.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <form onSubmit={handleChangePassword} className="space-y-5 max-w-lg">
                 {/* Mật khẩu hiện tại */}
                 <div className="space-y-1.5">
@@ -1105,7 +1134,7 @@ export default function ProfilePage() {
                       type={showOldPass ? 'text' : 'password'}
                       value={passwordForm.oldPassword}
                       onChange={(e) => setPasswordForm({ ...passwordForm, oldPassword: e.target.value })}
-                      placeholder="Nhập mật khẩu hiện tại"
+                      placeholder={isGoogleWithoutPassword ? 'Nhập mật khẩu bất kỳ (VD: 123456)' : 'Nhập mật khẩu hiện tại'}
                       className="w-full pl-10 pr-11 py-2.5 rounded-2xl border border-gray-200 dark:border-[rgba(240,234,224,0.16)] bg-white dark:bg-[#1f1b17] focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-xs sm:text-sm text-gray-900 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-gray-500 transition-all font-medium"
                     />
                     <button

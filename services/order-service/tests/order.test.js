@@ -181,5 +181,73 @@ describe('Order Service - Unit Tests (Jest + Supertest)', () => {
       expect(res.body.success).toBe(true);
     });
   });
+
+  describe('Live Session Revocation & Fail-Closed Protection', () => {
+    const originalFetch = global.fetch;
+    const originalEnforce = process.env.ENFORCE_LIVE_AUTH_VERIFY;
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+      if (originalEnforce === undefined) {
+        delete process.env.ENFORCE_LIVE_AUTH_VERIFY;
+      } else {
+        process.env.ENFORCE_LIVE_AUTH_VERIFY = originalEnforce;
+      }
+    });
+
+    it('Chặn POST /api/v1/orders với 403 ACCOUNT_DELETED khi auth-service xác nhận tài khoản đã bị xóa', async () => {
+      process.env.ENFORCE_LIVE_AUTH_VERIFY = 'true';
+      const Order = require('../src/models/Order');
+      const rabbit = require('../src/rabbitmq');
+      const revokedToken = signTestJwt({ userId: 'deleted_user_live_1', role: 'CUSTOMER' });
+
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        json: async () => ({
+          success: false,
+          code: 'ACCOUNT_DELETED',
+          message: 'Tài khoản của bạn đã bị xóa khỏi hệ thống.'
+        })
+      });
+
+      const res = await request(app)
+        .post('/api/v1/orders')
+        .set('Authorization', `Bearer ${revokedToken}`)
+        .send({
+          restaurantId: 'res_123',
+          items: [{ name: 'Phở Bò', price: 45000, quantity: 1 }],
+          deliveryAddress: '123 Lê Lợi, Q.1, TP.HCM',
+          paymentMethod: 'COD'
+        });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.code).toBe('ACCOUNT_DELETED');
+      expect(Order).not.toHaveBeenCalled();
+      expect(rabbit.publishEvent).not.toHaveBeenCalled();
+    });
+
+    it('Fail-closed trả 503 AUTH_SERVICE_UNAVAILABLE cho POST /api/v1/orders khi auth-service không phản hồi', async () => {
+      process.env.ENFORCE_LIVE_AUTH_VERIFY = 'true';
+      const Order = require('../src/models/Order');
+      const testToken = signTestJwt({ userId: 'unreachable_auth_user_1', role: 'CUSTOMER' });
+
+      global.fetch = jest.fn().mockRejectedValue(new Error('connect ECONNREFUSED'));
+
+      const res = await request(app)
+        .post('/api/v1/orders')
+        .set('Authorization', `Bearer ${testToken}`)
+        .send({
+          restaurantId: 'res_123',
+          items: [{ name: 'Bún Chả', price: 50000, quantity: 1 }],
+          deliveryAddress: '45 Nguyễn Huệ, Q.1, TP.HCM',
+          paymentMethod: 'COD'
+        });
+
+      expect(res.statusCode).toBe(503);
+      expect(res.body.code).toBe('AUTH_SERVICE_UNAVAILABLE');
+      expect(Order).not.toHaveBeenCalled();
+    });
+  });
 });
 

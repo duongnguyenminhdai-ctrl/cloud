@@ -146,5 +146,65 @@ describe('Payment Service - Unit Tests (Jest + Supertest)', () => {
       );
     });
   });
+
+  describe('Live Session Revocation Protection', () => {
+    const originalFetch = global.fetch;
+    const originalEnforce = process.env.ENFORCE_LIVE_AUTH_VERIFY;
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+      if (originalEnforce === undefined) {
+        delete process.env.ENFORCE_LIVE_AUTH_VERIFY;
+      } else {
+        process.env.ENFORCE_LIVE_AUTH_VERIFY = originalEnforce;
+      }
+    });
+
+    it('Chặn POST /api/v1/payments/create-vnpay-url với 403 ACCOUNT_DELETED khi auth-service thu hồi phiên', async () => {
+      process.env.ENFORCE_LIVE_AUTH_VERIFY = 'true';
+      const revokedToken = signTestJwt({ userId: 'deleted_vnpay_user_1', role: 'CUSTOMER' });
+
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        json: async () => ({
+          success: false,
+          code: 'ACCOUNT_DELETED',
+          message: 'Tài khoản của bạn đã bị xóa.'
+        })
+      });
+
+      const res = await request(app)
+        .post('/api/v1/payments/create-vnpay-url')
+        .set('Authorization', `Bearer ${revokedToken}`)
+        .send({
+          orderId: 'order_blocked_1',
+          amount: 120000
+        });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.code).toBe('ACCOUNT_DELETED');
+      expect(createVNPayUrl).not.toHaveBeenCalled();
+    });
+
+    it('Fail-closed trả 503 AUTH_SERVICE_UNAVAILABLE khi auth-service tạm gián đoạn lúc tạo URL thanh toán', async () => {
+      process.env.ENFORCE_LIVE_AUTH_VERIFY = 'true';
+      const testToken = signTestJwt({ userId: 'unreachable_vnpay_user_2', role: 'CUSTOMER' });
+
+      global.fetch = jest.fn().mockRejectedValue(new Error('network timeout'));
+
+      const res = await request(app)
+        .post('/api/v1/payments/create-vnpay-url')
+        .set('Authorization', `Bearer ${testToken}`)
+        .send({
+          orderId: 'order_blocked_2',
+          amount: 150000
+        });
+
+      expect(res.statusCode).toBe(503);
+      expect(res.body.code).toBe('AUTH_SERVICE_UNAVAILABLE');
+      expect(createVNPayUrl).not.toHaveBeenCalled();
+    });
+  });
 });
 

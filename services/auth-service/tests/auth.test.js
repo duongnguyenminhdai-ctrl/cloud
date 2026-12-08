@@ -4,6 +4,13 @@ const request = require('supertest');
 jest.mock('../src/models/User');
 jest.mock('../src/utils/redis');
 jest.mock('../src/utils/mailer');
+jest.mock('../src/utils/sessionHub', () => {
+  const actual = jest.requireActual('../src/utils/sessionHub');
+  return {
+    ...actual,
+    emitSessionRevoked: jest.fn((...args) => actual.emitSessionRevoked(...args))
+  };
+});
 
 const User = require('../src/models/User');
 const { getOTP, deleteOTP, saveOTP, checkAndSetRateLimit } = require('../src/utils/redis');
@@ -490,6 +497,327 @@ describe('Auth Service - Unit Tests (Jest + Supertest)', () => {
           status: 'ACTIVE'
         })
       );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // g. Đăng nhập Google lần đầu: gửi thông báo chuông 1 lần duy nhất & thiết lập mật khẩu
+  // ---------------------------------------------------------------------------
+  describe('Google first-login bell notification & first-time password setup', () => {
+    const jwt = require('jsonwebtoken');
+    const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+    const originalFetch = global.fetch;
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+    });
+
+    it('Đăng nhập Google lần đầu tạo tài khoản mới -> gửi thông báo chuông 1 lần & trả hasPassword=false', async () => {
+      const fetchCalls = [];
+      global.fetch = jest.fn(async (url, opts) => {
+        fetchCalls.push({ url: String(url), opts });
+        if (String(url).includes('oauth2.googleapis.com/tokeninfo')) {
+          return {
+            ok: true,
+            json: async () => ({
+              aud: '706124961536-m0cegjnn45imfdo5ejpcseaafkdnjg8m.apps.googleusercontent.com',
+              sub: 'google_first_time_sub',
+              email: 'firstgoogle@gmail.com',
+              email_verified: true,
+              name: 'Google First User',
+              picture: 'https://lh3.googleusercontent.com/first.png'
+            })
+          };
+        }
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({ success: true, deduplicated: false })
+        };
+      });
+
+      User.findOne.mockResolvedValue(null);
+      User.create.mockResolvedValue({
+        _id: 'google_new_id_1',
+        name: 'Google First User',
+        email: 'firstgoogle@gmail.com',
+        googleId: 'google_first_time_sub',
+        avatar: 'https://lh3.googleusercontent.com/first.png',
+        authProvider: 'GOOGLE',
+        hasPassword: false,
+        googlePasswordPromptSent: true,
+        role: 'CUSTOMER'
+      });
+
+      const res = await request(app)
+        .post('/api/v1/auth/google')
+        .send({ credential: 'mock_first_google_token' });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.user.authProvider).toBe('GOOGLE');
+      expect(res.body.user.hasPassword).toBe(false);
+
+      const notifCall = fetchCalls.find((c) => c.url.includes('/api/v1/notifications/internal/system'));
+      expect(notifCall).toBeDefined();
+      const body = JSON.parse(notifCall.opts.body);
+      expect(body.userId).toBe('google_new_id_1');
+      expect(body.content).toContain('Bạn có thể thiết lập mật khẩu và đăng nhập bằng email và mật khẩu thay vì Google');
+      expect(body.actionUrl).toBe('/profile?tab=password');
+      expect(body.dedupeKey).toBe('google_first_login_password_prompt:google_new_id_1');
+    });
+
+    it('Đăng nhập Google lần thứ 2 (tài khoản đã tồn tại) -> KHÔNG gửi lại thông báo chuông', async () => {
+      const fetchCalls = [];
+      global.fetch = jest.fn(async (url, opts) => {
+        fetchCalls.push({ url: String(url), opts });
+        return {
+          ok: true,
+          json: async () => ({
+            aud: '706124961536-m0cegjnn45imfdo5ejpcseaafkdnjg8m.apps.googleusercontent.com',
+            sub: 'google_existing_sub',
+            email: 'repeatgoogle@gmail.com',
+            email_verified: true,
+            name: 'Google Repeat User',
+            picture: 'https://lh3.googleusercontent.com/repeat.png'
+          })
+        };
+      });
+
+      User.findOne.mockResolvedValue({
+        _id: 'google_existing_id_2',
+        name: 'Google Repeat User',
+        email: 'repeatgoogle@gmail.com',
+        googleId: 'google_existing_sub',
+        avatar: 'https://lh3.googleusercontent.com/repeat.png',
+        authProvider: 'GOOGLE',
+        hasPassword: false,
+        googlePasswordPromptSent: true,
+        isActive: true,
+        role: 'CUSTOMER',
+        save: jest.fn().mockResolvedValue(true)
+      });
+
+      const res = await request(app)
+        .post('/api/v1/auth/google')
+        .send({ credential: 'mock_repeat_google_token' });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      const notifCall = fetchCalls.find((c) => c.url.includes('/api/v1/notifications/internal/system'));
+      expect(notifCall).toBeUndefined();
+    });
+
+    it('PUT /api/v1/auth/change-password: Tài khoản Google chưa có mật khẩu nhập bất kỳ mật khẩu hiện tại nào đều tạo được mật khẩu mới & trả hasPassword=true', async () => {
+      const mockGoogleUser = {
+        _id: 'google_setup_pwd_1',
+        name: 'Google User',
+        email: 'setuppwd@gmail.com',
+        googleId: 'google_sub_setup',
+        authProvider: 'GOOGLE',
+        password: '',
+        hasPassword: false,
+        role: 'CUSTOMER',
+        tokenVersion: 0,
+        save: jest.fn().mockResolvedValue(true)
+      };
+
+      User.findById = jest.fn().mockReturnValue({
+        select: jest.fn().mockResolvedValue(mockGoogleUser)
+      });
+
+      const token = jwt.sign({ userId: 'google_setup_pwd_1', role: 'CUSTOMER' }, JWT_SECRET);
+      const res = await request(app)
+        .put('/api/v1/auth/change-password')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          oldPassword: 'any_random_string',
+          newPassword: 'MyNewPassword123'
+        });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.token).toBeDefined();
+      expect(res.body.user.hasPassword).toBe(true);
+      expect(mockGoogleUser.password).toBe('MyNewPassword123');
+      expect(mockGoogleUser.hasPassword).toBe(true);
+      expect(mockGoogleUser.save).toHaveBeenCalled();
+    });
+  });
+
+  describe('Session Revocation Codes & SSE Hub', () => {
+    const mongoose = require('mongoose');
+    const jwt = require('jsonwebtoken');
+    const { EventEmitter } = require('events');
+    const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
+    const sessionHub = require('../src/utils/sessionHub');
+    const originalReadyStateDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+
+    afterEach(() => {
+      if (originalReadyStateDesc) {
+        Object.defineProperty(mongoose.connection, 'readyState', originalReadyStateDesc);
+      } else {
+        delete mongoose.connection.readyState;
+      }
+    });
+
+    const mockLeanUserLookup = (doc) => {
+      User.findById = jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue(doc)
+        })
+      });
+    };
+
+    it('GET /api/v1/auth/verify trả đúng mã ACCOUNT_NOT_FOUND, ACCOUNT_DELETED, ACCOUNT_LOCKED, SESSION_REVOKED khi DB active', async () => {
+      Object.defineProperty(mongoose.connection, 'readyState', {
+        value: 1,
+        configurable: true,
+        writable: true
+      });
+      const userToken = jwt.sign(
+        { userId: 'revoked_target_1', role: 'CUSTOMER', tokenVersion: 0 },
+        JWT_SECRET
+      );
+
+      mockLeanUserLookup(null);
+      const notFoundRes = await request(app)
+        .get('/api/v1/auth/verify')
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(notFoundRes.statusCode).toBe(401);
+      expect(notFoundRes.body.code).toBe('ACCOUNT_NOT_FOUND');
+
+      mockLeanUserLookup({
+        _id: 'revoked_target_1',
+        role: 'CUSTOMER',
+        isActive: false,
+        deletedAt: new Date(),
+        tokenVersion: 1
+      });
+      const deletedRes = await request(app)
+        .get('/api/v1/auth/verify')
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(deletedRes.statusCode).toBe(403);
+      expect(deletedRes.body.code).toBe('ACCOUNT_DELETED');
+
+      mockLeanUserLookup({
+        _id: 'revoked_target_1',
+        role: 'CUSTOMER',
+        isActive: false,
+        deletedAt: null,
+        lockIsPermanent: true,
+        lockReason: 'Vi phạm quy định',
+        tokenVersion: 1
+      });
+      const lockedRes = await request(app)
+        .get('/api/v1/auth/verify')
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(lockedRes.statusCode).toBe(403);
+      expect(lockedRes.body.code).toBe('ACCOUNT_LOCKED');
+
+      mockLeanUserLookup({
+        _id: 'revoked_target_1',
+        role: 'CUSTOMER',
+        isActive: true,
+        deletedAt: null,
+        tokenVersion: 2
+      });
+      const revokedRes = await request(app)
+        .get('/api/v1/auth/verify')
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(revokedRes.statusCode).toBe(401);
+      expect(revokedRes.body.code).toBe('SESSION_REVOKED');
+    });
+
+    it('adminDeleteUser và adminLockUser phát SSE session.revoked qua sessionHub tới phiên đang mở', async () => {
+      const adminToken = jwt.sign(
+        { userId: 'admin_sse_1', role: 'ADMIN', email: 'admin@foodfast.vn' },
+        JWT_SECRET
+      );
+
+      const createMockStreamPair = () => {
+        const reqEmitter = new EventEmitter();
+        const chunks = [];
+        const resMock = new EventEmitter();
+        Object.assign(resMock, {
+          statusCode: 200,
+          headers: {},
+          writeHead: jest.fn(),
+          setHeader: jest.fn((k, v) => {
+            resMock.headers[k] = v;
+          }),
+          flushHeaders: jest.fn(),
+          write: jest.fn((chunk) => chunks.push(String(chunk))),
+          end: jest.fn()
+        });
+        return { reqEmitter, resMock, chunks };
+      };
+
+      // 1. Test soft delete -> SSE ACCOUNT_DELETED
+      const subDel = createMockStreamPair();
+      sessionHub.subscribeSessionStream(subDel.reqEmitter, subDel.resMock, '65f444444444444444444444', 'tok_user_del');
+
+      const mockTargetDel = {
+        _id: '65f444444444444444444444',
+        name: 'User Xóa',
+        email: 'del@foodfast.vn',
+        role: 'CUSTOMER',
+        isActive: true,
+        tokenVersion: 0,
+        save: jest.fn().mockResolvedValue(true)
+      };
+      User.findById = jest.fn().mockResolvedValue(mockTargetDel);
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, affectedCount: 0, affectedStoreIds: [], affectedStoreNames: [] })
+      });
+
+      const delRes = await request(app)
+        .delete('/api/v1/auth/admin/users/65f444444444444444444444')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(delRes.statusCode).toBe(200);
+      expect(sessionHub.emitSessionRevoked).toHaveBeenCalledWith(
+        '65f444444444444444444444',
+        expect.objectContaining({ code: 'ACCOUNT_DELETED' })
+      );
+      expect(subDel.chunks.join('')).toContain('event: session.revoked');
+      expect(subDel.chunks.join('')).toContain('ACCOUNT_DELETED');
+      await new Promise((r) => setTimeout(r, 70));
+      expect(subDel.resMock.end).toHaveBeenCalled();
+      subDel.reqEmitter.emit('close');
+
+      // 2. Test lock user -> SSE ACCOUNT_LOCKED
+      const subLock = createMockStreamPair();
+      sessionHub.subscribeSessionStream(subLock.reqEmitter, subLock.resMock, '65f555555555555555555555', 'tok_user_lock');
+
+      const mockTargetLock = {
+        _id: '65f555555555555555555555',
+        name: 'User Khóa',
+        email: 'lock@foodfast.vn',
+        role: 'CUSTOMER',
+        isActive: true,
+        tokenVersion: 0,
+        save: jest.fn().mockResolvedValue(true)
+      };
+      User.findById = jest.fn().mockResolvedValue(mockTargetLock);
+
+      const lockRes = await request(app)
+        .post('/api/v1/auth/admin/users/65f555555555555555555555/lock')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ isPermanent: true, reason: 'Khóa test SSE' });
+
+      expect(lockRes.statusCode).toBe(200);
+      expect(sessionHub.emitSessionRevoked).toHaveBeenCalledWith(
+        '65f555555555555555555555',
+        expect.objectContaining({ code: 'ACCOUNT_LOCKED' })
+      );
+      expect(subLock.chunks.join('')).toContain('event: session.revoked');
+      expect(subLock.chunks.join('')).toContain('ACCOUNT_LOCKED');
+      await new Promise((r) => setTimeout(r, 70));
+      expect(subLock.resMock.end).toHaveBeenCalled();
+      subLock.reqEmitter.emit('close');
     });
   });
 });

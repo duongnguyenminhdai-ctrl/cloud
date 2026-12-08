@@ -34,6 +34,20 @@ export default function Login() {
 
   const from = location.state?.from?.pathname || '/';
 
+  // Hiển thị thông báo nếu phiên vừa bị thu hồi (xóa/khóa tài khoản, đổi mật khẩu/role)
+  useEffect(() => {
+    try {
+      if (typeof sessionStorage === 'undefined') return;
+      const rawNotice = sessionStorage.getItem('foodfast_auth_notice');
+      if (!rawNotice) return;
+      sessionStorage.removeItem('foodfast_auth_notice');
+      const parsed = JSON.parse(rawNotice);
+      if (parsed?.message) {
+        setError(parsed.message);
+      }
+    } catch {}
+  }, []);
+
   // Lắng nghe oauthCode (one-time code) hoặc lỗi từ Google OAuth callback và xóa sạch URL
   useEffect(() => {
     const params = new URLSearchParams(location.search);

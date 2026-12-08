@@ -6,6 +6,7 @@ const recommendationController = require('../controllers/recommendationControlle
 const reviewController = require('../controllers/reviewController');
 const uploadController = require('../controllers/uploadController');
 const aiAssistantController = require('../controllers/aiAssistantController');
+const withdrawalController = require('../controllers/withdrawalController');
 const rouletteRoutes = require('./rouletteRoutes');
 const { verifyToken, optionalAuth, requireAdmin, verifyInternalService } = require('../middlewares/authMiddleware');
 
@@ -254,6 +255,32 @@ router.get(
   ['/stream', '/restaurants/stream', '/api/v1/restaurants/stream'],
   optionalAuth,
   restaurantController.streamPublicStores
+);
+
+// Quản trị Yêu cầu rút tiền từ Chủ cửa hàng (Admin Withdrawal Requests)
+router.get(
+  ['/admin/withdrawals', '/restaurants/admin/withdrawals', '/api/v1/restaurants/admin/withdrawals'],
+  verifyToken,
+  requireAdmin,
+  withdrawalController.adminGetWithdrawalRequests
+);
+router.post(
+  ['/admin/withdrawals/bulk-delete', '/restaurants/admin/withdrawals/bulk-delete', '/api/v1/restaurants/admin/withdrawals/bulk-delete'],
+  verifyToken,
+  requireAdmin,
+  withdrawalController.adminBulkDeleteWithdrawals
+);
+router.patch(
+  ['/admin/withdrawals/:id/status', '/restaurants/admin/withdrawals/:id/status', '/api/v1/restaurants/admin/withdrawals/:id/status'],
+  verifyToken,
+  requireAdmin,
+  withdrawalController.adminUpdateWithdrawalStatus
+);
+router.delete(
+  ['/admin/withdrawals/:id', '/restaurants/admin/withdrawals/:id', '/api/v1/restaurants/admin/withdrawals/:id'],
+  verifyToken,
+  requireAdmin,
+  withdrawalController.adminDeleteWithdrawalRequest
 );
 
 router.delete(

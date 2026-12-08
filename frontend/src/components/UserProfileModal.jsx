@@ -10,7 +10,8 @@ import UserAvatar from './UserAvatar';
 import { compressAvatarFile } from '../utils/imageHelpers';
 
 export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
-  const { user, updateUserProfile } = useAuth();
+  const { user, updateUserProfile, loginWithToken } = useAuth();
+  const isGoogleWithoutPassword = user?.authProvider === 'GOOGLE' && user?.hasPassword === false;
 
   const [activeTab, setActiveTab] = useState('profile'); // 'profile' | 'password'
 
@@ -164,6 +165,11 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
       });
 
       if (res.data?.success) {
+        if (res.data?.token && res.data?.user && typeof loginWithToken === 'function') {
+          loginWithToken(res.data.token, res.data.user);
+        } else {
+          updateUserProfile({ hasPassword: true });
+        }
         showMsg('success', res.data?.message || 'Đổi mật khẩu thành công!');
         setPasswordForm({ oldPassword: '', newPassword: '', confirmPassword: '' });
       } else {
@@ -471,6 +477,20 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
                 <p>• Hãy bảo mật mật khẩu và không chia sẻ cho bất kỳ ai.</p>
               </div>
 
+              {isGoogleWithoutPassword && (
+                <div className={`p-3.5 rounded-xl border text-xs leading-relaxed ${isDark
+                    ? 'bg-amber-950/35 border-amber-500/45 text-amber-100'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                  }`}>
+                  <p className={`font-extrabold mb-1 ${isDark ? 'text-amber-300' : 'text-amber-900'}`}>
+                    Tài khoản đăng nhập lần đầu bằng Google:
+                  </p>
+                  <p>
+                    Bạn có thể thiết lập mật khẩu bằng cách: <strong>nhập mật khẩu bất kỳ ở trường mật khẩu hiện tại, rồi tạo mật khẩu mới bên dưới</strong>.
+                  </p>
+                </div>
+              )}
+
               {/* Mật khẩu hiện tại */}
               <div>
                 <label className={`block font-bold mb-1 text-xs ${textLabel}`}>
@@ -482,7 +502,7 @@ export default function UserProfileModal({ isOpen, onClose, isDark = false }) {
                     type={showOldPass ? 'text' : 'password'}
                     value={passwordForm.oldPassword}
                     onChange={(e) => setPasswordForm({ ...passwordForm, oldPassword: e.target.value })}
-                    placeholder="Nhập mật khẩu hiện tại"
+                    placeholder={isGoogleWithoutPassword ? 'Nhập mật khẩu bất kỳ (VD: 123456)' : 'Nhập mật khẩu hiện tại'}
                     className={`w-full pl-9 pr-10 py-2 rounded-xl text-xs sm:text-sm border focus:outline-none transition ${bgInput}`}
                     required
                   />

@@ -17,6 +17,7 @@ import { compressReviewImage } from '../utils/imageHelpers';
 import UserProfileModal from '../components/UserProfileModal';
 import UserAvatar from '../components/UserAvatar';
 import Pagination from '../components/Pagination';
+import AdminWithdrawalsPanel from '../components/AdminWithdrawalsPanel';
 import { TOP_CITIES } from '../constants/vietnamLocations';
 
 const DAY_LABELS = {
@@ -108,6 +109,10 @@ export default function AdminDashboard() {
 
   // Đếm realtime số hồ sơ đang chờ duyệt trên badge Tab 1
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+
+  // Đếm realtime số yêu cầu rút tiền đang chờ xử lý + tick đồng bộ SSE
+  const [pendingWithdrawalsCount, setPendingWithdrawalsCount] = useState(0);
+  const [withdrawalRefreshTick, setWithdrawalRefreshTick] = useState(0);
 
   // Modal Tặng tiền / Cấp số dư Ví cho Quán (Admin Grant Wallet)
   const [showGrantModal, setShowGrantModal] = useState(false);
@@ -293,6 +298,11 @@ export default function AdminDashboard() {
       fetchRouletteConfig();
     } else if (activeTab === 'deliveries') {
       fetchDeliveries();
+    } else if (activeTab === 'withdrawals') {
+      if (!stores || stores.length === 0) {
+        fetchStores({ silent: true });
+      }
+      setWithdrawalRefreshTick((t) => t + 1);
     }
   }, [activeTab]);
 
@@ -373,6 +383,10 @@ export default function AdminDashboard() {
       const res = await adminApi.getRestaurants({ page: 1, limit: 1, status: 'PENDING' });
       if (res.data?.success && res.data?.pagination) {
         setPendingApprovalsCount(res.data.pagination.total || 0);
+      }
+      const wdRes = await adminApi.getWithdrawals({ status: 'PENDING', page: 1, limit: 1 });
+      if (wdRes.data?.success && wdRes.data?.summary) {
+        setPendingWithdrawalsCount(Number(wdRes.data.summary.pendingCount) || 0);
       }
     } catch { }
   };
@@ -1133,11 +1147,17 @@ export default function AdminDashboard() {
       events: [
         'store.registered', 'store.approved', 'store.rejected', 'store.banned',
         'store.unbanned', 'notification.created', 'wallet.granted', 'wallet.withdrawn',
-        'wallet.settled', 'store.updated', 'store.operations_updated', 'store.menu_updated',
+        'wallet.settled', 'withdrawal.created', 'withdrawal.updated', 'withdrawal.deleted',
+        'store.updated', 'store.operations_updated', 'store.menu_updated',
         'voucher.updated', 'review.created', 'order.updated', 'store.deleted'
       ],
       broadcastChannels: ['restaurant', 'admin', 'voucher', 'review', 'order'],
       fallbackIntervalMs: 5000,
+      onEvent: (evtName) => {
+        if (['withdrawal.created', 'withdrawal.updated', 'withdrawal.deleted', 'wallet.withdrawn'].includes(evtName)) {
+          setWithdrawalRefreshTick((t) => t + 1);
+        }
+      },
       onPoll: async () => {
         await fetchPendingCount();
         if (activeTab === 'approvals' || activeTab === 'stores') {
@@ -1148,6 +1168,8 @@ export default function AdminDashboard() {
           await fetchVouchers({ silent: true });
         } else if (activeTab === 'deliveries') {
           await fetchDeliveries({ silent: true });
+        } else if (activeTab === 'withdrawals') {
+          setWithdrawalRefreshTick((t) => t + 1);
         }
       }
     });
@@ -1399,6 +1421,28 @@ export default function AdminDashboard() {
           >
             <Bike className="w-4 h-4 text-emerald-400" />
             Điều phối Giao hàng
+          </button>
+
+          <button
+            onClick={() => setActiveTab('withdrawals')}
+            className={`px-5 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 transition-all whitespace-nowrap ${activeTab === 'withdrawals'
+                ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-md'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/50'
+              }`}
+          >
+            <Wallet className="w-4 h-4 text-amber-300" />
+            <span>Yêu cầu rút tiền</span>
+            {pendingWithdrawalsCount > 0 && (
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                  activeTab === 'withdrawals'
+                    ? 'bg-white/25 text-white'
+                    : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                }`}
+              >
+                {pendingWithdrawalsCount}
+              </span>
+            )}
           </button>
         </div>
 
@@ -3115,6 +3159,18 @@ export default function AdminDashboard() {
             </div>
           );
         })()}
+
+        {/* ================================================================= */}
+        {/* TAB 7: QUẢN LÝ YÊU CẦU RÚT TIỀN TỪ CHỦ CỬA HÀNG */}
+        {/* ================================================================= */}
+        {activeTab === 'withdrawals' && (
+          <AdminWithdrawalsPanel
+            stores={stores}
+            showNotif={showNotif}
+            refreshTrigger={withdrawalRefreshTick}
+            onSummaryChange={(sum) => setPendingWithdrawalsCount(Number(sum?.pendingCount) || 0)}
+          />
+        )}
       </div>
 
       {/* Modal Chi Tiết Đơn Đăng Ký Quán (Đầy đủ 5 mục theo quy trình đăng ký) */}

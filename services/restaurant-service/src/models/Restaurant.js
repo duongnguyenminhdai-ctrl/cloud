@@ -406,6 +406,13 @@ const restaurantSchema = new mongoose.Schema(
         amount: { type: Number, required: true },
         status: { type: String, enum: ['PENDING', 'SUCCESS', 'REJECTED'], default: 'PENDING' },
         bankInfo: { type: mongoose.Schema.Types.Mixed },
+        note: { type: String, default: '' },
+        adminNote: { type: String, default: '' },
+        requesterName: { type: String, default: '' },
+        requesterEmail: { type: String, default: '' },
+        requesterPhone: { type: String, default: '' },
+        processedBy: { type: String, default: '' },
+        adminDeleted: { type: Boolean, default: false },
         requestedAt: { type: Date, default: Date.now },
         completedAt: { type: Date, default: null }
       }

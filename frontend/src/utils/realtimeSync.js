@@ -89,6 +89,7 @@ export function subscribeRealtimeStream({
   events = [],
   onEvent,
   onPoll,
+  onAuthError,
   fallbackIntervalMs = 5000,
   broadcastChannels = [],
   enabled = true
@@ -145,6 +146,30 @@ export function subscribeRealtimeStream({
         headers,
         signal: abortController ? abortController.signal : undefined
       });
+
+      if (response.status === 401 || response.status === 403) {
+        let errData = {};
+        try {
+          errData = await response.json();
+        } catch {}
+        if (typeof onAuthError === 'function') {
+          onAuthError({
+            status: response.status,
+            code: errData?.code || (response.status === 401 ? 'SESSION_REVOKED' : undefined),
+            message: errData?.message,
+          });
+        }
+        const isRevokedCode = Boolean(
+          errData?.code &&
+            ['ACCOUNT_DELETED', 'ACCOUNT_LOCKED', 'ACCOUNT_NOT_FOUND', 'SESSION_REVOKED'].includes(
+              errData.code
+            )
+        );
+        if (response.status === 401 || isRevokedCode) {
+          closed = true;
+          return;
+        }
+      }
 
       if (!response.ok || !response.body) {
         scheduleReconnect();
