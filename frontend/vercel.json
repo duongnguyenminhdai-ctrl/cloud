@@ -1,5 +1,11 @@
 {
   "framework": "vite",
+  "regions": ["iad1"],
+  "functions": {
+    "api/*.js": {
+      "maxDuration": 30
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",
@@ -12,6 +18,14 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/api/v1/restaurants/ai/chat",
+      "destination": "/api/ai-chat"
+    },
+    {
+      "source": "/api/v1/stores/ai/chat",
+      "destination": "/api/ai-chat"
+    },
     {
       "source": "/api/v1/auth",
       "destination": "https://food-delivery-auth-service-mcmn.onrender.com/api/v1/auth"
