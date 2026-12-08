@@ -217,8 +217,8 @@ export default function Checkout() {
 
   // Trạng thái tính cước phí giao hàng động (Dynamic Surge Pricing & Demo Simulator)
   const [shippingFeeData, setShippingFeeData] = useState(null);
-  const [demoHour, setDemoHour] = useState(null); // null: Giờ thực | 23: Đêm | 12: Trưa | 19: Tối
-  const [demoRain, setDemoRain] = useState(false); // false: Open-Meteo thật | true: Mô phỏng mưa
+  const [demoHour, setDemoHour] = useState(null); // null: Giờ thực | 15: Giờ thường | 23: Đêm | 12: Trưa | 19: Tối
+  const [demoRain, setDemoRain] = useState(null); // null: Open-Meteo thật | true: Mô phỏng mưa | false: Tạnh ráo
 
   // Làm ấm Order & Payment Service ngay khi mở trang Thanh toán để tránh cold-start Render gây timeout
   useEffect(() => {
@@ -298,8 +298,8 @@ export default function Checkout() {
       mockParams: {
         hour: demoHour !== null ? demoHour : undefined,
         mock_hour: demoHour !== null ? demoHour : undefined,
-        isRaining: demoRain ? true : undefined,
-        simulate_rain: demoRain ? true : undefined
+        isRaining: demoRain !== null ? demoRain : undefined,
+        simulate_rain: demoRain !== null ? demoRain : undefined
       }
     }).then((res) => {
       if (isMounted) setShippingFeeData(res);
@@ -326,8 +326,8 @@ export default function Checkout() {
             mockParams: {
               hour: demoHour !== null ? demoHour : undefined,
               mock_hour: demoHour !== null ? demoHour : undefined,
-              isRaining: demoRain ? true : undefined,
-              simulate_rain: demoRain ? true : undefined
+              isRaining: demoRain !== null ? demoRain : undefined,
+              simulate_rain: demoRain !== null ? demoRain : undefined
             }
           });
           return [g.restaurantId, { distanceKm: dist, feeData }];
@@ -1304,52 +1304,85 @@ export default function Checkout() {
                   </span>
                 </div>
 
-                {selectedGroups.length > 1 ? (
-                  <div className="text-[11px] space-y-1 text-gray-500 dark:text-[#ede6d8]/65 bg-gray-50 dark:bg-[#24201b] p-2.5 rounded-xl border border-gray-100 dark:border-[rgba(240,234,224,0.1)]">
-                    {selectedGroups.map((g) => {
-                      const info = shippingByStoreMap[g.restaurantId];
-                      const dist = info?.distanceKm ?? estimatedDistance;
-                      const fee = info?.feeData?.totalShippingFee ?? 16000;
-                      return (
-                        <div key={g.restaurantId} className="flex justify-between gap-2">
-                          <span className="truncate">• {g.restaurant.name} ({dist} km):</span>
-                          <span className="font-medium text-gray-700 dark:text-[#ede6d8] whitespace-nowrap shrink-0">
-                            {fee.toLocaleString('vi-VN')} đ
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  shippingFeeData && (
+                {(() => {
+                  const firstFeeData = shippingByStoreMap[selectedGroups[0]?.restaurantId]?.feeData || shippingFeeData;
+                  const timeSurcharge = firstFeeData?.surcharges?.time;
+                  const weatherSurcharge = firstFeeData?.surcharges?.weather;
+
+                  if (selectedGroups.length > 1) {
+                    return (
+                      <div className="text-[11px] space-y-1.5 text-gray-500 dark:text-[#ede6d8]/65 bg-gray-50 dark:bg-[#24201b] p-2.5 rounded-xl border border-gray-100 dark:border-[rgba(240,234,224,0.1)]">
+                        {selectedGroups.map((g) => {
+                          const info = shippingByStoreMap[g.restaurantId];
+                          const dist = info?.distanceKm ?? estimatedDistance;
+                          const fee = info?.feeData?.totalShippingFee ?? 16000;
+                          const base = info?.feeData?.baseFee ?? fee;
+                          return (
+                            <div key={g.restaurantId} className="flex justify-between gap-2">
+                              <span className="truncate">• {g.restaurant.name} ({dist} km • gốc {base.toLocaleString('vi-VN')}đ):</span>
+                              <span className="font-medium text-gray-700 dark:text-[#ede6d8] whitespace-nowrap shrink-0">
+                                {fee.toLocaleString('vi-VN')} đ
+                              </span>
+                            </div>
+                          );
+                        })}
+
+                        {timeSurcharge?.amount > 0 && (
+                          <div className="flex justify-between items-start gap-2 pt-1 border-t border-gray-200/70 dark:border-stone-700/60 text-amber-700 dark:text-amber-300 font-medium animate-fadeIn">
+                            <span className="flex items-start gap-1">
+                              <Moon className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                              <span>{timeSurcharge.reason} (×{selectedGroups.length} quán):</span>
+                            </span>
+                            <span className="whitespace-nowrap shrink-0 font-semibold">
+                              +{(timeSurcharge.amount * selectedGroups.length).toLocaleString('vi-VN')} đ
+                            </span>
+                          </div>
+                        )}
+
+                        {weatherSurcharge?.amount > 0 && (
+                          <div className="flex justify-between items-start gap-2 text-blue-700 dark:text-blue-300 font-medium animate-fadeIn">
+                            <span className="flex items-start gap-1">
+                              <CloudRain className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                              <span>{weatherSurcharge.reason} (×{selectedGroups.length} quán):</span>
+                            </span>
+                            <span className="whitespace-nowrap shrink-0 font-semibold">
+                              +{(weatherSurcharge.amount * selectedGroups.length).toLocaleString('vi-VN')} đ
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return firstFeeData ? (
                     <div className="text-[11px] space-y-1 text-gray-500 dark:text-[#ede6d8]/65 bg-gray-50 dark:bg-[#24201b] p-2.5 rounded-xl border border-gray-100 dark:border-[rgba(240,234,224,0.1)]">
                       <div className="flex justify-between gap-2">
                         <span>• Cước cơ bản ({shippingByStoreMap[selectedGroups[0]?.restaurantId]?.distanceKm ?? estimatedDistance} km):</span>
-                        <span className="font-medium text-gray-700 dark:text-[#ede6d8] whitespace-nowrap shrink-0">{(shippingByStoreMap[selectedGroups[0]?.restaurantId]?.feeData?.baseFee ?? shippingFeeData.baseFee).toLocaleString('vi-VN')} đ</span>
+                        <span className="font-medium text-gray-700 dark:text-[#ede6d8] whitespace-nowrap shrink-0">{firstFeeData.baseFee.toLocaleString('vi-VN')} đ</span>
                       </div>
 
-                      {shippingFeeData.surcharges?.time?.amount > 0 && (
+                      {timeSurcharge?.amount > 0 && (
                         <div className="flex justify-between items-start gap-2 text-amber-700 dark:text-amber-300 font-medium animate-fadeIn">
                           <span className="flex items-start gap-1">
                             <Moon className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                            <span>{shippingFeeData.surcharges.time.reason}:</span>
+                            <span>{timeSurcharge.reason}:</span>
                           </span>
-                          <span className="whitespace-nowrap shrink-0 font-semibold">+{shippingFeeData.surcharges.time.amount.toLocaleString('vi-VN')} đ</span>
+                          <span className="whitespace-nowrap shrink-0 font-semibold">+{timeSurcharge.amount.toLocaleString('vi-VN')} đ</span>
                         </div>
                       )}
 
-                      {shippingFeeData.surcharges?.weather?.amount > 0 && (
+                      {weatherSurcharge?.amount > 0 && (
                         <div className="flex justify-between items-start gap-2 text-blue-700 dark:text-blue-300 font-medium animate-fadeIn">
                           <span className="flex items-start gap-1">
                             <CloudRain className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                            <span>{shippingFeeData.surcharges.weather.reason}:</span>
+                            <span>{weatherSurcharge.reason}:</span>
                           </span>
-                          <span className="whitespace-nowrap shrink-0 font-semibold">+{shippingFeeData.surcharges.weather.amount.toLocaleString('vi-VN')} đ</span>
+                          <span className="whitespace-nowrap shrink-0 font-semibold">+{weatherSurcharge.amount.toLocaleString('vi-VN')} đ</span>
                         </div>
                       )}
                     </div>
-                  )
-                )}
+                  ) : null;
+                })()}
               </div>
 
               {/* Box Demo Simulator dành cho Giảng viên / Hội đồng */}
@@ -1359,13 +1392,13 @@ export default function Checkout() {
                     <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                     <span>Mô phỏng Demo Hội đồng (Surge Pricing)</span>
                   </span>
-                  {(demoHour !== null || demoRain) && (
+                  {(demoHour !== null || demoRain !== null) && (
                     <button
                       type="button"
-                      onClick={() => { setDemoHour(null); setDemoRain(false); }}
+                      onClick={() => { setDemoHour(null); setDemoRain(null); }}
                       className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-900 dark:hover:text-amber-100 underline flex items-center gap-0.5 shrink-0 cursor-pointer"
                     >
-                      <RefreshCw className="w-2.5 h-2.5" /> Reset
+                      <RefreshCw className="w-2.5 h-2.5" /> Thực tế
                     </button>
                   )}
                 </div>
@@ -1373,14 +1406,38 @@ export default function Checkout() {
                 <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                   <button
                     type="button"
-                    onClick={() => setDemoRain(!demoRain)}
-                    className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoRain
+                    onClick={() => setDemoRain(demoRain === true ? null : true)}
+                    className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoRain === true
                         ? 'bg-blue-600 text-white font-bold border-blue-600 shadow-sm'
                         : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-blue-400'
                       }`}
                   >
                     <CloudRain className="w-3 h-3 shrink-0" />
-                    <span>{demoRain ? 'Đang mưa (+5k)' : 'Mô phỏng mưa'}</span>
+                    <span>{demoRain === true ? 'Đang mưa (+5k)' : 'Mô phỏng mưa'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDemoRain(demoRain === false ? null : false)}
+                    className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoRain === false
+                        ? 'bg-emerald-600 text-white font-bold border-emerald-600 shadow-sm'
+                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-emerald-400'
+                      }`}
+                  >
+                    <Sun className="w-3 h-3 shrink-0" />
+                    <span>{demoRain === false ? 'Tạnh ráo (+0k)' : 'Nắng ráo (+0k)'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDemoHour(demoHour === 15 ? null : 15)}
+                    className={`px-2 py-2 rounded-lg border flex items-center justify-center gap-1 transition-all whitespace-nowrap cursor-pointer ${demoHour === 15
+                        ? 'bg-teal-600 text-white font-bold border-teal-600 shadow-sm'
+                        : 'bg-white dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8] border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-teal-400'
+                      }`}
+                  >
+                    <Clock className="w-3 h-3 shrink-0" />
+                    <span>{demoHour === 15 ? 'Thường 15h (+0k)' : 'Giờ thường 15h'}</span>
                   </button>
 
                   <button
