@@ -53,6 +53,54 @@ async function fetchOrderInternal(orderId) {
   }
 }
 
+async function syncOrderPaymentStatusInternal(orderId, paymentStatus, extra = {}) {
+  if (!orderId || !paymentStatus || typeof fetch !== 'function') return false;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 2500 : 10000);
+  try {
+    const resp = await fetch(
+      `${getOrderServiceUrl()}/api/v1/orders/internal/${encodeURIComponent(String(orderId))}/sync-payment-status`,
+      {
+        method: 'PATCH',
+        headers: getInternalHeaders(),
+        body: JSON.stringify({ paymentStatus, ...extra }),
+        signal: controller.signal
+      }
+    );
+    return Boolean(resp && resp.ok);
+  } catch (err) {
+    console.warn(`[paymentController] ⚠️ Không thể đồng bộ HTTP trực tiếp paymentStatus=${paymentStatus} cho đơn [${orderId}]:`, err.message);
+    return false;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function reconcileRecentPaidOrders(limit = 25) {
+  if (process.env.NODE_ENV === 'test') return 0;
+  try {
+    const query = Payment.find({ status: 'SUCCESS' }).sort({ updatedAt: -1 });
+    const recentPaid = typeof query.limit === 'function' ? await query.limit(limit) : await query;
+    if (!Array.isArray(recentPaid) || recentPaid.length === 0) return 0;
+    let syncedCount = 0;
+    for (const p of recentPaid) {
+      if (!p?.orderId) continue;
+      const ok = await syncOrderPaymentStatusInternal(String(p.orderId), 'PAID', {
+        transactionId: p.transactionId || '',
+        source: 'startup_reconcile'
+      });
+      if (ok) syncedCount += 1;
+    }
+    if (syncedCount > 0) {
+      console.log(`[paymentController] 🔄 Đã đối soát & đồng bộ HTTP trực tiếp ${syncedCount} đơn hàng VNPay đã thanh toán sang order-service!`);
+    }
+    return syncedCount;
+  } catch (err) {
+    console.warn('[paymentController] ⚠️ Lỗi đối soát đơn đã thanh toán lúc khởi động:', err.message);
+    return 0;
+  }
+}
+
 async function canAccessOrderPayment(user, orderId) {
   const userId = user && (user.userId || user.id || user._id);
   const role = String(user?.role || user?.userRole || '').toUpperCase();
@@ -135,6 +183,13 @@ exports.getPaymentByOrderId = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: `Chưa có giao dịch thanh toán cho đơn hàng: ${orderId}`
+      });
+    }
+
+    if (payment.status === 'SUCCESS' && access.order && access.order.paymentStatus === 'UNPAID') {
+      await syncOrderPaymentStatusInternal(String(orderId), 'PAID', {
+        transactionId: payment.transactionId || '',
+        source: 'payment_lookup_heal'
       });
     }
 
@@ -276,8 +331,11 @@ exports.vnpayReturn = async (req, res) => {
 
     // vnp_ResponseCode === '00' là Thành công
     if (responseCode === '00') {
-      // Idempotency guard: Nếu giao dịch đã SUCCESS trước đó thì không bắn lại RabbitMQ event
+      // Idempotency guard: Nếu giao dịch đã SUCCESS trước đó thì không bắn lại RabbitMQ event, nhưng vẫn đảm bảo đồng bộ HTTP sang order-service
       if (existingPayment && existingPayment.status === 'SUCCESS') {
+        await syncOrderPaymentStatusInternal(orderId.toString(), 'PAID', {
+          transactionId: existingPayment.transactionId || transactionNo || ''
+        });
         const existingTxn = encodeURIComponent(String(existingPayment.transactionId || transactionNo || ''));
         return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=success&txnRef=${existingTxn}`);
       }
@@ -307,6 +365,12 @@ exports.vnpayReturn = async (req, res) => {
         },
         { upsert: true, new: true }
       );
+
+      // Đồng bộ HTTP trực tiếp sang order-service ngay lập tức (không phụ thuộc độ trễ/nhiễu RabbitMQ)
+      await syncOrderPaymentStatusInternal(updatedPayment.orderId, 'PAID', {
+        transactionId: updatedPayment.transactionId,
+        amount: updatedPayment.amount
+      });
 
       // Bắn event payment.success và order.paid vào RabbitMQ
       try {
@@ -354,6 +418,11 @@ exports.vnpayReturn = async (req, res) => {
         { upsert: true, new: true }
       );
 
+      // Đồng bộ HTTP trực tiếp trạng thái FAILED sang order-service để hủy đơn & hoàn Xu/Voucher tức thì
+      await syncOrderPaymentStatusInternal(orderId.toString(), 'FAILED', {
+        responseCode
+      });
+
       // Bắn event payment.failed vào RabbitMQ
       try {
         await publishEvent(DEFAULT_EXCHANGE, 'payment.failed', {
@@ -372,3 +441,6 @@ exports.vnpayReturn = async (req, res) => {
     return res.status(500).send('Lỗi máy chủ khi xử lý phản hồi từ VNPay.');
   }
 };
+
+exports.syncOrderPaymentStatusInternal = syncOrderPaymentStatusInternal;
+exports.reconcileRecentPaidOrders = reconcileRecentPaidOrders;

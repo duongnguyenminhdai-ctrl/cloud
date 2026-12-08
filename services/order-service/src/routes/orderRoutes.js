@@ -26,6 +26,7 @@ router.post(['/group-order/:roomCode/checkout', '/group/:roomCode/checkout', '/o
 router.get(['/internal/ready-queue', '/orders/internal/ready-queue'], verifyInternalService, orderController.internalGetReadyQueue);
 router.get(['/internal/by-store/:restaurantId', '/orders/internal/by-store/:restaurantId'], verifyInternalService, orderController.internalGetOrdersByStore);
 router.patch(['/internal/:id/sync-delivery-status', '/orders/internal/:id/sync-delivery-status'], verifyInternalService, orderController.internalSyncDeliveryStatus);
+router.patch(['/internal/:id/sync-payment-status', '/orders/internal/:id/sync-payment-status'], verifyInternalService, orderController.internalSyncPaymentStatus);
 router.get(['/internal/:id', '/orders/internal/:id'], verifyInternalService, orderController.internalGetOrderById);
 
 // Order Management Routes

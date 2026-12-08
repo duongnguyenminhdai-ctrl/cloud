@@ -347,6 +347,8 @@ Resources:
               Value: http://auth-service:3005
             - Name: ORDER_SERVICE_URL
               Value: http://order-service:3002
+            - Name: RABBITMQ_PREFIX
+              Value: aws
           Secrets:
             - Name: MONGO_URI
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_RESTAURANT'
@@ -451,6 +453,8 @@ Resources:
               Value: http://auth-service:3005
             - Name: RESTAURANT_SERVICE_URL
               Value: http://restaurant-service:3001
+            - Name: RABBITMQ_PREFIX
+              Value: aws
           Secrets:
             - Name: MONGO_URI
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_ORDER'
@@ -553,6 +557,8 @@ Resources:
               Value: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html
             - Name: VNP_RETURN_URL
               Value: !Sub '${AppUrl}/api/v1/payments/vnpay-return'
+            - Name: RABBITMQ_PREFIX
+              Value: aws
           Secrets:
             - Name: MONGO_URI
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_PAYMENT'
@@ -655,6 +661,8 @@ Resources:
               Value: http://order-service:3002
             - Name: ENABLE_DELIVERY_SIMULATION
               Value: 'false'
+            - Name: RABBITMQ_PREFIX
+              Value: aws
           Secrets:
             - Name: MONGO_URI
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/MONGO_URI_DELIVERY'

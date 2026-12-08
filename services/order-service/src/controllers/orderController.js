@@ -1258,6 +1258,79 @@ exports.internalSyncDeliveryStatus = async (req, res) => {
   }
 };
 
+// 7.5 Đồng bộ HTTP trực tiếp trạng thái thanh toán (PAID / FAILED) từ payment-service về order_db (PATCH /api/v1/orders/internal/:id/sync-payment-status)
+exports.internalSyncPaymentStatus = async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const normalizedStatus = String(req.body?.paymentStatus || '').trim().toUpperCase();
+    if (!id || !['PAID', 'FAILED'].includes(normalizedStatus)) {
+      return res.status(400).json({ success: false, message: 'Thiếu orderId hoặc paymentStatus hợp lệ (PAID/FAILED).' });
+    }
+
+    if (normalizedStatus === 'PAID') {
+      const updated = await Order.findOneAndUpdate(
+        { _id: id, status: { $ne: 'CANCELLED' } },
+        { $set: { paymentStatus: 'PAID', updatedAt: new Date() } },
+        { new: true }
+      );
+      if (updated) {
+        emitOrderEvent('order.updated', updated);
+        await publishEvent(DEFAULT_EXCHANGE, 'order.status_updated', {
+          orderId: String(updated._id),
+          restaurantId: updated.restaurantId ? String(updated.restaurantId) : null,
+          customerId: updated.customerId ? String(updated.customerId) : null,
+          status: updated.status,
+          paymentMethod: updated.paymentMethod,
+          paymentStatus: updated.paymentStatus
+        }).catch(() => {});
+      }
+      return res.status(200).json({ success: true, data: updated });
+    }
+
+    // normalizedStatus === 'FAILED': Hủy đơn PENDING/CONFIRMED chưa thanh toán và hoàn trả Xu + Voucher
+    const failedOrder = await Order.findOneAndUpdate(
+      {
+        _id: id,
+        status: { $in: ['PENDING', 'CONFIRMED'] },
+        paymentStatus: { $ne: 'PAID' }
+      },
+      {
+        $set: {
+          status: 'CANCELLED',
+          paymentStatus: 'FAILED',
+          cancelledBy: 'SYSTEM',
+          cancelReason: 'Thanh toán VNPay thất bại hoặc đã hủy giao dịch',
+          cancelledAt: new Date(),
+          updatedAt: new Date()
+        }
+      },
+      { new: true }
+    );
+    if (failedOrder) {
+      if (Number(failedOrder.coinDiscount) > 0 && !failedOrder.coinsRefunded && failedOrder.customerId) {
+        const claimed = await Order.findOneAndUpdate(
+          { _id: failedOrder._id, coinsRefunded: { $ne: true } },
+          { $set: { coinsRefunded: true } },
+          { new: true }
+        );
+        if (claimed) {
+          await creditUserCoins(
+            failedOrder.customerId,
+            Number(failedOrder.coinDiscount),
+            'PAYMENT_FAILED_REFUND',
+            failedOrder._id
+          );
+        }
+      }
+      await releaseOrderVoucherIfNeeded(failedOrder);
+      emitOrderEvent('order.updated', failedOrder);
+    }
+    return res.status(200).json({ success: true, data: failedOrder });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
 function toVnDateParts(dateInput) {

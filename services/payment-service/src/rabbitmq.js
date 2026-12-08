@@ -30,6 +30,24 @@ function verifyAmqpPayload(rawString, receivedSig) {
 const DEFAULT_EXCHANGE = 'food_order_topic';
 const DEFAULT_URL = process.env.RABBITMQ_URL || 'amqp://guest:guest@localhost:5672';
 
+function getRabbitPrefix() {
+  return String(process.env.RABBITMQ_PREFIX || '').trim().replace(/\.+$/, '');
+}
+
+function resolveExchangeName(exchange = DEFAULT_EXCHANGE) {
+  const base = String(exchange || DEFAULT_EXCHANGE).trim();
+  const prefix = getRabbitPrefix();
+  if (!prefix || base.startsWith(`${prefix}.`)) return base;
+  return `${prefix}.${base}`;
+}
+
+function resolveQueueName(queueName = '') {
+  const base = String(queueName || '').trim();
+  const prefix = getRabbitPrefix();
+  if (!prefix || !base || base.startsWith(`${prefix}.`)) return base;
+  return `${prefix}.${base}`;
+}
+
 let connection = null;
 let channel = null;
 let isConnecting = false;
@@ -101,7 +119,7 @@ async function connectRabbitMQ(url = DEFAULT_URL) {
       channel = null;
       isConnecting = false;
 
-      if (!reconnectTimer) {
+      if (!reconnectTimer && process.env.NODE_ENV !== 'test') {
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null;
           connectRabbitMQ(currentUrl).catch(() => {});
@@ -136,7 +154,7 @@ async function connectRabbitMQ(url = DEFAULT_URL) {
     channel = null;
     isConnecting = false;
 
-    if (!reconnectTimer) {
+    if (!reconnectTimer && process.env.NODE_ENV !== 'test') {
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         connectRabbitMQ(currentUrl).catch(() => {});
@@ -170,21 +188,22 @@ async function getChannel() {
 async function publishEvent(exchange = DEFAULT_EXCHANGE, routingKey, data) {
   try {
     const ch = await getChannel();
+    const resolvedExchange = resolveExchangeName(exchange);
 
     // Khởi tạo exchange dạng topic, bền vững (durable: true)
-    await ch.assertExchange(exchange, 'topic', { durable: true });
+    await ch.assertExchange(resolvedExchange, 'topic', { durable: true });
 
     const rawString = JSON.stringify(data);
     const payload = Buffer.from(rawString);
     const sig = signAmqpPayload(rawString);
-    const published = ch.publish(exchange, routingKey, payload, {
+    const published = ch.publish(resolvedExchange, routingKey, payload, {
       persistent: true, // Tin nhắn lưu trên disk phòng khi broker restart
       contentType: 'application/json',
       timestamp: Date.now(),
       ...(sig ? { headers: { 'x-foodfast-sig': sig } } : {})
     });
 
-    console.log(`[RabbitMQ] 📤 Đã bắn sự kiện [${routingKey}] lên exchange [${exchange}]:`, data);
+    console.log(`[RabbitMQ] 📤 Đã bắn sự kiện [${routingKey}] lên exchange [${resolvedExchange}]:`, data);
     return published;
   } catch (error) {
     console.error(`[RabbitMQ] ❌ Lỗi khi bắn sự kiện [${routingKey}]:`, error.message);
@@ -196,19 +215,21 @@ async function publishEvent(exchange = DEFAULT_EXCHANGE, routingKey, data) {
  * Thiết lập lắng nghe message trong queue
  */
 async function setupConsumer({ exchange, queueName, routingKey, callback }) {
+  const resolvedExchange = resolveExchangeName(exchange);
+  const resolvedQueue = resolveQueueName(queueName);
   try {
     const ch = await getChannel();
 
     // Đảm bảo exchange tồn tại
-    await ch.assertExchange(exchange, 'topic', { durable: true });
+    await ch.assertExchange(resolvedExchange, 'topic', { durable: true });
 
     // Tạo queue bền vững
-    const q = await ch.assertQueue(queueName, { durable: true });
+    const q = await ch.assertQueue(resolvedQueue, { durable: true });
 
     // Bind queue với exchange thông qua routingKey
-    await ch.bindQueue(q.queue, exchange, routingKey);
+    await ch.bindQueue(q.queue, resolvedExchange, routingKey);
 
-    console.log(`[RabbitMQ] 📥 Đã đăng ký lắng nghe Queue [${queueName}] với RoutingKey [${routingKey}]`);
+    console.log(`[RabbitMQ] 📥 Đã đăng ký lắng nghe Queue [${resolvedQueue}] với RoutingKey [${routingKey}]`);
 
     // Lắng nghe và tiêu thụ message
     await ch.consume(
@@ -220,22 +241,22 @@ async function setupConsumer({ exchange, queueName, routingKey, callback }) {
           const rawContent = msg.content.toString();
           const sigHeader = msg.properties?.headers?.['x-foodfast-sig'];
           if (!verifyAmqpPayload(rawContent, sigHeader)) {
-            console.error(`[RabbitMQ] 🚫 [${queueName}] Từ chối message sai chữ ký HMAC [${routingKey}]`);
+            console.error(`[RabbitMQ] 🚫 [${resolvedQueue}] Từ chối message sai chữ ký HMAC [${routingKey}]`);
             ch.nack(msg, false, false);
             return;
           }
           const parsedData = JSON.parse(rawContent);
 
-          console.log(`[RabbitMQ] 📩 [${queueName}] Nhận được tin nhắn [${routingKey}]:`, parsedData);
+          console.log(`[RabbitMQ] 📩 [${resolvedQueue}] Nhận được tin nhắn [${routingKey}]:`, parsedData);
 
           // Gọi hàm callback xử lý nghiệp vụ
           await callback(parsedData, msg);
 
           // Xác nhận xử lý thành công
           ch.ack(msg);
-          console.log(`[RabbitMQ] ✅ [${queueName}] Đã xác nhận thành công (ACK) cho [${routingKey}]`);
+          console.log(`[RabbitMQ] ✅ [${resolvedQueue}] Đã xác nhận thành công (ACK) cho [${routingKey}]`);
         } catch (handlerError) {
-          console.error(`[RabbitMQ] ❌ [${queueName}] Lỗi xử lý callback cho [${routingKey}]:`, handlerError.message);
+          console.error(`[RabbitMQ] ❌ [${resolvedQueue}] Lỗi xử lý callback cho [${routingKey}]:`, handlerError.message);
           // Gửi NACK, không requeue để tránh lặp vô tận
           ch.nack(msg, false, false);
         }
@@ -243,7 +264,7 @@ async function setupConsumer({ exchange, queueName, routingKey, callback }) {
       { noAck: false } // Bắt buộc gửi ACK thủ công
     );
   } catch (error) {
-    console.error(`[RabbitMQ] ❌ Lỗi khi thiết lập consumer cho queue [${queueName}]:`, error.message);
+    console.error(`[RabbitMQ] ❌ Lỗi khi thiết lập consumer cho queue [${resolvedQueue}]:`, error.message);
   }
 }
 
@@ -276,5 +297,7 @@ module.exports = {
   connectRabbitMQ,
   publishEvent,
   consumeEvent,
+  resolveExchangeName,
+  resolveQueueName,
   DEFAULT_EXCHANGE
 };
