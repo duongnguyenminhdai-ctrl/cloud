@@ -5,6 +5,7 @@ const voucherController = require('../controllers/voucherController');
 const recommendationController = require('../controllers/recommendationController');
 const reviewController = require('../controllers/reviewController');
 const uploadController = require('../controllers/uploadController');
+const aiAssistantController = require('../controllers/aiAssistantController');
 const rouletteRoutes = require('./rouletteRoutes');
 const { verifyToken, optionalAuth, requireAdmin, verifyInternalService } = require('../middlewares/authMiddleware');
 
@@ -325,6 +326,15 @@ router.use('/roulette', rouletteRoutes);
 router.use('/restaurants/roulette', rouletteRoutes);
 router.use('/api/v1/restaurants/roulette', rouletteRoutes);
 router.use('/api/restaurants/roulette', rouletteRoutes);
+
+// -----------------------------------------------------------------------------
+// 5.2 Trợ lý AI Gemini riêng cho FoodFast
+// -----------------------------------------------------------------------------
+router.post(
+  ['/ai/chat', '/restaurants/ai/chat', '/api/v1/restaurants/ai/chat', '/stores/ai/chat', '/api/v1/stores/ai/chat'],
+  optionalAuth,
+  aiAssistantController.chatWithAssistant
+);
 
 // -----------------------------------------------------------------------------
 // 6. Khách hàng xem danh sách và chi tiết quán ăn (Public Endpoints)

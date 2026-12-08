@@ -1350,4 +1350,23 @@ export const groupOrderApi = {
   }
 };
 
+export const assistantApi = {
+  chat: async ({ message, history = [], currentPath = '/' }) => {
+    const payload = { message, history, currentPath };
+    try {
+      return await apiClient.post(buildUrl(RESTAURANT_SERVICE_URL, '/restaurants/ai/chat'), payload);
+    } catch (err) {
+      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
+        const token = localStorage.getItem('token');
+        try {
+          return await axios.post('http://localhost:3001/api/v1/restaurants/ai/chat', payload, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {}
+          });
+        } catch {}
+      }
+      throw err;
+    }
+  }
+};
+
 export default apiClient;

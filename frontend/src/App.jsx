@@ -6,6 +6,7 @@ import { CartProvider } from './context/CartContext';
 import { LocationProvider } from './context/LocationContext';
 import Navbar from './components/Navbar';
 import BottomNavigation from './components/BottomNavigation';
+import FoodFastAssistant from './components/FoodFastAssistant';
 import Home from './pages/Home';
 import IntroPage from './pages/IntroPage';
 
@@ -207,6 +208,8 @@ function AppContent() {
         )}
         {/* Thanh Điều Hướng Đáy Màn Hình Cho Mobile (Bottom Navigation Bar - Ẩn tại Checkout để nhường chỗ cho nút Đặt Hàng cố định) */}
         {!isIntro && !isAuthPage && location.pathname !== '/checkout' && <BottomNavigation />}
+        {/* Trợ lý AI FoodFast ở góc phải dưới (Ẩn tại /intro) */}
+        {!isIntro && <FoodFastAssistant />}
       </div>
     </IntroGatekeeper>
   );
