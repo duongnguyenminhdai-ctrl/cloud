@@ -1,12 +1,16 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { authApi } from '../api/client';
 
 const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(() => {
-    const savedUser = localStorage.getItem('user');
-    return savedUser ? JSON.parse(savedUser) : null;
+    try {
+      const savedUser = localStorage.getItem('user');
+      return savedUser ? JSON.parse(savedUser) : null;
+    } catch {
+      return null;
+    }
   });
   const [token, setToken] = useState(() => localStorage.getItem('token') || null);
   const [loading, setLoading] = useState(true);
@@ -69,12 +73,12 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const loginWithToken = (newToken, newUser) => {
+  const loginWithToken = useCallback((newToken, newUser) => {
     setToken(newToken);
     setUser(newUser);
     localStorage.setItem('token', newToken);
     localStorage.setItem('user', JSON.stringify(newUser));
-  };
+  }, []);
 
   const updateUserProfile = (updatedData) => {
     setUser((prev) => {
@@ -100,6 +104,21 @@ export const AuthProvider = ({ children }) => {
       localStorage.removeItem(`my_orders_${currentUserId}`);
       localStorage.removeItem(`foodfast_user_location_${currentUserId}`);
     }
+    try {
+      Object.keys(localStorage).forEach((key) => {
+        if (
+          key.startsWith('foodfast_') ||
+          key.startsWith('user_coins_') ||
+          key.startsWith('cart_') ||
+          key.startsWith('my_orders')
+        ) {
+          localStorage.removeItem(key);
+        }
+      });
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.clear();
+      }
+    } catch {}
     // Phát event thông báo đăng xuất toàn cục để LocationContext và các trang reset về địa chỉ mặc định
     window.dispatchEvent(new Event('foodfast:logout'));
   };

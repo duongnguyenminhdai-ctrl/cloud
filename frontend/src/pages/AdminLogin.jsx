@@ -5,8 +5,8 @@ import { useAuth } from '../context/AuthContext';
 import { adminApi } from '../api/client';
 
 export default function AdminLogin() {
-  const [email, setEmail] = useState('admin@foodfast.vn');
-  const [password, setPassword] = useState('Admin@123456');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -72,7 +72,7 @@ export default function AdminLogin() {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@foodfast.vn"
+                  placeholder="Nhập email quản trị viên"
                   className="w-full pl-10 pr-4 py-2.5 bg-[#fffdfa] border border-[rgba(43,39,33,0.18)] rounded-xl text-xs text-[#2b2721] placeholder-[#2b2721]/40 focus:outline-none focus:border-[#9a6a3e] focus:ring-2 focus:ring-[#9a6a3e]/15"
                   required
                 />
@@ -94,12 +94,7 @@ export default function AdminLogin() {
               </div>
             </div>
 
-            {/* Hint Box */}
-            <div className="p-3 rounded-xl bg-[#f2ece1] border border-[rgba(43,39,33,0.12)] text-[11px] text-[#2b2721]/75">
-              <span className="font-bold text-[#9a6a3e]">Tài khoản mặc định:</span>
-              <div className="mt-0.5">Email: <code className="text-[#2b2721] font-semibold">admin@foodfast.vn</code></div>
-              <div>Mật khẩu: <code className="text-[#2b2721] font-semibold">Admin@123456</code></div>
-            </div>
+              {/* Đã gỡ bỏ gợi ý tài khoản/mật khẩu mặc định vì lý do bảo mật */}
 
             <button
               type="submit"

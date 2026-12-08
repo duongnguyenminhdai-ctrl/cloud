@@ -63,8 +63,8 @@ services:
       MONGO_URI: ${MONGO_URI_AUTH}
       MONGO_URI_AUTH: ${MONGO_URI_AUTH}
       JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
-      ALLOW_DEV_OTP: ${ALLOW_DEV_OTP:-false}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      REQUIRE_PHONE_VERIFICATION: ${REQUIRE_PHONE_VERIFICATION:-true}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       EMAIL_USER: ${EMAIL_USER:-}
       EMAIL_APP_PASS: ${EMAIL_APP_PASS:-}
@@ -104,10 +104,9 @@ services:
       MONGO_URI: ${MONGO_URI_RESTAURANT}
       MONGO_URI_RESTAURANT: ${MONGO_URI_RESTAURANT}
       JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
-      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:3005}
-      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:3002}
-      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      REQUIRE_PHONE_VERIFICATION: ${REQUIRE_PHONE_VERIFICATION:-true}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
     depends_on:
       rabbitmq:
@@ -142,10 +141,8 @@ services:
       MONGO_URI: ${MONGO_URI_ORDER}
       MONGO_URI_ORDER: ${MONGO_URI_ORDER}
       JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
-      AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:3005}
-      RESTAURANT_SERVICE_URL: ${RESTAURANT_SERVICE_URL:-http://restaurant-service:3001}
-      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -177,10 +174,7 @@ services:
       MONGO_URI: ${MONGO_URI_PAYMENT}
       MONGO_URI_PAYMENT: ${MONGO_URI_PAYMENT}
       JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
-      ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:3002}
-      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
-      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
       VNP_TMN_CODE: ${VNP_TMN_CODE:-}
       VNP_HASH_SECRET: ${VNP_HASH_SECRET:-}
       VNP_URL: ${VNP_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
@@ -216,8 +210,7 @@ services:
       MONGO_URI: ${MONGO_URI_DELIVERY}
       MONGO_URI_DELIVERY: ${MONGO_URI_DELIVERY}
       JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
-      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -242,6 +235,7 @@ services:
     ports:
       - "3000:3000"
     volumes:
+      - ./frontend/dist:/usr/share/nginx/html:ro
       - ./frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     environment:
       VITE_API_BASE_URL: http://localhost:8080/api/v1

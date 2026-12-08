@@ -58,7 +58,7 @@ export const CartProvider = ({ children }) => {
     }
   }, [cartItems, currentRestaurant, isAuthenticated, userId]);
 
-  // Thêm món vào giỏ hàng
+  // Thêm món vào giỏ hàng (Hỗ trợ đặt nhiều quán cùng lúc)
   const addToCart = (item, restaurant) => {
     if (!isAuthenticated) {
       alert('Vui lòng đăng nhập để thêm món vào giỏ hàng và đặt món!');
@@ -67,31 +67,35 @@ export const CartProvider = ({ children }) => {
     }
 
     const addQty = Number(item.quantity) || 1;
-    const targetKey = item.cartItemId || item.menuItemId || item._id;
+    const restId = restaurant?._id || item.restaurantId || 'unknown';
+    const rawKey = item.cartItemId || item.menuItemId || item._id;
+    const targetKey = String(rawKey).startsWith(`${restId}__`) ? rawKey : `${restId}__${rawKey}`;
 
-    // Nếu thêm món từ quán khác, làm mới giỏ hàng theo quán mới
-    if (currentRestaurant && currentRestaurant._id !== restaurant._id && cartItems.length > 0) {
-      const confirmChange = window.confirm(
-        `Giỏ hàng của bạn đang có món từ "${currentRestaurant.name}". Bạn có muốn đổi sang đặt món từ "${restaurant.name}" không?`
-      );
-      if (!confirmChange) return false;
-      setCartItems([{ ...item, cartItemId: targetKey, quantity: addQty }]);
-      setCurrentRestaurant(restaurant);
-      return true;
-    }
-
-    if (!currentRestaurant) {
+    if (restaurant?._id) {
       setCurrentRestaurant(restaurant);
     }
 
     setCartItems((prevItems) => {
-      const existingIndex = prevItems.findIndex(
-        (i) => (i.cartItemId || i.menuItemId || i._id) === targetKey
-      );
+      const existingIndex = prevItems.findIndex((i) => {
+        const iRestId = i.restaurantId || currentRestaurant?._id;
+        const iKey = i.cartItemId || i.menuItemId || i._id;
+        return iKey === targetKey || (iRestId === restId && iKey === rawKey);
+      });
 
       if (existingIndex > -1) {
         const newItems = [...prevItems];
-        newItems[existingIndex].quantity += addQty;
+        const prevItem = newItems[existingIndex];
+        newItems[existingIndex] = {
+          ...prevItem,
+          cartItemId: targetKey,
+          restaurantId: prevItem.restaurantId || restId,
+          restaurantName: prevItem.restaurantName || restaurant?.name || 'Cửa hàng',
+          restaurantImage: prevItem.restaurantImage || restaurant?.image || '',
+          restaurantAddress: prevItem.restaurantAddress || restaurant?.address || '',
+          restaurantLat: prevItem.restaurantLat ?? restaurant?.lat,
+          restaurantLng: prevItem.restaurantLng ?? restaurant?.lng,
+          quantity: (Number(prevItem.quantity) || 1) + addQty,
+        };
         return newItems;
       } else {
         return [
@@ -99,8 +103,14 @@ export const CartProvider = ({ children }) => {
           {
             ...item,
             cartItemId: targetKey,
-            menuItemId: item._id || item.menuItemId,
-            quantity: addQty
+            menuItemId: item.menuItemId || item._id,
+            restaurantId: restId,
+            restaurantName: restaurant?.name || item.restaurantName || 'Cửa hàng',
+            restaurantImage: restaurant?.image || item.restaurantImage || '',
+            restaurantAddress: restaurant?.address || item.restaurantAddress || '',
+            restaurantLat: restaurant?.lat ?? item.restaurantLat,
+            restaurantLng: restaurant?.lng ?? item.restaurantLng,
+            quantity: addQty,
           }
         ];
       }
@@ -110,15 +120,20 @@ export const CartProvider = ({ children }) => {
   };
 
   // Giảm bớt số lượng hoặc xóa món
-  const removeFromCart = (itemId) => {
+  const removeFromCart = (itemId, restaurantId = null) => {
     setCartItems((prevItems) => {
-      const existing = prevItems.find((i) => (i.cartItemId || i.menuItemId || i._id) === itemId);
+      const isMatch = (i) => {
+        const iRestId = i.restaurantId || currentRestaurant?._id;
+        if (restaurantId && iRestId !== restaurantId) return false;
+        return (i.cartItemId || i.menuItemId || i._id) === itemId || (restaurantId && (i.menuItemId || i._id) === itemId);
+      };
+      const existing = prevItems.find(isMatch);
       if (existing && existing.quantity > 1) {
         return prevItems.map((i) =>
-          (i.cartItemId || i.menuItemId || i._id) === itemId ? { ...i, quantity: i.quantity - 1 } : i
+          isMatch(i) ? { ...i, quantity: i.quantity - 1 } : i
         );
       }
-      const filtered = prevItems.filter((i) => (i.cartItemId || i.menuItemId || i._id) !== itemId);
+      const filtered = prevItems.filter((i) => !isMatch(i));
       if (filtered.length === 0) {
         setCurrentRestaurant(null);
       }
@@ -127,8 +142,11 @@ export const CartProvider = ({ children }) => {
   };
 
   // Lấy tất cả biến thể của một món ăn cụ thể đang có trong giỏ hàng (Chuẩn FoodFast)
-  const getDishVariants = (menuItemId, dishName) => {
+  const getDishVariants = (menuItemId, dishName, restaurantId = null) => {
     return cartItems.filter((i) => {
+      if (restaurantId && (i.restaurantId || currentRestaurant?._id) !== restaurantId) {
+        return false;
+      }
       const matchId = menuItemId && (i.menuItemId === menuItemId || i._id === menuItemId);
       const matchName = dishName && i.name === dishName;
       return matchId || matchName;
@@ -136,8 +154,8 @@ export const CartProvider = ({ children }) => {
   };
 
   // Tính tổng số lượng của tất cả các biến thể của món ăn trong giỏ
-  const getDishTotalQuantity = (menuItemId, dishName) => {
-    const variants = getDishVariants(menuItemId, dishName);
+  const getDishTotalQuantity = (menuItemId, dishName, restaurantId = null) => {
+    const variants = getDishVariants(menuItemId, dishName, restaurantId);
     return variants.reduce((sum, i) => sum + (Number(i.quantity) || 1), 0);
   };
 
@@ -206,11 +224,64 @@ export const CartProvider = ({ children }) => {
       )
     : 0;
 
+  // Xóa giỏ hàng của riêng một quán cụ thể (khi đặt xong quán đó hoặc khách xóa nhóm quán)
+  const clearRestaurantCart = (restaurantId) => {
+    if (!restaurantId) return;
+    setCartItems((prevItems) => {
+      const remaining = prevItems.filter(
+        (i) => (i.restaurantId || currentRestaurant?._id) !== restaurantId
+      );
+      if (remaining.length === 0) {
+        setCurrentRestaurant(null);
+      } else if (currentRestaurant?._id === restaurantId) {
+        const nextFirst = remaining[0];
+        setCurrentRestaurant({
+          _id: nextFirst.restaurantId || 'unknown',
+          name: nextFirst.restaurantName || 'Cửa hàng',
+          image: nextFirst.restaurantImage || '',
+          address: nextFirst.restaurantAddress || '',
+          lat: nextFirst.restaurantLat,
+          lng: nextFirst.restaurantLng,
+        });
+      }
+      return remaining;
+    });
+  };
+
+  const effectiveCartItems = isAuthenticated ? cartItems : [];
+  const cartGroupsMap = {};
+  effectiveCartItems.forEach((item) => {
+    const restId = item.restaurantId || currentRestaurant?._id || 'unknown';
+    if (!cartGroupsMap[restId]) {
+      const isFallbackRest = currentRestaurant && currentRestaurant._id === restId;
+      cartGroupsMap[restId] = {
+        restaurantId: restId,
+        restaurant: {
+          _id: restId,
+          name: item.restaurantName || (isFallbackRest ? currentRestaurant.name : 'Cửa hàng'),
+          image: item.restaurantImage || (isFallbackRest ? currentRestaurant.image : ''),
+          address: item.restaurantAddress || (isFallbackRest ? currentRestaurant.address : ''),
+          lat: item.restaurantLat ?? (isFallbackRest ? currentRestaurant.lat : undefined),
+          lng: item.restaurantLng ?? (isFallbackRest ? currentRestaurant.lng : undefined),
+        },
+        items: [],
+        subtotal: 0,
+        totalItems: 0,
+      };
+    }
+    const qty = Number(item.quantity) || 1;
+    cartGroupsMap[restId].items.push(item);
+    cartGroupsMap[restId].subtotal += (Number(item.price) || 0) * qty;
+    cartGroupsMap[restId].totalItems += qty;
+  });
+  const cartGroups = Object.values(cartGroupsMap);
+
   return (
     <CartContext.Provider
       value={{
-        cartItems: isAuthenticated ? cartItems : [],
-        currentRestaurant: isAuthenticated ? currentRestaurant : null,
+        cartItems: effectiveCartItems,
+        cartGroups,
+        currentRestaurant: isAuthenticated ? (currentRestaurant || cartGroups[0]?.restaurant || null) : null,
         totalPrice,
         totalItems,
         subtotal: totalPrice,
@@ -220,6 +291,7 @@ export const CartProvider = ({ children }) => {
         getDishVariants,
         getDishTotalQuantity,
         updateVariantQuantity,
+        clearRestaurantCart,
         clearCart,
       }}
     >

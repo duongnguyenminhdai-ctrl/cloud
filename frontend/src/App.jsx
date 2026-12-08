@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect } from 'react';
+import React, { useEffect, Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider } from './context/AuthContext';
@@ -6,10 +6,11 @@ import { CartProvider } from './context/CartContext';
 import { LocationProvider } from './context/LocationContext';
 import Navbar from './components/Navbar';
 import BottomNavigation from './components/BottomNavigation';
+import FoodFastAssistant from './components/FoodFastAssistant';
 import Home from './pages/Home';
 import IntroPage from './pages/IntroPage';
 
-// Lazy-load các trang thứ cấp & trang quản trị nặng để tối ưu tốc độ tải lần đầu (Code-Splitting)
+// Lazy-load các trang thứ cấp & quản trị nặng để tối ưu tốc độ tải lần đầu (Code-Splitting)
 const RestaurantDetail = lazy(() => import('./pages/RestaurantDetail'));
 const Login = lazy(() => import('./pages/Login'));
 const Register = lazy(() => import('./pages/Register'));
@@ -25,7 +26,6 @@ const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
 const AdminLogin = lazy(() => import('./pages/AdminLogin'));
 const GroupOrderPage = lazy(() => import('./pages/GroupOrderPage'));
 
-// Các đường dẫn giao dịch, callback VNPay, đặt nhóm chia sẻ link và cổng quản trị được miễn trừ qua thẳng Intro
 const INTRO_BYPASS_PREFIXES = [
   '/intro',
   '/orders',
@@ -56,7 +56,7 @@ function RouteLoadingFallback() {
 }
 
 // Bộ kiểm soát Intro Gatekeeper:
-// Giữ trải nghiệm trang mở đầu cho khách vào trang chủ, nhưng không chặn callback thanh toán VNPay hay link mời đặt nhóm.
+// Giữ trải nghiệm trang mở đầu cho Trang Chủ (/), nhưng không chặn các luồng giao dịch, callback OAuth/VNPay & quản trị.
 function IntroGatekeeper({ children }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -77,7 +77,10 @@ function IntroGatekeeper({ children }) {
   }, []);
 
   useEffect(() => {
-    if (shouldBypassIntroGatekeeper(location.pathname)) return;
+    if (shouldBypassIntroGatekeeper(location.pathname)) {
+      sessionStorage.setItem('foodfast_intro_passed', 'true');
+      return;
+    }
 
     const introPassed = sessionStorage.getItem('foodfast_intro_passed');
     if (introPassed !== 'true') {
@@ -92,6 +95,16 @@ function IntroGatekeeper({ children }) {
   return children;
 }
 
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    if (pathname !== '/') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }, [pathname]);
+  return null;
+}
+
 function AppContent() {
   const location = useLocation();
   const isIntro = location.pathname === '/intro';
@@ -99,6 +112,7 @@ function AppContent() {
 
   return (
     <IntroGatekeeper>
+      <ScrollToTop />
       <div
         className={`min-h-screen flex flex-col font-sans relative w-full max-w-full overflow-x-hidden ${isAuthPage
           ? 'bg-transparent'
@@ -194,6 +208,8 @@ function AppContent() {
         )}
         {/* Thanh Điều Hướng Đáy Màn Hình Cho Mobile (Bottom Navigation Bar - Ẩn tại Checkout để nhường chỗ cho nút Đặt Hàng cố định) */}
         {!isIntro && !isAuthPage && location.pathname !== '/checkout' && <BottomNavigation />}
+        {/* Trợ lý AI FoodFast ở góc phải dưới (Ẩn tại /intro) */}
+        {!isIntro && <FoodFastAssistant />}
       </div>
     </IntroGatekeeper>
   );

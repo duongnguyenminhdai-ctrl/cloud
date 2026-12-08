@@ -12,7 +12,6 @@ const clientOptions = {
 
 if (isTLS) {
   clientOptions.socket.tls = true;
-  clientOptions.socket.rejectUnauthorized = false;
 }
 
 const client = createClient(clientOptions);
@@ -42,12 +41,15 @@ async function connectRedis() {
   }
 }
 
-if (process.env.NODE_ENV !== 'test') {
-  connectRedis().catch(() => {});
-}
+connectRedis().catch(() => {});
 
 // Bộ nhớ đệm Memory Fallback phòng khi Redis gặp sự cố
 const memoryCache = new Map();
+
+function isRedisReady() {
+  if (!client) return false;
+  return client.isReady !== undefined ? Boolean(client.isReady) : Boolean(client.isOpen);
+}
 
 /**
  * Kiểm tra Rate limit gửi OTP (Tối đa 1 lần / 60 giây)
@@ -55,7 +57,7 @@ const memoryCache = new Map();
 async function checkAndSetRateLimit(type, email, windowSeconds = 60) {
   const key = `ratelimit:otp:${type}:${email.toLowerCase().trim()}`;
   try {
-    if (client.isOpen) {
+    if (isRedisReady()) {
       const exists = await client.get(key);
       if (exists) {
         const ttl = await client.ttl(key);
@@ -85,7 +87,7 @@ async function checkAndSetRateLimit(type, email, windowSeconds = 60) {
 async function saveOTP(type, email, otp, ttlSeconds = 300) {
   const key = `otp:${type}:${email.toLowerCase().trim()}`;
   try {
-    if (client.isOpen) {
+    if (isRedisReady()) {
       await client.set(key, otp.toString(), { EX: ttlSeconds });
       return true;
     }
@@ -105,7 +107,7 @@ async function saveOTP(type, email, otp, ttlSeconds = 300) {
 async function getOTP(type, email) {
   const key = `otp:${type}:${email.toLowerCase().trim()}`;
   try {
-    if (client.isOpen) {
+    if (isRedisReady()) {
       return await client.get(key);
     }
   } catch (err) {
@@ -126,7 +128,7 @@ async function getOTP(type, email) {
 async function deleteOTP(type, email) {
   const key = `otp:${type}:${email.toLowerCase().trim()}`;
   try {
-    if (client.isOpen) {
+    if (isRedisReady()) {
       await client.del(key);
     }
   } catch (err) {
@@ -135,12 +137,96 @@ async function deleteOTP(type, email) {
   memoryCache.delete(key);
 }
 
+/**
+ * Đếm số lần nhập sai OTP; tự xóa OTP và chặn nếu vượt ngưỡng maxAttempts
+ */
+async function incrementOTPAttempt(type, email, maxAttempts = 5, ttlSeconds = 300) {
+  const key = `otp_attempts:${type}:${email.toLowerCase().trim()}`;
+  let attempts = 0;
+  try {
+    if (isRedisReady()) {
+      attempts = await client.incr(key);
+      if (attempts === 1) await client.expire(key, ttlSeconds);
+    } else {
+      const now = Date.now();
+      const mem = memoryCache.get(key);
+      const count = mem && mem.expireAt > now ? Number(mem.value || 0) + 1 : 1;
+      memoryCache.set(key, { value: String(count), expireAt: mem && mem.expireAt > now ? mem.expireAt : now + ttlSeconds * 1000 });
+      attempts = count;
+    }
+  } catch (err) {
+    const now = Date.now();
+    const mem = memoryCache.get(key);
+    attempts = mem && mem.expireAt > now ? Number(mem.value || 0) + 1 : 1;
+    memoryCache.set(key, { value: String(attempts), expireAt: now + ttlSeconds * 1000 });
+  }
+
+  if (attempts >= maxAttempts) {
+    await deleteOTP(type, email);
+    try {
+      if (isRedisReady()) await client.del(key);
+    } catch {}
+    memoryCache.delete(key);
+    return { locked: true, attempts };
+  }
+  return { locked: false, attempts, remainingAttempts: Math.max(0, maxAttempts - attempts) };
+}
+
+async function resetOTPAttempt(type, email) {
+  const key = `otp_attempts:${type}:${email.toLowerCase().trim()}`;
+  try {
+    if (isRedisReady()) await client.del(key);
+  } catch {}
+  memoryCache.delete(key);
+}
+
+/**
+ * Lưu state/code tạm thời cho OAuth 2.0 (CSRF state & one-time exchange code)
+ */
+async function setOAuthTemp(prefix, id, payload, ttlSeconds = 300) {
+  const key = `oauth:${prefix}:${id}`;
+  const serialized = JSON.stringify(payload);
+  try {
+    if (isRedisReady()) {
+      await client.set(key, serialized, { EX: ttlSeconds });
+      return true;
+    }
+  } catch {}
+  memoryCache.set(key, { value: serialized, expireAt: Date.now() + ttlSeconds * 1000 });
+  return true;
+}
+
+async function consumeOAuthTemp(prefix, id) {
+  const key = `oauth:${prefix}:${id}`;
+  try {
+    if (isRedisReady()) {
+      const raw = await client.get(key);
+      if (raw) {
+        await client.del(key);
+        return JSON.parse(raw);
+      }
+    }
+  } catch {}
+  const mem = memoryCache.get(key);
+  memoryCache.delete(key);
+  if (mem && mem.expireAt > Date.now()) {
+    try {
+      return JSON.parse(mem.value);
+    } catch {}
+  }
+  return null;
+}
+
 module.exports = {
   client,
   connectRedis,
   checkAndSetRateLimit,
   saveOTP,
   getOTP,
-  deleteOTP
+  deleteOTP,
+  incrementOTPAttempt,
+  resetOTPAttempt,
+  setOAuthTemp,
+  consumeOAuthTemp
 };
 

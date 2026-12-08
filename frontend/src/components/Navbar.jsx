@@ -11,6 +11,7 @@ import UserAvatar from './UserAvatar';
 import NotificationBell from './NotificationBell';
 import DailyCheckInModal from './DailyCheckInModal';
 import FoodRouletteModal from './FoodRouletteModal';
+import CartDrawerModal from './CartDrawerModal';
 
 export default function Navbar() {
   const { user, isAuthenticated, logout } = useAuth();
@@ -21,6 +22,7 @@ export default function Navbar() {
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showCheckInModal, setShowCheckInModal] = useState(false);
   const [showRouletteModal, setShowRouletteModal] = useState(false);
+  const [showCartDrawer, setShowCartDrawer] = useState(false);
   const [isCheckedInToday, setIsCheckedInToday] = useState(false);
 
   // Lắng nghe sự kiện mở vòng quay từ Home hoặc các component khác
@@ -111,10 +113,10 @@ export default function Navbar() {
 
   return (
     <>
-      <header className="sticky top-0 z-[60] bg-[#f7f4ee]/95 dark:bg-[#1c1916]/95 backdrop-blur-md border-b border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] text-[#2b2721] dark:text-[#ede6d8] shadow-2xs transition-colors duration-200 w-full">
-        <div className="max-w-7xl mx-auto px-2.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-1.5 sm:gap-3 w-full">
+      <header className="sticky top-0 z-[60] bg-[#f7f4ee]/95 dark:bg-[#1c1916]/95 backdrop-blur-md border-b border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] text-[#2b2721] dark:text-[#ede6d8] shadow-2xs transition-colors duration-200 w-full overflow-x-clip">
+        <div className="max-w-7xl mx-auto px-2 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-1 sm:gap-3 w-full">
           {/* CỤM 1 (TRÁI): Brand Logo & City Selector */}
-          <div className="flex items-center gap-1.5 sm:gap-3.5 shrink-0 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-3.5 shrink-0">
             <Link to="/" className="flex items-center gap-1.5 sm:gap-2.5 group shrink-0">
               <div className="relative w-8 h-8 sm:w-10 sm:h-10 rounded-full overflow-hidden flex items-center justify-center group-hover:scale-105 transition-transform shrink-0 drop-shadow-xs">
                 <img
@@ -123,7 +125,7 @@ export default function Navbar() {
                   className="w-full h-full object-contain"
                 />
               </div>
-              <div className="flex items-center">
+              <div className="hidden min-[430px]:flex items-center">
                 <span className="font-serif text-base sm:text-2xl font-normal tracking-wide text-[#2b2721] dark:text-[#ede6d8] group-hover:text-[#9a6a3e] dark:group-hover:text-[#e5b887] transition-colors leading-none">
                   FoodFast
                 </span>
@@ -171,7 +173,7 @@ export default function Navbar() {
             <button
               type="button"
               onClick={() => setShowRouletteModal(true)}
-              className="flex items-center gap-1.5 px-2.5 sm:px-3 h-8 sm:h-9 rounded-xl border border-[#EE4D2D]/30 bg-gradient-to-r from-[#EE4D2D]/10 to-orange-500/10 hover:from-[#EE4D2D]/20 hover:to-orange-500/20 text-[#EE4D2D] dark:text-[#ff6b4a] font-bold text-xs transition-all shadow-2xs cursor-pointer group shrink-0"
+              className="flex items-center justify-center gap-1.5 w-8 sm:w-auto px-0 sm:px-3 h-8 sm:h-9 rounded-lg sm:rounded-xl border border-[#EE4D2D]/30 bg-gradient-to-r from-[#EE4D2D]/10 to-orange-500/10 hover:from-[#EE4D2D]/20 hover:to-orange-500/20 text-[#EE4D2D] dark:text-[#ff6b4a] font-bold text-xs transition-all shadow-2xs cursor-pointer group shrink-0"
               title="Hòm món ngon ngẫu nhiên — Gợi ý ăn gì hôm nay?"
             >
               <Compass className="w-3.5 h-3.5 text-[#EE4D2D] group-hover:rotate-45 transition-transform shrink-0" />
@@ -215,19 +217,23 @@ export default function Navbar() {
 
             {/* 3. Tiện ích (Utilities): Cart (chỉ desktop) + Notification Bell + Theme Toggle */}
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-              {/* Giỏ hàng (chỉ hiển thị desktop vì mobile đã có Bottom Navigation) */}
-              <Link
-                to="/orders?tab=cart"
-                className="hidden md:flex relative h-9 w-9 rounded-xl items-center justify-center text-[#2b2721]/80 dark:text-[#ede6d8]/80 hover:text-[#9a6a3e] dark:hover:text-[#e5b887] hover:bg-[#ece7dc]/70 dark:hover:bg-[#2b2520]/70 transition-colors"
-                title="Xem giỏ hàng của bạn"
-              >
-                <ShoppingBag className="w-[19px] h-[19px] stroke-[1.75]" />
-                {totalItems > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-[#9a6a3e] text-white text-[10px] font-black rounded-full flex items-center justify-center shadow-xs animate-pulse">
-                    {totalItems > 99 ? '99+' : totalItems}
-                  </span>
-                )}
-              </Link>
+              {/* Nút Giỏ hàng ở góc: bấm mở Drawer xem chi tiết món & topping đã chọn */}
+              {(!isAuthenticated || user?.role !== 'ADMIN') && (
+                <button
+                  type="button"
+                  onClick={() => setShowCartDrawer(true)}
+                  className="flex relative h-8 w-8 sm:h-9 sm:w-9 rounded-lg sm:rounded-xl items-center justify-center text-[#2b2721]/80 dark:text-[#ede6d8]/80 hover:text-[#9a6a3e] dark:hover:text-[#e5b887] hover:bg-[#ece7dc]/70 dark:hover:bg-[#2b2520]/70 transition-colors cursor-pointer"
+                  title="Xem giỏ hàng & danh sách topping đã chọn"
+                  aria-label="Mở giỏ hàng"
+                >
+                  <ShoppingBag className="w-[18px] h-[18px] sm:w-[19px] sm:h-[19px] stroke-[1.75]" />
+                  {totalItems > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-[#EE4D2D] text-white text-[10px] font-black rounded-full flex items-center justify-center shadow-xs">
+                      {totalItems > 99 ? '99+' : totalItems}
+                    </span>
+                  )}
+                </button>
+              )}
 
               {/* Chuông Thông Báo */}
               {isAuthenticated && <NotificationBell />}
@@ -249,7 +255,7 @@ export default function Navbar() {
             </div>
 
             {/* Divider giữa nhóm Tiện ích và User Hub */}
-            <div className="w-px h-4 sm:h-5 bg-[rgba(43,39,33,0.14)] dark:bg-[rgba(240,234,224,0.12)] shrink-0" />
+            <div className="hidden sm:block w-px h-5 bg-[rgba(43,39,33,0.14)] dark:bg-[rgba(240,234,224,0.12)] shrink-0" />
 
             {/* 4. User Profile Hub hoặc Đăng nhập / Đăng ký */}
             {isAuthenticated ? (
@@ -290,13 +296,13 @@ export default function Navbar() {
               <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                 <Link
                   to="/login"
-                  className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg sm:rounded-xl flex items-center text-xs font-semibold text-[#2b2721] dark:text-[#ede6d8] hover:text-[#9a6a3e] dark:hover:text-[#e5b887] hover:bg-[#ece7dc]/60 dark:hover:bg-[#2b2520]/60 transition-colors"
+                  className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg sm:rounded-xl flex items-center text-[11px] sm:text-xs font-semibold text-[#2b2721] dark:text-[#ede6d8] hover:text-[#9a6a3e] dark:hover:text-[#e5b887] hover:bg-[#ece7dc]/60 dark:hover:bg-[#2b2520]/60 transition-colors whitespace-nowrap"
                 >
                   Đăng nhập
                 </Link>
                 <Link
                   to="/register"
-                  className="h-8 sm:h-9 px-3 sm:px-3.5 rounded-lg sm:rounded-xl flex items-center text-xs font-bold text-white bg-[#9a6a3e] hover:bg-[#845831] shadow-2xs transition-all"
+                  className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl flex items-center text-[11px] sm:text-xs font-bold text-white bg-[#9a6a3e] hover:bg-[#845831] shadow-2xs transition-all whitespace-nowrap"
                 >
                   Đăng ký
                 </Link>
@@ -323,6 +329,12 @@ export default function Navbar() {
       <FoodRouletteModal
         isOpen={showRouletteModal}
         onClose={() => setShowRouletteModal(false)}
+      />
+
+      {/* Modal Giỏ hàng ở góc Navbar xem chi tiết món & topping đã chọn */}
+      <CartDrawerModal
+        isOpen={showCartDrawer}
+        onClose={() => setShowCartDrawer(false)}
       />
     </>
   );

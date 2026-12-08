@@ -1,7 +1,7 @@
 const request = require('supertest');
 
 // Mock Redis và Models
-jest.mock('../redis', () => ({
+jest.mock('../src/config/redis', () => ({
   client: { isOpen: true, exists: jest.fn().mockResolvedValue(true) },
   getCache: jest.fn(),
   setCache: jest.fn(),
@@ -23,11 +23,13 @@ jest.mock('../src/rabbitmq', () => ({
   consumeEvent: jest.fn().mockResolvedValue({})
 }));
 
-const { getCache, setCache, decrQuota, incrQuota } = require('../redis');
+const { getCache, setCache, decrQuota, incrQuota } = require('../src/config/redis');
 const Restaurant = require('../src/models/Restaurant');
 const Voucher = require('../src/models/Voucher');
 const Review = require('../src/models/Review');
 const { publishEvent } = require('../src/rabbitmq');
+const jwt = require('jsonwebtoken');
+const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
 const app = require('../app');
 
 describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
@@ -199,26 +201,6 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
   // ---------------------------------------------------------------------------
   describe('POST /api/v1/reviews', () => {
     it('Lưu đánh giá thành công và bắn sự kiện review.submitted lên RabbitMQ', async () => {
-      const originalFetch = global.fetch;
-      global.fetch = jest.fn().mockImplementation(async (url) => {
-        if (String(url).includes('/api/v1/orders/ord_123456')) {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({
-              success: true,
-              data: {
-                _id: 'ord_123456',
-                customerId: 'user_001',
-                restaurantId: '65f9876543210fedcba54321',
-                status: 'DELIVERED'
-              }
-            })
-          };
-        }
-        return { ok: true, status: 200, json: async () => ({ success: true, coins: 1000 }) };
-      });
-
       Review.findOne.mockResolvedValue(null);
       const mockSavedReview = {
         _id: '65f999888777666555444333',
@@ -232,9 +214,14 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
       Review.find = jest.fn().mockResolvedValue([{ rating: 5 }]);
       Restaurant.findByIdAndUpdate = jest.fn().mockResolvedValue({});
 
-      const jwt = require('jsonwebtoken');
-      const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
-      const reviewToken = jwt.sign({ userId: 'user_001', role: 'CUSTOMER', name: 'Khách A' }, JWT_SECRET);
+      const reviewToken = jwt.sign({ userId: 'user_001', role: 'CUSTOMER', name: 'Tester Review' }, JWT_SECRET);
+
+      const unauthRes = await request(app).post('/api/v1/reviews').send({
+        order_id: 'ord_123456',
+        store_id: '65f9876543210fedcba54321',
+        rating: 5
+      });
+      expect(unauthRes.statusCode).toBe(401);
 
       const res = await request(app)
         .post('/api/v1/reviews')
@@ -242,6 +229,7 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
         .send({
           order_id: 'ord_123456',
           store_id: '65f9876543210fedcba54321',
+          user_id: 'user_001',
           rating: 5,
           comment: 'Món ăn rất ngon, giao nhanh!'
         });
@@ -256,7 +244,206 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
           rating: 5
         })
       );
-      global.fetch = originalFetch;
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5. Test POST /api/v1/upload (Cloudinary Fallback khi chưa có api_key)
+  // ---------------------------------------------------------------------------
+  describe('POST /api/v1/upload', () => {
+    it('Fallback 200 trả ảnh nén Data URI khi thiếu cấu hình Cloudinary trên server', async () => {
+      const prevCloud = process.env.CLOUDINARY_CLOUD_NAME;
+      const prevKey = process.env.CLOUDINARY_API_KEY;
+      const prevSecret = process.env.CLOUDINARY_API_SECRET;
+      delete process.env.CLOUDINARY_CLOUD_NAME;
+      delete process.env.CLOUDINARY_API_KEY;
+      delete process.env.CLOUDINARY_API_SECRET;
+
+      try {
+        const token = jwt.sign({ userId: 'merchant_1', role: 'MERCHANT' }, JWT_SECRET);
+        const sampleDataUri = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/';
+        const res = await request(app)
+          .post('/api/v1/upload')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ image: sampleDataUri, folder: 'foodfast/dishes' });
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.success).toBe(true);
+        expect(res.body.fallback).toBe(true);
+        expect(res.body.data.url).toBe(sampleDataUri);
+      } finally {
+        if (prevCloud !== undefined) process.env.CLOUDINARY_CLOUD_NAME = prevCloud;
+        if (prevKey !== undefined) process.env.CLOUDINARY_API_KEY = prevKey;
+        if (prevSecret !== undefined) process.env.CLOUDINARY_API_SECRET = prevSecret;
+      }
+    });
+
+    it('Từ chối 400 nếu dữ liệu ảnh không phải Base64 ảnh hợp lệ hoặc Cloudinary URL', async () => {
+      const token = jwt.sign({ userId: 'merchant_1', role: 'MERCHANT' }, JWT_SECRET);
+      const res = await request(app)
+        .post('/api/v1/upload')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ image: 'https://evil.example.com/payload.svg' });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 6. Test Internal User <-> Store Sync & Delete Cascade
+  // ---------------------------------------------------------------------------
+  describe('Internal User <-> Store Sync Endpoints', () => {
+    it('DELETE /api/v1/stores/internal/by-owner/:ownerId chặn 401 khi thiếu key nội bộ và xóa quán + cache khi có key', async () => {
+      const { INTERNAL_SERVICE_SECRET } = require('../src/middlewares/authMiddleware');
+      const unauthRes = await request(app).delete('/api/v1/stores/internal/by-owner/user_del_1').send({});
+      expect(unauthRes.statusCode).toBe(401);
+
+      Restaurant.find = jest.fn().mockReturnValue({
+        select: jest.fn().mockResolvedValue([
+          { _id: 'store_orphan_1', name: 'Quán Xóa Theo TK', ownerId: 'user_del_1' }
+        ])
+      });
+      Restaurant.deleteMany = jest.fn().mockResolvedValue({ deletedCount: 1 });
+
+      const okRes = await request(app)
+        .delete('/api/v1/stores/internal/by-owner/user_del_1')
+        .set('x-internal-service-key', INTERNAL_SERVICE_SECRET)
+        .send({ email: 'deleted@foodfast.vn' });
+
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.body.success).toBe(true);
+      expect(okRes.body.deletedCount).toBe(1);
+      expect(Restaurant.deleteMany).toHaveBeenCalledWith({
+        _id: { $in: ['store_orphan_1'] }
+      });
+    });
+
+    it('POST /api/v1/stores/internal/sync-owner/:ownerId đồng bộ tên & SĐT chủ quán', async () => {
+      const { INTERNAL_SERVICE_SECRET } = require('../src/middlewares/authMiddleware');
+      const mockStore = {
+        _id: 'store_sync_owner_1',
+        ownerId: 'owner_sync_1',
+        representativeName: 'Tên Cũ',
+        repEmail: 'old@foodfast.vn',
+        repPhone: '',
+        phone: '',
+        save: jest.fn().mockResolvedValue(true)
+      };
+      Restaurant.findOne = jest.fn().mockResolvedValue(mockStore);
+
+      const res = await request(app)
+        .post('/api/v1/stores/internal/sync-owner/owner_sync_1')
+        .set('x-internal-service-key', INTERNAL_SERVICE_SECRET)
+        .send({ name: 'Tên Mới', email: 'new@foodfast.vn', phone: '0909123456' });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.synced).toBe(true);
+      expect(mockStore.representativeName).toBe('Tên Mới');
+      expect(mockStore.repEmail).toBe('new@foodfast.vn');
+      expect(mockStore.repPhone).toBe('0909123456');
+      expect(mockStore.phone).toBe('0909123456');
+      expect(mockStore.save).toHaveBeenCalled();
+    });
+
+    it('POST /api/v1/stores/internal/suspend-by-owner/:ownerId tạm ẩn và khôi phục quán theo xóa mềm user', async () => {
+      const { INTERNAL_SERVICE_SECRET } = require('../src/middlewares/authMiddleware');
+      const mockStore = {
+        _id: 'store_susp_1',
+        name: 'Quán Chờ Khôi Phục',
+        ownerId: 'owner_susp_1',
+        status: 'ACTIVE',
+        ownerDeletedSuspended: false,
+        previousStatusBeforeOwnerDelete: '',
+        save: jest.fn().mockResolvedValue(true)
+      };
+      Restaurant.find = jest.fn().mockResolvedValue([mockStore]);
+
+      const suspRes = await request(app)
+        .post('/api/v1/stores/internal/suspend-by-owner/owner_susp_1')
+        .set('x-internal-service-key', INTERNAL_SERVICE_SECRET)
+        .send({ suspend: true, email: 'owner@foodfast.vn' });
+
+      expect(suspRes.statusCode).toBe(200);
+      expect(suspRes.body.affectedCount).toBe(1);
+      expect(mockStore.status).toBe('LOCKED');
+      expect(mockStore.ownerDeletedSuspended).toBe(true);
+      expect(mockStore.previousStatusBeforeOwnerDelete).toBe('ACTIVE');
+
+      const restoreRes = await request(app)
+        .post('/api/v1/stores/internal/suspend-by-owner/owner_susp_1')
+        .set('x-internal-service-key', INTERNAL_SERVICE_SECRET)
+        .send({ suspend: false, email: 'owner@foodfast.vn' });
+
+      expect(restoreRes.statusCode).toBe(200);
+      expect(restoreRes.body.affectedCount).toBe(1);
+      expect(mockStore.status).toBe('ACTIVE');
+      expect(mockStore.ownerDeletedSuspended).toBe(false);
+    });
+  });
+
+  // 7. Test Quản lý Danh mục món (Thêm / Sửa / Xóa / Sắp xếp)
+  describe('PUT /api/v1/restaurants/my-store/categories', () => {
+    it('Chủ quán thêm/sửa/xóa danh mục và tự động chuyển món mồ côi sang danh mục đầu tiên', async () => {
+      const jwt = require('jsonwebtoken');
+      const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
+      const ownerToken = jwt.sign({ userId: 'owner_cat_1', role: 'USER' }, JWT_SECRET);
+
+      const mockStore = {
+        _id: 'store_cat_1',
+        ownerId: 'owner_cat_1',
+        categories: [
+          { id: 'cat_main', name: 'Món chính', order: 1 },
+          { id: 'cat_snack', name: 'Đồ ăn vặt', order: 2 }
+        ],
+        menuItems: [
+          { _id: 'm1', name: 'Cơm sườn', categoryId: 'cat_main' },
+          { _id: 'm2', name: 'Khoai tây lắc', categoryId: 'cat_snack' }
+        ],
+        save: jest.fn().mockResolvedValue(true)
+      };
+      Restaurant.findOne = jest.fn().mockResolvedValue(mockStore);
+
+      // Xóa cat_snack, giữ & đổi tên cat_main, thêm cat_combo
+      const res = await request(app)
+        .put('/api/v1/restaurants/my-store/categories')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({
+          categories: [
+            { id: 'cat_main', name: 'Món đặc sản', order: 1 },
+            { id: 'cat_combo', name: 'Combo tiết kiệm', order: 2 }
+          ]
+        });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toHaveLength(2);
+      expect(res.body.data[0].name).toBe('Món đặc sản');
+      expect(res.body.data[1].name).toBe('Combo tiết kiệm');
+      // Món m2 từng thuộc cat_snack (đã xóa) tự chuyển sang danh mục đầu tiên (cat_main)
+      expect(mockStore.menuItems[1].categoryId).toBe('cat_main');
+      expect(mockStore.save).toHaveBeenCalled();
+    });
+
+    it('Từ chối 400 nếu xóa sạch toàn bộ danh mục không còn nhóm nào', async () => {
+      const jwt = require('jsonwebtoken');
+      const { JWT_SECRET } = require('../src/middlewares/authMiddleware');
+      const ownerToken = jwt.sign({ userId: 'owner_cat_1', role: 'USER' }, JWT_SECRET);
+
+      Restaurant.findOne = jest.fn().mockResolvedValue({
+        _id: 'store_cat_1',
+        ownerId: 'owner_cat_1',
+        categories: [{ id: 'cat_main', name: 'Món chính', order: 1 }],
+        menuItems: []
+      });
+
+      const res = await request(app)
+        .put('/api/v1/restaurants/my-store/categories')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ categories: [] });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.success).toBe(false);
     });
   });
 });

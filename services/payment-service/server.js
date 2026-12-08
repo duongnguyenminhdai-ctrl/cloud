@@ -1,5 +1,5 @@
 const app = require('./app');
-const connectDB = require('./src/config/db');
+const connectDB = require('./db');
 const { connectRabbitMQ } = require('./src/rabbitmq');
 const { registerPaymentEventConsumers } = require('./src/workers/paymentEventWorker');
 
@@ -12,7 +12,7 @@ connectDB();
 // 2. Khởi tạo RabbitMQ và Worker xử lý sự kiện thanh toán an toàn
 connectRabbitMQ().then(() => {
   console.log(`[${SERVICE_NAME}] 🎧 Worker đang lắng nghe sự kiện order.created...`);
-  return registerPaymentEventConsumers();
+  registerPaymentEventConsumers();
 });
 
 app.listen(PORT, '0.0.0.0', () => {

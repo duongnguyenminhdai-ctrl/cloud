@@ -154,6 +154,18 @@ export const authApi = {
       throw err;
     }
   },
+  exchangeGoogleCode: async (code) => {
+    try {
+      return await apiClient.post(buildUrl(AUTH_SERVICE_URL, '/auth/google/exchange'), { code });
+    } catch (err) {
+      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !AUTH_SERVICE_URL) {
+        try {
+          return await axios.post('http://localhost:3005/api/v1/auth/google/exchange', { code });
+        } catch {}
+      }
+      throw err;
+    }
+  },
   getProfile: async () => {
     try {
       return await apiClient.get(buildUrl(AUTH_SERVICE_URL, '/auth/profile'));
@@ -408,10 +420,26 @@ export const restaurantApi = {
 // 3. Order Service Endpoints (Port 3002 Local Fallback)
 // -----------------------------------------------------------------------------
 export const orderApi = {
-  create: async (orderData) => {
+  warmup: async () => {
     try {
-      return await apiClient.post(buildUrl(ORDER_SERVICE_URL, '/orders'), orderData);
+      await apiClient.get(buildUrl(ORDER_SERVICE_URL, '/orders/health'), { timeout: 65000 });
+    } catch {}
+  },
+  create: async (orderData) => {
+    const attemptCreate = async () =>
+      await apiClient.post(buildUrl(ORDER_SERVICE_URL, '/orders'), orderData);
+
+    try {
+      return await attemptCreate();
     } catch (err) {
+      const status = err.response?.status;
+      const isColdStartOrTransient =
+        status === 502 ||
+        status === 503 ||
+        status === 504 ||
+        err.code === 'ECONNABORTED' ||
+        err.code === 'ERR_NETWORK';
+
       if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !ORDER_SERVICE_URL) {
         const token = localStorage.getItem('token');
         try {
@@ -419,6 +447,11 @@ export const orderApi = {
             headers: token ? { Authorization: `Bearer ${token}` } : {}
           });
         } catch {}
+      }
+
+      if (isColdStartOrTransient) {
+        await new Promise((r) => setTimeout(r, 2000));
+        return await attemptCreate();
       }
       throw err;
     }
@@ -502,9 +535,24 @@ export const deliveryApi = {
   updateLocation: async (id, { lat, lng }) => {
     return await apiClient.patch(buildUrl(DELIVERY_SERVICE_URL, `/deliveries/${id}/location`), { lat, lng });
   },
-  // Lấy toàn bộ danh sách vận đơn
-  getAll: async () => {
-    return await apiClient.get(buildUrl(DELIVERY_SERVICE_URL, '/deliveries'));
+  // Kích hoạt mô phỏng tài xế tự giao cho 1 đơn đang chờ (POST /api/v1/deliveries/:id/simulate)
+  simulateDelivery: async (id, options = {}) => {
+    return await apiClient.post(buildUrl(DELIVERY_SERVICE_URL, `/deliveries/${id}/simulate`), options);
+  },
+  // Xóa / Dọn vận đơn bị kẹt hoặc đơn cũ (DELETE /api/v1/deliveries/:id - Admin Only)
+  deleteDelivery: async (id) => {
+    return await apiClient.delete(buildUrl(DELIVERY_SERVICE_URL, `/deliveries/${id}`));
+  },
+  // Đọc / Bật-Tắt chế độ Tài xế tự động mô phỏng toàn cục (GET/PUT /api/v1/deliveries/auto-simulation)
+  getAutoSimulation: async () => {
+    return await apiClient.get(buildUrl(DELIVERY_SERVICE_URL, '/deliveries/auto-simulation'));
+  },
+  setAutoSimulation: async (enabled) => {
+    return await apiClient.put(buildUrl(DELIVERY_SERVICE_URL, '/deliveries/auto-simulation'), { enabled: Boolean(enabled) });
+  },
+  // Lấy toàn bộ danh sách vận đơn (hỗ trợ phân trang & lọc status)
+  getAll: async (params = {}) => {
+    return await apiClient.get(buildUrl(DELIVERY_SERVICE_URL, '/deliveries'), { params });
   },
   // Tính cước phí giao hàng động (Dynamic Surge Pricing theo giờ & thời tiết)
   getShippingFee: async ({ distanceKm, lat, lng, mockParams = {} }) => {
@@ -533,6 +581,11 @@ export const deliveryApi = {
 // 5. Payment Service Endpoints (Port 3003 Local Fallback)
 // -----------------------------------------------------------------------------
 export const paymentApi = {
+  warmup: async () => {
+    try {
+      await apiClient.get(buildUrl(PAYMENT_SERVICE_URL, '/payments/health'), { timeout: 65000 });
+    } catch {}
+  },
   createVNPayUrl: async ({ orderId, amount, orderInfo, bankCode }) => {
     try {
       return await apiClient.post(buildUrl(PAYMENT_SERVICE_URL, '/payments/create-vnpay-url'), {
@@ -544,12 +597,19 @@ export const paymentApi = {
     } catch (err) {
       if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !PAYMENT_SERVICE_URL) {
         try {
-          return await axios.post('http://localhost:3003/api/v1/payments/create-vnpay-url', {
-            orderId,
-            amount,
-            orderInfo,
-            bankCode
-          });
+          const token = localStorage.getItem('token');
+          return await axios.post(
+            'http://localhost:3003/api/v1/payments/create-vnpay-url',
+            {
+              orderId,
+              amount,
+              orderInfo,
+              bankCode
+            },
+            {
+              headers: token ? { Authorization: `Bearer ${token}` } : {}
+            }
+          );
         } catch {}
       }
       throw err;
@@ -630,84 +690,6 @@ export const storeApi = {
   updateToppingGroups: async (tgData) => {
     return await apiClient.put(buildUrl(RESTAURANT_SERVICE_URL, '/stores/my-store/toppings'), tgData);
   },
-  updateStaff: async (staffData) => {
-    return await apiClient.put(buildUrl(RESTAURANT_SERVICE_URL, '/stores/my-store/staff'), staffData);
-  },
-  lookupStaffUser: async (phone) => {
-    try {
-      return await apiClient.get(buildUrl(RESTAURANT_SERVICE_URL, `/stores/my-store/staff/lookup?phone=${encodeURIComponent(phone)}`));
-    } catch (err) {
-      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
-        const token = localStorage.getItem('token');
-        try {
-          return await axios.get(`http://localhost:3001/api/v1/stores/my-store/staff/lookup?phone=${encodeURIComponent(phone)}`, {
-            headers: token ? { Authorization: `Bearer ${token}` } : {}
-          });
-        } catch {}
-      }
-      throw err;
-    }
-  },
-  inviteStaff: async (data) => {
-    try {
-      return await apiClient.post(buildUrl(RESTAURANT_SERVICE_URL, '/stores/my-store/staff/invite'), data);
-    } catch (err) {
-      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
-        const token = localStorage.getItem('token');
-        try {
-          return await axios.post('http://localhost:3001/api/v1/stores/my-store/staff/invite', data, {
-            headers: token ? { Authorization: `Bearer ${token}` } : {}
-          });
-        } catch {}
-      }
-      throw err;
-    }
-  },
-  deleteStaff: async (staffId) => {
-    try {
-      return await apiClient.delete(buildUrl(RESTAURANT_SERVICE_URL, `/stores/my-store/staff/${staffId}`));
-    } catch (err) {
-      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
-        const token = localStorage.getItem('token');
-        try {
-          return await axios.delete(`http://localhost:3001/api/v1/stores/my-store/staff/${staffId}`, {
-            headers: token ? { Authorization: `Bearer ${token}` } : {}
-          });
-        } catch {}
-      }
-      throw err;
-    }
-  },
-  getMyStaffInvitations: async () => {
-    try {
-      return await apiClient.get(buildUrl(RESTAURANT_SERVICE_URL, '/stores/staff/my-invitations'));
-    } catch (err) {
-      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
-        const token = localStorage.getItem('token');
-        try {
-          return await axios.get('http://localhost:3001/api/v1/stores/staff/my-invitations', {
-            headers: token ? { Authorization: `Bearer ${token}` } : {}
-          });
-        } catch {}
-      }
-      throw err;
-    }
-  },
-  respondStaffInvitation: async (data) => {
-    try {
-      return await apiClient.post(buildUrl(RESTAURANT_SERVICE_URL, '/stores/staff/respond-invitation'), data);
-    } catch (err) {
-      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
-        const token = localStorage.getItem('token');
-        try {
-          return await axios.post('http://localhost:3001/api/v1/stores/staff/respond-invitation', data, {
-            headers: token ? { Authorization: `Bearer ${token}` } : {}
-          });
-        } catch {}
-      }
-      throw err;
-    }
-  },
   manageWallet: async (walletData) => {
     return await apiClient.post(buildUrl(RESTAURANT_SERVICE_URL, '/stores/my-store/wallet'), walletData);
   },
@@ -748,6 +730,7 @@ export const storeApi = {
 // 7. Voucher Service Endpoints (FoodFast Style & Redis Concurrency Control)
 // -----------------------------------------------------------------------------
 export const voucherApi = {
+  // 7. Voucher Preview (không trừ lượt dùng trước khi đặt hàng) & Apply
   preview: async ({ voucher_code, cart_total, store_id }) => {
     try {
       return await apiClient.post(buildUrl(RESTAURANT_SERVICE_URL, '/vouchers/preview'), {
@@ -757,8 +740,8 @@ export const voucherApi = {
       });
     } catch (err) {
       if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
-        const token = localStorage.getItem('token');
         try {
+          const token = localStorage.getItem('token');
           return await axios.post(
             'http://localhost:3001/api/v1/vouchers/preview',
             { voucher_code, cart_total, store_id },
@@ -800,14 +783,15 @@ export const voucherApi = {
       return res;
     } catch (err) {
       if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
-        const token = localStorage.getItem('token');
         try {
-          return await axios.get('http://localhost:3001/api/v1/vouchers', {
-            params: { store_id },
-            headers: token ? { Authorization: `Bearer ${token}` } : {}
-          });
+          return await axios.get('http://localhost:3001/api/v1/vouchers', { params: { store_id } });
         } catch {}
       }
+      try {
+        return await axios.get('https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/vouchers', {
+          params: { store_id }
+        });
+      } catch {}
       throw err;
     }
   },
@@ -824,6 +808,9 @@ export const voucherApi = {
           return await axios.get('http://localhost:3001/api/v1/vouchers/banners');
         } catch {}
       }
+      try {
+        return await axios.get('https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/vouchers/banners');
+      } catch {}
       throw err;
     }
   },
@@ -910,8 +897,19 @@ export const adminApi = {
   updateUser: async (id, userData) => {
     return await apiClient.put(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}`), userData);
   },
-  deleteUser: async (id) => {
-    return await apiClient.delete(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}`));
+  deleteUser: async (id, { permanent = false } = {}) => {
+    return await apiClient.delete(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}`), {
+      params: permanent ? { permanent: 'true' } : undefined
+    });
+  },
+  restoreUser: async (id) => {
+    return await apiClient.post(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}/restore`));
+  },
+  lockUser: async (id, payload) => {
+    return await apiClient.post(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}/lock`), payload);
+  },
+  unlockUser: async (id) => {
+    return await apiClient.post(buildUrl(AUTH_SERVICE_URL, `/auth/admin/users/${id}/unlock`));
   },
   changePassword: async ({ oldPassword, newPassword }) => {
     return await apiClient.put(buildUrl(AUTH_SERVICE_URL, '/auth/admin/change-password'), { oldPassword, newPassword });
@@ -970,6 +968,13 @@ export const adminApi = {
           return await axios.get('http://localhost:3001/api/v1/admin/vouchers', { params });
         } catch {}
       }
+      try {
+        const token = localStorage.getItem('token');
+        return await axios.get('https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/admin/vouchers', {
+          params,
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+      } catch {}
       throw err;
     }
   },
@@ -988,6 +993,12 @@ export const adminApi = {
           });
         } catch {}
       }
+      try {
+        const token = localStorage.getItem('token');
+        return await axios.post('https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/admin/vouchers', voucherData, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+      } catch {}
       throw err;
     }
   },
@@ -1006,6 +1017,12 @@ export const adminApi = {
           });
         } catch {}
       }
+      try {
+        const token = localStorage.getItem('token');
+        return await axios.put(`https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/admin/vouchers/${id}`, voucherData, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+      } catch {}
       throw err;
     }
   },
@@ -1024,6 +1041,12 @@ export const adminApi = {
           });
         } catch {}
       }
+      try {
+        const token = localStorage.getItem('token');
+        return await axios.patch(`https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/admin/vouchers/${id}/toggle`, {}, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+      } catch {}
       throw err;
     }
   },
@@ -1042,6 +1065,12 @@ export const adminApi = {
           });
         } catch {}
       }
+      try {
+        const token = localStorage.getItem('token');
+        return await axios.delete(`https://food-delivery-restaurant-service-cdna.onrender.com/api/v1/admin/vouchers/${id}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+      } catch {}
       throw err;
     }
   },
@@ -1080,13 +1109,6 @@ export const buildStreamUrl = (service, path, queryParams = {}) => {
       url.searchParams.set(k, String(v));
     }
   });
-
-  if (typeof window !== 'undefined') {
-    const token = localStorage.getItem('token');
-    if (token && !url.searchParams.has('token')) {
-      url.searchParams.set('token', token);
-    }
-  }
 
   return url.toString();
 };
@@ -1319,6 +1341,25 @@ export const groupOrderApi = {
         const token = localStorage.getItem('token');
         try {
           return await axios.post(`http://localhost:3002/api/v1/orders/group-order/${roomCode}/checkout`, payload, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {}
+          });
+        } catch {}
+      }
+      throw err;
+    }
+  }
+};
+
+export const assistantApi = {
+  chat: async ({ message, history = [], currentPath = '/' }) => {
+    const payload = { message, history, currentPath };
+    try {
+      return await apiClient.post(buildUrl(RESTAURANT_SERVICE_URL, '/restaurants/ai/chat'), payload);
+    } catch (err) {
+      if (isLocalhost && (err.code === 'ERR_NETWORK' || !err.response) && !RESTAURANT_SERVICE_URL) {
+        const token = localStorage.getItem('token');
+        try {
+          return await axios.post('http://localhost:3001/api/v1/restaurants/ai/chat', payload, {
             headers: token ? { Authorization: `Bearer ${token}` } : {}
           });
         } catch {}

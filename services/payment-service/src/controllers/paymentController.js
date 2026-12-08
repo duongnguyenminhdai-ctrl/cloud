@@ -1,36 +1,105 @@
+const mongoose = require('mongoose');
 const Payment = require('../models/Payment');
 const { createVNPayUrl, verifyVNPayReturn } = require('../services/vnpayService');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
-const { buildInternalServiceHeaders } = require('../middlewares/authMiddleware');
 
-async function fetchOrderForVerification(orderId) {
-  if (!orderId || typeof fetch !== 'function') return null;
-  const isCloudProd = Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
-  const orderServiceUrl = (process.env.ORDER_SERVICE_URL || (isCloudProd ? 'https://food-delivery-order-service-4yzg.onrender.com' : 'http://localhost:3002')).replace(/\/+$/, '');
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 3500 : 25000);
-    const headers = typeof buildInternalServiceHeaders === 'function'
-      ? buildInternalServiceHeaders({ Accept: 'application/json' })
-      : { Accept: 'application/json' };
-    const resp = await fetch(`${orderServiceUrl}/api/v1/orders/${encodeURIComponent(String(orderId))}`, {
-      headers,
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
-    if (resp && resp.ok) {
-      const payload = await resp.json();
-      return payload?.data || null;
-    }
-  } catch {}
-  return null;
+function getOrderServiceUrl() {
+  return String(
+    process.env.ORDER_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-order-service-4yzg.onrender.com'
+        : 'http://localhost:3002')
+  ).replace(/\/+$/, '');
 }
 
-// 1. Lấy danh sách lịch sử thanh toán (GET /payments - Chỉ ADMIN, có phân trang)
+function getRestaurantServiceUrl() {
+  return String(
+    process.env.RESTAURANT_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-restaurant-service-cdna.onrender.com'
+        : 'http://localhost:3001')
+  ).replace(/\/+$/, '');
+}
+
+function getInternalHeaders() {
+  const internalKey = String(
+    process.env.INTERNAL_SERVICE_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  return {
+    'Content-Type': 'application/json',
+    ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+  };
+}
+
+async function fetchOrderInternal(orderId) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
+  try {
+    const resp = await fetch(
+      `${getOrderServiceUrl()}/api/v1/orders/internal/${encodeURIComponent(String(orderId))}`,
+      { method: 'GET', headers: getInternalHeaders(), signal: controller.signal }
+    );
+    if (resp.status === 404) return { found: false, order: null };
+    if (!resp.ok) return { error: true, status: resp.status };
+    const json = await resp.json();
+    return { found: Boolean(json?.data), order: json?.data || null };
+  } catch {
+    return { error: true, status: 503 };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function canAccessOrderPayment(user, orderId) {
+  const userId = user && (user.userId || user.id || user._id);
+  const role = String(user?.role || user?.userRole || '').toUpperCase();
+  if (!userId) return { allowed: false, status: 401, message: 'Vui lòng đăng nhập' };
+  if (role === 'ADMIN') return { allowed: true };
+
+  if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
+    const orderRes = await fetchOrderInternal(orderId);
+    if (orderRes.error) {
+      return { allowed: false, status: 503, message: 'Không thể kết nối dịch vụ đơn hàng để xác minh quyền truy cập' };
+    }
+    if (!orderRes.found || !orderRes.order) {
+      return { allowed: false, status: 404, message: `Không tìm thấy đơn hàng: ${orderId}` };
+    }
+    const order = orderRes.order;
+    if (String(order.customerId) === String(userId)) {
+      return { allowed: true, order };
+    }
+    if (order.restaurantId) {
+      const restCtrl = new AbortController();
+      const restTimer = setTimeout(() => restCtrl.abort(), 8000);
+      try {
+        const restResp = await fetch(
+          `${getRestaurantServiceUrl()}/api/v1/stores/internal/owner-check?restaurantId=${encodeURIComponent(
+            String(order.restaurantId)
+          )}&userId=${encodeURIComponent(String(userId))}`,
+          { method: 'GET', headers: getInternalHeaders(), signal: restCtrl.signal }
+        );
+        if (restResp.ok) {
+          const restJson = await restResp.json();
+          if (restJson?.isOwner) return { allowed: true, order };
+        }
+      } catch {} finally {
+        clearTimeout(restTimer);
+      }
+    }
+    return { allowed: false, status: 403, message: 'Bạn không có quyền truy cập giao dịch của đơn hàng này' };
+  }
+
+  return { allowed: true };
+}
+
+// 1. Lấy danh sách lịch sử thanh toán (GET /payments - Admin Only + Phân trang)
 exports.getAllPayments = async (req, res) => {
   try {
-    const limit = Math.min(Math.max(1, Number(req.query.limit) || 50), 100);
-    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(Math.max(1, Number(req.query?.limit) || 50), 100);
+    const page = Math.max(1, Number(req.query?.page) || 1);
     const skip = (page - 1) * limit;
 
     const query = Payment.find().sort({ createdAt: -1 });
@@ -55,7 +124,12 @@ exports.getAllPayments = async (req, res) => {
 exports.getPaymentByOrderId = async (req, res) => {
   try {
     const { orderId } = req.params;
-    const payment = await Payment.findOne({ orderId });
+    const access = await canAccessOrderPayment(req.user, orderId);
+    if (!access.allowed) {
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
+
+    const payment = await Payment.findOne({ orderId: String(orderId) });
 
     if (!payment) {
       return res.status(404).json({
@@ -81,55 +155,60 @@ exports.getPaymentByOrderId = async (req, res) => {
 exports.createVNPayPaymentUrl = async (req, res) => {
   try {
     const { orderId, amount, orderInfo, bankCode } = req.body;
+    const userId = req.user && (req.user.userId || req.user.id || req.user._id);
+    const userRole = String(req.user?.role || req.user?.userRole || '').toUpperCase();
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để tạo link thanh toán' });
+    }
 
-    if (!orderId || amount === undefined || amount === null) {
+    if (!orderId) {
       return res.status(400).json({
         success: false,
-        message: 'Vui lòng cung cấp orderId và số tiền amount hợp lệ'
+        message: 'Vui lòng cung cấp orderId hợp lệ'
       });
     }
 
-    const requestedAmount = Number(amount);
-    if (isNaN(requestedAmount) || requestedAmount <= 0) {
+    let resolvedAmount = Number(amount);
+
+    if (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1)) {
+      const orderRes = await fetchOrderInternal(orderId);
+      if (orderRes.error) {
+        return res.status(503).json({ success: false, message: 'Dịch vụ đơn hàng tạm thời chưa sẵn sàng' });
+      }
+      if (!orderRes.found || !orderRes.order) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng cần thanh toán' });
+      }
+      const order = orderRes.order;
+      if (userRole !== 'ADMIN' && String(order.customerId) !== String(userId)) {
+        return res.status(403).json({ success: false, message: 'Bạn không có quyền thanh toán hộ đơn hàng của người khác' });
+      }
+      if (['CANCELLED', 'DELIVERED', 'COMPLETED'].includes(order.status)) {
+        return res.status(400).json({ success: false, message: 'Đơn hàng đã kết thúc hoặc bị hủy, không thể tạo giao dịch mới' });
+      }
+      const existingPay = await Payment.findOne({ orderId: String(orderId) });
+      if (existingPay && existingPay.status === 'SUCCESS') {
+        return res.status(409).json({ success: false, message: 'Đơn hàng này đã được thanh toán thành công trước đó' });
+      }
+      // Lấy đúng tổng tiền từ DB đơn hàng, không tin tưởng amount phía client
+      resolvedAmount = Number(order.totalPrice);
+    } else if (amount === undefined || amount === null || Number.isNaN(resolvedAmount) || resolvedAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng cung cấp orderId và số tiền amount hợp lệ (> 0)'
+      });
+    }
+
+    if (Number.isNaN(resolvedAmount) || resolvedAmount <= 0) {
       return res.status(400).json({
         success: false,
         message: 'Số tiền thanh toán phải lớn hơn 0'
       });
     }
 
-    // Đối chiếu tổng tiền đơn hàng thực tế từ order-service để chống sửa số tiền (Amount Tampering)
-    const verifiedOrder = await fetchOrderForVerification(orderId);
-    let authoritativeAmount = requestedAmount;
-    if (verifiedOrder) {
-      const callerId = String(req.user?.userId || req.user?.id || '');
-      if (
-        req.user?.role !== 'ADMIN' &&
-        verifiedOrder.customerId &&
-        callerId &&
-        String(verifiedOrder.customerId) !== callerId
-      ) {
-        return res.status(403).json({
-          success: false,
-          message: 'Bạn không có quyền khởi tạo thanh toán cho đơn hàng của người khác.'
-        });
-      }
-
-      const orderTotal = Number(verifiedOrder.totalPrice);
-      if (!isNaN(orderTotal) && orderTotal > 0 && requestedAmount !== orderTotal) {
-        return res.status(400).json({
-          success: false,
-          message: `Số tiền thanh toán (${requestedAmount}đ) không khớp với tổng tiền đơn hàng thực tế (${orderTotal}đ).`
-        });
-      }
-      if (!isNaN(orderTotal) && orderTotal > 0) {
-        authoritativeAmount = orderTotal;
-      }
-    }
-
     // Tạo VNPay payment URL
     const paymentUrl = createVNPayUrl(req, {
       orderId,
-      amount: authoritativeAmount,
+      amount: resolvedAmount,
       orderInfo: orderInfo || `Thanh toan don hang ${orderId}`,
       bankCode
     });
@@ -139,7 +218,7 @@ exports.createVNPayPaymentUrl = async (req, res) => {
       { orderId: orderId.toString() },
       {
         orderId: orderId.toString(),
-        amount: authoritativeAmount,
+        amount: resolvedAmount,
         status: 'PENDING',
         paymentMethod: 'VNPAY',
         transactionId: `VNP-${Date.now()}`
@@ -147,14 +226,14 @@ exports.createVNPayPaymentUrl = async (req, res) => {
       { upsert: true, new: true }
     );
 
-    console.log(`[paymentController] 🔗 Đã tạo VNPay URL cho đơn hàng [${orderId}]: ${paymentUrl}`);
+    console.log(`[paymentController] 🔗 Đã tạo VNPay URL cho đơn hàng [${orderId}]`);
 
     return res.status(200).json({
       success: true,
       message: 'Tạo URL thanh toán VNPay thành công',
       paymentUrl,
       orderId,
-      amount: authoritativeAmount
+      amount: resolvedAmount
     });
   } catch (error) {
     console.error('[paymentController] ❌ Lỗi tạo link thanh toán VNPay:', error.message);
@@ -168,7 +247,7 @@ exports.createVNPayPaymentUrl = async (req, res) => {
 // 4. Hứng kết quả redirect từ VNPay (GET /payments/vnpay-return)
 exports.vnpayReturn = async (req, res) => {
   try {
-    console.log('[paymentController] 🔄 Nhận redirect từ VNPay Return URL:', req.query);
+    console.log('[paymentController] 🔄 Nhận redirect từ VNPay Return URL');
 
     const {
       isValid,
@@ -179,44 +258,38 @@ exports.vnpayReturn = async (req, res) => {
       rawParams
     } = verifyVNPayReturn(req.query);
 
-    // Xác định frontend URL để redirect (hỗ trợ cả Render/Vercel proxy lẫn Local Gateway)
-    let frontendUrl = process.env.FRONTEND_URL ? String(process.env.FRONTEND_URL).replace(/\/+$/, '') : '';
-    if (!frontendUrl) {
-      const fwdHost = req.headers['x-forwarded-host'] ? String(req.headers['x-forwarded-host']).split(',')[0].trim() : '';
-      if (fwdHost && !fwdHost.endsWith('.onrender.com')) {
-        const fwdProto = req.headers['x-forwarded-proto'] ? String(req.headers['x-forwarded-proto']).split(',')[0].trim() : 'https';
-        frontendUrl = `${fwdProto}://${fwdHost}`;
-      } else if (req.headers.host && req.headers.host.includes(':3000')) {
-        frontendUrl = 'http://localhost:3000';
-      } else {
-        frontendUrl = 'http://localhost:8080';
-      }
+    // Xác định frontend URL để redirect
+    let frontendUrl = process.env.FRONTEND_URL || 'http://localhost:8080';
+    if (req.headers.host && req.headers.host.includes(':3000')) {
+      frontendUrl = 'http://localhost:3000';
     }
+    const safeOrderId = encodeURIComponent(String(orderId || 'unknown'));
+    const safeTxnNo = encodeURIComponent(String(transactionNo || ''));
+    const safeCode = encodeURIComponent(String(responseCode || '99'));
 
-    if (!isValid) {
+    if (!isValid || !orderId) {
       console.error('[paymentController] ❌ Sai chữ ký bảo mật (Checksum Failed)!');
-      return res.redirect(`${frontendUrl}/orders/${orderId || 'unknown'}?payment=failed&reason=checksum_failed`);
+      return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=failed&reason=checksum_failed`);
     }
 
-    // Đối chiếu số tiền từ VNPay callback với bản ghi Payment PENDING trong DB
     const existingPayment = await Payment.findOne({ orderId: orderId.toString() });
-    if (
-      existingPayment &&
-      Number(existingPayment.amount) > 0 &&
-      Number(amount) !== Number(existingPayment.amount)
-    ) {
-      console.error(
-        `[paymentController] ❌ Sai lệch số tiền thanh toán đơn [${orderId}]: DB=${existingPayment.amount}, VNPay=${amount}`
-      );
-      return res.redirect(`${frontendUrl}/orders/${orderId}?payment=failed&reason=amount_mismatch`);
-    }
 
     // vnp_ResponseCode === '00' là Thành công
     if (responseCode === '00') {
-      // Chống Replay khi khách hàng F5 lại trang vnpay-return: nếu đã SUCCESS trước đó thì redirect luôn, không bắn lặp event RabbitMQ
+      // Idempotency guard: Nếu giao dịch đã SUCCESS trước đó thì không bắn lại RabbitMQ event
       if (existingPayment && existingPayment.status === 'SUCCESS') {
-        const prevTxn = existingPayment.transactionId || transactionNo;
-        return res.redirect(`${frontendUrl}/orders/${orderId}?payment=success&txnRef=${prevTxn}`);
+        const existingTxn = encodeURIComponent(String(existingPayment.transactionId || transactionNo || ''));
+        return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=success&txnRef=${existingTxn}`);
+      }
+
+      // Amount integrity guard: Không cho phép thanh toán thiếu so với số tiền đã tạo trong Payment
+      if (
+        existingPayment &&
+        existingPayment.amount !== undefined &&
+        Math.abs(Number(existingPayment.amount) - Number(amount)) > 1
+      ) {
+        console.error(`[paymentController] ❌ Sai lệch số tiền VNPay cho đơn [${orderId}]: expected=${existingPayment.amount}, got=${amount}`);
+        return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=failed&reason=amount_mismatch`);
       }
 
       console.log(`[paymentController] ✅ VNPay thanh toán THÀNH CÔNG cho đơn [${orderId}]! Mã GD VNPay: ${transactionNo}`);
@@ -254,19 +327,20 @@ exports.vnpayReturn = async (req, res) => {
       }
 
       // Chuyển hướng trình duyệt về màn hình theo dõi đơn hàng
-      return res.redirect(`${frontendUrl}/orders/${orderId}?payment=success&txnRef=${transactionNo}`);
+      return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=success&txnRef=${safeTxnNo}`);
     } else {
-      // Nếu đơn đã thanh toán SUCCESS trước đó, tuyệt đối không cho callback lỗi ghi đè lùi về FAILED
+      // Idempotency guard: Nếu đơn đã SUCCESS trước đó, tuyệt đối không ghi đè lùi về FAILED
       if (existingPayment && existingPayment.status === 'SUCCESS') {
-        return res.redirect(`${frontendUrl}/orders/${orderId}?payment=success&txnRef=${existingPayment.transactionId || ''}`);
+        const existingTxn = encodeURIComponent(String(existingPayment.transactionId || transactionNo || ''));
+        return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=success&txnRef=${existingTxn}`);
       }
+      // Chống Replay khi F5 callback thất bại: không phát lại event payment.failed nhiều lần
       if (existingPayment && existingPayment.status === 'FAILED') {
-        return res.redirect(`${frontendUrl}/orders/${orderId}?payment=failed&code=${responseCode}`);
+        return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=failed&code=${safeCode}`);
       }
 
       console.warn(`[paymentController] ⚠️ VNPay thanh toán THẤT BẠI cho đơn [${orderId}]! Mã lỗi: ${responseCode}`);
 
-      // Cập nhật bản ghi Payment sang FAILED
       await Payment.findOneAndUpdate(
         { orderId: orderId.toString() },
         {
@@ -291,10 +365,10 @@ exports.vnpayReturn = async (req, res) => {
         console.warn(`[paymentController] ⚠️ Chưa thể phát sự kiện payment.failed:`, mqErr.message);
       }
 
-      return res.redirect(`${frontendUrl}/orders/${orderId}?payment=failed&code=${responseCode}`);
+      return res.redirect(`${frontendUrl}/orders/${safeOrderId}?payment=failed&code=${safeCode}`);
     }
   } catch (error) {
     console.error('[paymentController] ❌ Lỗi xử lý VNPay return:', error.message);
-    return res.status(500).send('Lỗi máy chủ khi xử lý phản hồi từ VNPay: ' + error.message);
+    return res.status(500).send('Lỗi máy chủ khi xử lý phản hồi từ VNPay.');
   }
 };

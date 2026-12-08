@@ -5,11 +5,11 @@ const voucherController = require('../controllers/voucherController');
 const recommendationController = require('../controllers/recommendationController');
 const reviewController = require('../controllers/reviewController');
 const uploadController = require('../controllers/uploadController');
+const aiAssistantController = require('../controllers/aiAssistantController');
 const rouletteRoutes = require('./rouletteRoutes');
-const { verifyToken, requireAdmin, optionalAuth } = require('../middlewares/authMiddleware');
-const safeOptionalAuth = optionalAuth || ((_req, _res, next) => next());
+const { verifyToken, optionalAuth, requireAdmin, verifyInternalService } = require('../middlewares/authMiddleware');
 
-// 0. Cloudinary Media Upload API (Yêu cầu xác thực JWT)
+// 0. Cloudinary Media Upload API (Bắt buộc đăng nhập)
 router.post(
   ['/upload', '/stores/upload', '/restaurants/upload', '/api/v1/upload', '/api/v1/restaurants/upload'],
   verifyToken,
@@ -90,44 +90,7 @@ router.put(
   restaurantController.manageToppingGroups
 );
 
-// 1.5 Quản lý Nhân viên của Quán (Module 4 - Người dùng thật & Xác nhận gia nhập)
-router.get(
-  ['/my-store/staff/lookup', '/stores/my-store/staff/lookup', '/api/v1/stores/my-store/staff/lookup'],
-  verifyToken,
-  restaurantController.lookupStaffUser
-);
-
-router.post(
-  ['/my-store/staff/invite', '/stores/my-store/staff/invite', '/api/v1/stores/my-store/staff/invite'],
-  verifyToken,
-  restaurantController.inviteStaff
-);
-
-router.delete(
-  ['/my-store/staff/:staffId', '/stores/my-store/staff/:staffId', '/api/v1/stores/my-store/staff/:staffId'],
-  verifyToken,
-  restaurantController.deleteStaff
-);
-
-router.get(
-  ['/staff/my-invitations', '/stores/staff/my-invitations', '/api/v1/stores/staff/my-invitations'],
-  verifyToken,
-  restaurantController.getMyStaffInvitations
-);
-
-router.post(
-  ['/staff/respond-invitation', '/stores/staff/respond-invitation', '/api/v1/stores/staff/respond-invitation'],
-  verifyToken,
-  restaurantController.respondStaffInvitation
-);
-
-router.put(
-  ['/my-store/staff', '/stores/my-store/staff', '/api/v1/stores/my-store/staff'],
-  verifyToken,
-  restaurantController.manageStaff
-);
-
-// 1.6 Quản lý Ví đối tác, Rút tiền thủ công & PIN bảo mật (Module 5)
+// 1.5 Quản lý Ví đối tác, Rút tiền thủ công & PIN bảo mật (Module 5)
 router.post(
   ['/my-store/wallet', '/stores/my-store/wallet'],
   verifyToken,
@@ -171,6 +134,38 @@ router.post(
   ['/my-store/sync-settlements', '/stores/my-store/sync-settlements'],
   verifyToken,
   restaurantController.syncMyStoreSettlements
+);
+
+// Nội bộ: Đồng bộ & Xóa nhà hàng / Tra cứu quán liên dịch vụ (Zero useDb)
+router.delete(
+  ['/internal/by-owner/:ownerId', '/stores/internal/by-owner/:ownerId', '/api/v1/stores/internal/by-owner/:ownerId'],
+  verifyInternalService,
+  restaurantController.internalDeleteStoresByOwner
+);
+router.post(
+  ['/internal/suspend-by-owner/:ownerId', '/stores/internal/suspend-by-owner/:ownerId', '/api/v1/stores/internal/suspend-by-owner/:ownerId'],
+  verifyInternalService,
+  restaurantController.internalSuspendStoresByOwner
+);
+router.post(
+  ['/internal/sync-owner/:ownerId', '/stores/internal/sync-owner/:ownerId', '/api/v1/stores/internal/sync-owner/:ownerId'],
+  verifyInternalService,
+  restaurantController.internalSyncOwnerDetails
+);
+router.get(
+  ['/internal/owner-check', '/stores/internal/owner-check', '/api/v1/stores/internal/owner-check'],
+  verifyInternalService,
+  restaurantController.internalCheckStoreOwner
+);
+router.post(
+  ['/internal/by-owners', '/stores/internal/by-owners', '/api/v1/stores/internal/by-owners'],
+  verifyInternalService,
+  restaurantController.internalGetStoresByOwners
+);
+router.get(
+  ['/internal/:id', '/stores/internal/:id', '/api/v1/stores/internal/:id'],
+  verifyInternalService,
+  restaurantController.internalGetStoreById
 );
 
 // -----------------------------------------------------------------------------
@@ -257,6 +252,7 @@ router.get(
 
 router.get(
   ['/stream', '/restaurants/stream', '/api/v1/restaurants/stream'],
+  optionalAuth,
   restaurantController.streamPublicStores
 );
 
@@ -285,17 +281,17 @@ router.get(
 );
 router.post(
   ['/vouchers/apply', '/api/v1/vouchers/apply', '/apply'],
-  safeOptionalAuth,
+  optionalAuth,
   voucherController.applyVoucher
 );
 router.get(
   ['/vouchers', '/api/v1/vouchers'],
-  safeOptionalAuth,
   voucherController.getVouchers
 );
 router.post(
   ['/vouchers', '/api/v1/vouchers'],
   verifyToken,
+  requireAdmin,
   voucherController.createVoucher
 );
 
@@ -332,14 +328,23 @@ router.use('/api/v1/restaurants/roulette', rouletteRoutes);
 router.use('/api/restaurants/roulette', rouletteRoutes);
 
 // -----------------------------------------------------------------------------
+// 5.2 Trợ lý AI Gemini riêng cho FoodFast
+// -----------------------------------------------------------------------------
+router.post(
+  ['/ai/chat', '/restaurants/ai/chat', '/api/v1/restaurants/ai/chat', '/stores/ai/chat', '/api/v1/stores/ai/chat'],
+  optionalAuth,
+  aiAssistantController.chatWithAssistant
+);
+
+// -----------------------------------------------------------------------------
 // 6. Khách hàng xem danh sách và chi tiết quán ăn (Public Endpoints)
 // -----------------------------------------------------------------------------
-router.get(['/favorites', '/restaurants/favorites', '/api/v1/restaurants/favorites'], safeOptionalAuth, restaurantController.getFavoriteRestaurants);
+router.get(['/favorites', '/restaurants/favorites', '/api/v1/restaurants/favorites'], verifyToken, restaurantController.getFavoriteRestaurants);
 router.post(['/:id/like', '/restaurants/:id/like', '/api/v1/restaurants/:id/like'], verifyToken, restaurantController.toggleRestaurantLike);
 
 router.get(['/', '/restaurants', '/api/restaurants', '/api/v1/restaurants'], restaurantController.getAllRestaurants);
 router.get(['/:id', '/restaurants/:id', '/api/restaurants/:id', '/api/v1/restaurants/:id'], restaurantController.getRestaurantById);
 router.post(['/', '/restaurants', '/api/restaurants', '/api/v1/restaurants'], verifyToken, requireAdmin, restaurantController.createRestaurant);
-router.put(['/:id', '/restaurants/:id', '/api/restaurants/:id', '/api/v1/restaurants/:id'], verifyToken, restaurantController.updateRestaurant);
+router.put(['/:id', '/restaurants/:id', '/api/restaurants/:id', '/api/v1/restaurants/:id'], verifyToken, requireAdmin, restaurantController.updateRestaurant);
 
 module.exports = router;

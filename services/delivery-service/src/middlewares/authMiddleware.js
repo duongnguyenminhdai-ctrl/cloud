@@ -1,29 +1,45 @@
 const crypto = require('crypto');
 
-const INSECURE_DEFAULT_JWT_SECRET = 'super_secret_jwt_key_123';
+const verifiedTokenCache = new Map();
+const VERIFIED_CACHE_TTL_MS = 15000;
 
-function resolveJwtSecret(env = process.env) {
-  const secret = env?.JWT_SECRET ? String(env.JWT_SECRET).trim() : '';
-  if (env?.NODE_ENV === 'production') {
-    if (!secret || secret === INSECURE_DEFAULT_JWT_SECRET) {
-      throw new Error('FATAL: JWT_SECRET phải được cấu hình bằng chuỗi bí mật mạnh trên môi trường production.');
-    }
-    return secret;
-  }
-  return secret || INSECURE_DEFAULT_JWT_SECRET;
+function getJwtSecret() {
+  const raw =
+    process.env.JWT_SECRET ||
+    (process.env.NODE_ENV === 'test' ? 'super_secret_jwt_key_123' : '');
+  return String(raw).trim();
 }
 
-const JWT_SECRET = resolveJwtSecret();
+function getAuthServiceUrl() {
+  return String(
+    process.env.AUTH_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        : 'http://localhost:3005')
+  ).replace(/\/+$/, '');
+}
 
-function verifyJwtToken(token, secret = resolveJwtSecret()) {
+function extractToken(req) {
+  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
+    return req.headers.authorization.split(' ')[1].trim();
+  }
+  if (req.headers['x-access-token']) {
+    return String(req.headers['x-access-token']).trim();
+  }
+  return null;
+}
+
+function verifyJwtToken(token, secret = getJwtSecret()) {
   try {
-    if (!token || typeof token !== 'string') return null;
+    if (!secret || !token || typeof token !== 'string') return null;
     const parts = token.split('.');
     if (parts.length !== 3) return null;
     const [headerB64, payloadB64, signatureB64] = parts;
+    const data = `${headerB64}.${payloadB64}`;
+
     const expectedSig = crypto
       .createHmac('sha256', secret)
-      .update(`${headerB64}.${payloadB64}`)
+      .update(data)
       .digest('base64url');
 
     const sigBuf = Buffer.from(signatureB64, 'utf-8');
@@ -42,98 +58,105 @@ function verifyJwtToken(token, secret = resolveJwtSecret()) {
   }
 }
 
-const verifyToken = (req, res, next) => {
-  let token = null;
-  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
-    token = req.headers.authorization.split(' ')[1];
-  } else if (req.headers['x-access-token']) {
-    token = req.headers['x-access-token'];
+/**
+ * Fallback xác thực token trực tiếp qua auth-service khi JWT_SECRET cục bộ chưa đồng bộ
+ * (an toàn 100%: auth-service kiểm tra chữ ký, hạn token, isActive và tokenVersion từ DB)
+ */
+async function verifyViaAuthService(token) {
+  if (process.env.NODE_ENV === 'test' || !token) return null;
+
+  const cacheKey = crypto.createHash('sha256').update(token).digest('hex');
+  const cached = verifiedTokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/verify`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      signal: controller.signal
+    });
+    if (!resp.ok) {
+      verifiedTokenCache.delete(cacheKey);
+      return null;
+    }
+    const data = await resp.json();
+    if (data && data.success && data.user) {
+      const normalizedUser = {
+        ...data.user,
+        userId: data.user.userId || data.user.id || data.user._id,
+        role: String(data.user.role || '').toUpperCase()
+      };
+      if (verifiedTokenCache.size > 500) {
+        verifiedTokenCache.clear();
+      }
+      verifiedTokenCache.set(cacheKey, {
+        user: normalizedUser,
+        expiresAt: Date.now() + VERIFIED_CACHE_TTL_MS
+      });
+      return normalizedUser;
+    }
+  } catch (err) {
+    console.warn('[delivery authMiddleware] ⚠️ Fallback auth-service verify lỗi:', err.message);
+  } finally {
+    clearTimeout(timeoutId);
+  }
+  return null;
+}
+
+const verifyToken = async (req, res, next) => {
+  const token = extractToken(req);
   if (!token) {
     return res.status(401).json({
       success: false,
       message: 'Không tìm thấy Token xác thực. Vui lòng đăng nhập.'
     });
   }
-
-  const decoded = verifyJwtToken(token);
+  let decoded = verifyJwtToken(token);
+  if (!decoded) {
+    decoded = await verifyViaAuthService(token);
+  }
   if (!decoded) {
     return res.status(401).json({
       success: false,
       message: 'Token không hợp lệ hoặc đã hết hạn.'
     });
   }
-
   req.user = decoded;
   next();
 };
 
-function signInternalServiceToken(secret = resolveJwtSecret()) {
-  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(
-    JSON.stringify({
-      userId: 'internal_service',
-      role: 'INTERNAL',
-      iss: 'foodfast-internal',
-      exp: Math.floor(Date.now() / 1000) + 60
-    })
-  ).toString('base64url');
-  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
-  return `${header}.${payload}.${sig}`;
-}
-
-function buildInternalServiceHeaders(extra = {}) {
-  const headers = { ...extra, 'x-internal-token': signInternalServiceToken() };
-  const secret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
-  if (secret) {
-    headers['x-internal-secret'] = secret;
+const requireAdmin = (req, res, next) => {
+  const role = String(req.user?.role || req.user?.userRole || '').toUpperCase();
+  if (!req.user || role !== 'ADMIN') {
+    return res.status(403).json({
+      success: false,
+      message: 'Chỉ Admin mới có quyền truy cập tài nguyên này.'
+    });
   }
-  return headers;
-}
+  next();
+};
 
-const verifyDriverOrInternal = (req, res, next) => {
-  const configuredSecret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
-  const providedSecret = req.headers['x-internal-secret'] ? String(req.headers['x-internal-secret']).trim() : '';
-
-  if (configuredSecret && providedSecret) {
-    const a = Buffer.from(configuredSecret, 'utf-8');
-    const b = Buffer.from(providedSecret, 'utf-8');
-    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-      req.isInternal = true;
-      req.user = { userId: 'internal_service', role: 'INTERNAL' };
-      return next();
-    }
+const requireDriverOrAdmin = (req, res, next) => {
+  const role = String(req.user?.role || req.user?.userRole || '').toUpperCase();
+  if (!req.user || !['DRIVER', 'ADMIN'].includes(role)) {
+    return res.status(403).json({
+      success: false,
+      message: 'Chỉ Tài xế (DRIVER) hoặc Admin mới có quyền thao tác đơn giao vận.'
+    });
   }
-
-  const internalToken = req.headers['x-internal-token'] ? String(req.headers['x-internal-token']).trim() : '';
-  if (internalToken) {
-    const decoded = verifyJwtToken(internalToken, resolveJwtSecret());
-    if (decoded && decoded.role === 'INTERNAL' && decoded.iss === 'foodfast-internal') {
-      req.isInternal = true;
-      req.user = decoded;
-      return next();
-    }
-  }
-
-  return verifyToken(req, res, () => {
-    const allowedRoles = ['DRIVER', 'ADMIN'];
-    if (!req.user || !allowedRoles.includes(req.user.role)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Quyền truy cập bị từ chối. Chỉ dành cho Tài xế (DRIVER) hoặc Quản trị viên (ADMIN).'
-      });
-    }
-    next();
-  });
+  next();
 };
 
 module.exports = {
   verifyToken,
-  verifyDriverOrInternal,
-  verifyJwtToken,
-  signInternalServiceToken,
-  buildInternalServiceHeaders,
-  resolveJwtSecret,
-  JWT_SECRET
+  requireAdmin,
+  requireDriverOrAdmin,
+  verifyJwtToken
 };

@@ -179,7 +179,7 @@ export default function Register() {
           : 'Bước 2/2: Đặt mật khẩu và xác nhận để hoàn tất'
       }
       sceneTitle="GIA NHẬP FOODFAST"
-      sceneDesc="Khám phá ẩm thực 9 miền & nhận 1.000 Xu FoodFast khi đặt đơn đầu tiên."
+      sceneDesc="Khám phá ẩm thực 3 miền & nhận 1.000 Xu FoodFast khi đặt đơn đầu tiên."
       passwordValue={step === 2 ? password : ''}
       passwordInputRef={passwordInputRef}
       passwordButtonRef={passwordButtonRef}

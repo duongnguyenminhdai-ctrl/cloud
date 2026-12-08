@@ -247,18 +247,18 @@ export default function AddressPickerModal({ isOpen, onClose, currentLocation, o
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm animate-fadeIn overflow-y-auto">
       {/* Khung Modal chính: h-[520px] max-h-[85vh] đảm bảo nút Done luôn nằm trong tầm mắt, không bị tràn màn hình */}
-      <div className="relative w-full max-w-xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col h-[520px] max-h-[85vh] my-auto">
+      <div className="relative w-full max-w-xl bg-white dark:bg-[#1e1a16] border border-gray-100 dark:border-[rgba(240,234,224,0.14)] rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col h-[520px] max-h-[85vh] my-auto text-[#2b2721] dark:text-[#ede6d8]">
         
         {/* =================================================================== */}
         {/* 1. HEADER (Cố định - flex-shrink-0) */}
         {/* =================================================================== */}
-        <div className="flex-shrink-0 px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between border-b border-gray-100 bg-white">
-          <h2 className="text-sm sm:text-base font-bold text-gray-900 tracking-tight">
+        <div className="flex-shrink-0 px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between border-b border-gray-100 dark:border-[rgba(240,234,224,0.12)] bg-white dark:bg-[#1e1a16]">
+          <h2 className="text-sm sm:text-base font-bold text-gray-900 dark:text-[#ede6d8] tracking-tight">
             Bạn muốn giao đến đâu?
           </h2>
           <button
             onClick={onClose}
-            className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors"
+            className="p-1.5 text-gray-400 dark:text-[#ede6d8]/60 hover:text-gray-700 dark:hover:text-[#ede6d8] hover:bg-gray-100 dark:hover:bg-[#2a241e] rounded-full transition-colors cursor-pointer"
             title="Đóng"
           >
             <X className="w-5 h-5" />
@@ -268,15 +268,15 @@ export default function AddressPickerModal({ isOpen, onClose, currentLocation, o
         {/* =================================================================== */}
         {/* 2. THANH TÌM KIẾM ĐỊA CHỈ (Cố định - flex-shrink-0) */}
         {/* =================================================================== */}
-        <div className="flex-shrink-0 p-3 bg-gray-50/80 border-b border-gray-100 relative z-30">
-          <div className="relative flex items-center bg-white rounded-xl border border-gray-200 shadow-sm focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-500/20 transition-all">
-            <Search className="w-4 h-4 text-gray-400 ml-3 shrink-0" />
+        <div className="flex-shrink-0 p-3 bg-gray-50/80 dark:bg-[#1a1714] border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)] relative z-30">
+          <div className="relative flex items-center bg-white dark:bg-[#24201b] rounded-xl border border-gray-200 dark:border-[rgba(240,234,224,0.16)] shadow-sm focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-500/20 transition-all">
+            <Search className="w-4 h-4 text-gray-400 dark:text-[#ede6d8]/50 ml-3 shrink-0" />
             <input
               type="text"
               value={searchQuery}
               onChange={handleSearchChange}
               placeholder="Nhập địa chỉ giao hàng (VD: 53 Đường 12, Đông Du...)"
-              className="w-full px-2.5 py-2 text-xs sm:text-sm text-gray-800 placeholder-gray-400 focus:outline-none bg-transparent"
+              className="w-full px-2.5 py-2 text-xs sm:text-sm text-gray-800 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-[#ede6d8]/40 focus:outline-none bg-transparent"
             />
             {isSearching && (
               <Loader2 className="w-4 h-4 text-orange-500 animate-spin mr-2 shrink-0" />
@@ -285,7 +285,7 @@ export default function AddressPickerModal({ isOpen, onClose, currentLocation, o
               type="button"
               onClick={handleUseCurrentGPS}
               disabled={gpsLoading}
-              className="mr-1.5 px-2 py-1 flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-orange-600 bg-orange-50 hover:bg-orange-100 rounded-lg transition-colors shrink-0"
+              className="mr-1.5 px-2 py-1 flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-orange-600 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/50 hover:bg-orange-100 dark:hover:bg-orange-950/80 rounded-lg transition-colors shrink-0 cursor-pointer"
               title="Định vị theo GPS hiện tại"
             >
               <Crosshair className={`w-3.5 h-3.5 ${gpsLoading ? 'animate-spin' : ''}`} />
@@ -295,18 +295,18 @@ export default function AddressPickerModal({ isOpen, onClose, currentLocation, o
 
           {/* Dropdown gợi ý tìm kiếm có số nhà, tên đường */}
           {searchResults.length > 0 && (
-            <div className="absolute left-3 right-3 top-[58px] bg-white rounded-xl shadow-2xl border border-gray-100 divide-y divide-gray-50 max-h-48 overflow-y-auto z-40 animate-fadeIn">
+            <div className="absolute left-3 right-3 top-[58px] bg-white dark:bg-[#24201b] rounded-xl shadow-2xl border border-gray-100 dark:border-[rgba(240,234,224,0.14)] divide-y divide-gray-50 dark:divide-[rgba(240,234,224,0.08)] max-h-48 overflow-y-auto z-40 animate-fadeIn">
               {searchResults.map((item, idx) => (
                 <button
                   key={idx}
                   type="button"
                   onClick={() => handleSelectSearchResult(item)}
-                  className="w-full text-left p-2.5 hover:bg-orange-50/70 transition-colors flex items-start gap-2"
+                  className="w-full text-left p-2.5 hover:bg-orange-50/70 dark:hover:bg-orange-950/35 transition-colors flex items-start gap-2 cursor-pointer"
                 >
                   <MapPin className="w-3.5 h-3.5 text-orange-500 shrink-0 mt-0.5" />
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-gray-900 truncate">{item.name}</p>
-                    <p className="text-[11px] text-gray-500 truncate">{item.address}</p>
+                    <p className="text-xs font-bold text-gray-900 dark:text-[#ede6d8] truncate">{item.name}</p>
+                    <p className="text-[11px] text-gray-500 dark:text-[#ede6d8]/65 truncate">{item.address}</p>
                   </div>
                 </button>
               ))}
@@ -367,28 +367,28 @@ export default function AddressPickerModal({ isOpen, onClose, currentLocation, o
         {/* =================================================================== */}
         {/* 4. FOOTER: CHI TIẾT ĐỊA CHỈ & NÚT DONE (Cố định - flex-shrink-0) */}
         {/* =================================================================== */}
-        <div className="flex-shrink-0 p-3 sm:p-3.5 bg-white border-t border-gray-100 shadow-[0_-4px_20px_rgba(0,0,0,0.06)] z-20 space-y-2">
+        <div className="flex-shrink-0 p-3 sm:p-3.5 bg-white dark:bg-[#1e1a16] border-t border-gray-100 dark:border-[rgba(240,234,224,0.12)] shadow-[0_-4px_20px_rgba(0,0,0,0.06)] z-20 space-y-2">
           {/* Hàng 1: Địa chỉ trên bản đồ */}
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-lg bg-orange-100 text-orange-600 flex items-center justify-center shrink-0">
+            <div className="w-6 h-6 rounded-lg bg-orange-100 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
               <MapPin className="w-3.5 h-3.5" />
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-xs sm:text-sm font-semibold text-gray-900 truncate" title={addressInfo.address}>
+              <p className="text-xs sm:text-sm font-semibold text-gray-900 dark:text-[#ede6d8] truncate" title={addressInfo.address}>
                 {addressInfo.address}
               </p>
             </div>
           </div>
 
           {/* Hàng 2: Ô nhập số nhà / tầng / căn hộ cụ thể (gọn gàng, không chiếm chỗ) */}
-          <div className="flex items-center gap-2 bg-gray-50 rounded-lg px-2.5 py-1 border border-gray-200 focus-within:border-orange-500 focus-within:bg-white text-xs">
-            <HomeIcon className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+          <div className="flex items-center gap-2 bg-gray-50 dark:bg-[#24201b] rounded-lg px-2.5 py-1 border border-gray-200 dark:border-[rgba(240,234,224,0.16)] focus-within:border-orange-500 focus-within:bg-white dark:focus-within:bg-[#1f1b17] text-xs">
+            <HomeIcon className="w-3.5 h-3.5 text-gray-400 dark:text-[#ede6d8]/50 shrink-0" />
             <input
               type="text"
               value={houseDetail}
               onChange={(e) => setHouseDetail(e.target.value)}
               placeholder="Chi tiết số nhà, số tầng, tòa nhà (tùy chọn)..."
-              className="w-full bg-transparent text-gray-800 placeholder-gray-400 focus:outline-none text-xs"
+              className="w-full bg-transparent text-gray-800 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-[#ede6d8]/40 focus:outline-none text-xs"
             />
           </div>
 

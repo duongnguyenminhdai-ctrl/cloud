@@ -285,8 +285,10 @@ describe('Group Order Management - "Lập kèo ăn trưa" (Requirement R3) - Uni
 
     // Chú ý: Member 2 (Huy IT) tham gia phòng nhưng CHƯA chọn món nào!
 
-    // 5. Kiểm tra bảng phân bổ chi phí (Bill Split Summary)
-    const inspectRes = await request(app).get(`/api/v1/orders/group-order/${roomCode}`);
+    // 5. Kiểm tra bảng phân bổ chi phí (Bill Split Summary) khi thành viên đã đăng nhập
+    const inspectRes = await request(app)
+      .get(`/api/v1/orders/group-order/${roomCode}`)
+      .set('Authorization', `Bearer ${hostToken}`);
     const summary = inspectRes.body.data.summary;
 
     // Tổng tiền món cả nhóm: 50.000 + 130.000 = 180.000đ

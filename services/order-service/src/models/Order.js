@@ -47,6 +47,15 @@ const orderSchema = new mongoose.Schema(
       type: String,
       default: 'VNPAY'
     },
+    paymentStatus: {
+      type: String,
+      enum: ['UNPAID', 'PAID', 'COD', 'FAILED', 'REFUND_PENDING', 'REFUNDED'],
+      default: 'UNPAID'
+    },
+    deliveryAddress: {
+      type: String,
+      default: ''
+    },
     driverNote: {
       type: String,
       default: ''
@@ -100,13 +109,42 @@ const orderSchema = new mongoose.Schema(
       type: String,
       default: null
     },
-    coinsRewarded: {
+    coinsRefunded: {
       type: Boolean,
       default: false
     },
-    coinsRewardAmount: {
-      type: Number,
-      default: 0
+    voucherRedeemed: {
+      type: Boolean,
+      default: false
+    },
+    voucherReleased: {
+      type: Boolean,
+      default: false
+    },
+    cancelReason: {
+      type: String,
+      default: ''
+    },
+    cancelledBy: {
+      type: String,
+      enum: ['CUSTOMER', 'MERCHANT', 'ADMIN', 'SYSTEM', null],
+      default: null
+    },
+    cancelledAt: {
+      type: Date,
+      default: null
+    },
+    confirmedAt: {
+      type: Date,
+      default: null
+    },
+    readyAt: {
+      type: Date,
+      default: null
+    },
+    deliveredAt: {
+      type: Date,
+      default: null
     },
     isGroupOrder: {
       type: Boolean,
@@ -120,17 +158,10 @@ const orderSchema = new mongoose.Schema(
       type: Object,
       default: null
     },
-    settlement: {
-      type: Object,
-      default: null
-    },
-    cancelReason: {
+    clientRequestId: {
       type: String,
-      default: ''
-    },
-    benefitsRefunded: {
-      type: Boolean,
-      default: false
+      default: null,
+      index: true
     }
   },
   {

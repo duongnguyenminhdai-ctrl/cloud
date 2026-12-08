@@ -1,27 +1,24 @@
 import React, { useState, useMemo } from 'react';
-import { X, Plus, Minus, Check } from 'lucide-react';
+import { X, Plus, Minus, Check, AlertCircle } from 'lucide-react';
 import { getDishCustomizationConfig } from '../utils/dishCustomization';
 import { getDishImageByName } from '../utils/menuImageSync';
 
-export default function DishCustomizationModal({ dish, isOpen, onClose, onConfirm }) {
-  if (!isOpen || !dish) return null;
-
-  const config = useMemo(() => getDishCustomizationConfig(dish), [dish]);
+function DishCustomizationInner({ dish, storeToppingGroups = [], onClose, onConfirm }) {
+  const config = useMemo(
+    () => getDishCustomizationConfig(dish, storeToppingGroups),
+    [dish, storeToppingGroups]
+  );
   const dishImage = dish.image || dish.imageUrl || getDishImageByName(dish.name);
   const optionGroups = config?.optionGroups || [];
 
-  // Trạng thái lưu trữ các lựa chọn của từng nhóm:
-  // - single select: object choice { id, name, price }
-  // - multi select: array of choice objects [{ id, name, price }]
   const [selectedMap, setSelectedMap] = useState(() => {
     const init = {};
     optionGroups.forEach((group) => {
       if (group.multiple) {
-        // Multi-select (vd: Topping)
-        init[group.id] = group.choices.filter((c) => c.isDefault);
+        init[group.id] = group.choices.filter((c) => c.isDefault).slice(0, group.maxChoices || 99);
       } else {
-        // Single-select (vd: Kích cỡ, Mức đường, Mức đá, Nước sốt)
-        const defaultChoice = group.choices.find((c) => c.isDefault) || (group.required ? group.choices[0] : null);
+        const defaultChoice =
+          group.choices.find((c) => c.isDefault) || (group.required ? group.choices[0] : null);
         init[group.id] = defaultChoice || null;
       }
     });
@@ -30,29 +27,37 @@ export default function DishCustomizationModal({ dish, isOpen, onClose, onConfir
 
   const [customerNote, setCustomerNote] = useState('');
   const [quantity, setQuantity] = useState(1);
+  const [expandDesc, setExpandDesc] = useState(false);
+  const [validationError, setValidationError] = useState('');
 
-  // Xử lý khi bấm vào 1 lựa chọn
   const handleChoiceClick = (group, choice) => {
+    setValidationError('');
     setSelectedMap((prev) => {
       if (group.multiple) {
         const currentList = Array.isArray(prev[group.id]) ? prev[group.id] : [];
         const exists = currentList.some((c) => c.id === choice.id);
-        const nextList = exists
-          ? currentList.filter((c) => c.id !== choice.id)
-          : [...currentList, choice];
-        return { ...prev, [group.id]: nextList };
-      } else {
-        // Single-select: Nếu không bắt buộc thì cho phép bấm lại để hủy chọn
-        const current = prev[group.id];
-        if (!group.required && current?.id === choice.id) {
-          return { ...prev, [group.id]: null };
+        if (exists) {
+          return { ...prev, [group.id]: currentList.filter((c) => c.id !== choice.id) };
         }
-        return { ...prev, [group.id]: choice };
+        const limit = Math.max(1, Number(group.maxChoices) || 99);
+        if (currentList.length >= limit) {
+          if (limit === 1) {
+            return { ...prev, [group.id]: [choice] };
+          }
+          setValidationError(`Nhóm "${group.name}" chỉ được chọn tối đa ${limit} mục.`);
+          return prev;
+        }
+        return { ...prev, [group.id]: [...currentList, choice] };
       }
+
+      const current = prev[group.id];
+      if (!group.required && current?.id === choice.id) {
+        return { ...prev, [group.id]: null };
+      }
+      return { ...prev, [group.id]: choice };
     });
   };
 
-  // Tính đơn giá 1 phần sau khi cộng các lựa chọn đã chọn
   const unitPrice = useMemo(() => {
     const base = Number(dish.price) || 0;
     let extra = 0;
@@ -60,7 +65,6 @@ export default function DishCustomizationModal({ dish, isOpen, onClose, onConfir
     optionGroups.forEach((group) => {
       const selected = selectedMap[group.id];
       if (!selected) return;
-
       if (Array.isArray(selected)) {
         selected.forEach((c) => {
           extra += Number(c.price || 0);
@@ -73,18 +77,31 @@ export default function DishCustomizationModal({ dish, isOpen, onClose, onConfir
     return base + extra;
   }, [dish.price, optionGroups, selectedMap]);
 
-  // Tổng tiền cho toàn bộ số lượng
   const totalPrice = unitPrice * quantity;
 
-  // Xác nhận thêm vào giỏ hàng
   const handleAddToCart = () => {
-    // Thu thập danh sách tóm tắt các lựa chọn đã chọn để hiển thị chi tiết trong đơn hàng
+    // Kiểm tra nhóm bắt buộc
+    for (const group of optionGroups) {
+      if (!group.required) continue;
+      const selected = selectedMap[group.id];
+      const count = Array.isArray(selected) ? selected.length : selected ? 1 : 0;
+      const minNeed = Math.max(1, Number(group.minChoices) || 1);
+      if (count < minNeed) {
+        setValidationError(`Vui lòng chọn ít nhất ${minNeed} mục ở nhóm "${group.name}".`);
+        return;
+      }
+    }
+
     const selectedOptionsSummary = [];
+    const selectedToppings = [];
+    const dynamicOptions = {};
     let detectedSize = null;
 
     optionGroups.forEach((group) => {
       const selected = selectedMap[group.id];
       if (!selected) return;
+      const gLower = group.name.toLowerCase();
+      const isSizeGroup = gLower.includes('size') || gLower.includes('kích cỡ');
 
       if (Array.isArray(selected)) {
         selected.forEach((c) => {
@@ -93,16 +110,42 @@ export default function DishCustomizationModal({ dish, isOpen, onClose, onConfir
             choiceName: c.name,
             price: Number(c.price || 0)
           });
+          selectedToppings.push({
+            id: c.id,
+            name: c.name,
+            price: Number(c.price || 0),
+            extraPrice: Number(c.price || 0),
+            groupName: group.name
+          });
         });
-      } else if (selected) {
-        if (group.name.toLowerCase().includes('size') || group.name.toLowerCase().includes('kích cỡ')) {
-          detectedSize = selected;
-        }
+      } else {
         selectedOptionsSummary.push({
           groupName: group.name,
           choiceName: selected.name,
           price: Number(selected.price || 0)
         });
+        if (isSizeGroup) {
+          detectedSize = selected;
+        } else {
+          if (gLower.includes('đường') || gLower.includes('ngọt')) {
+            dynamicOptions.sugar = selected.name;
+          } else if (gLower.includes('đá') || gLower.includes('lạnh')) {
+            dynamicOptions.ice = selected.name;
+          } else if (gLower.includes('cay')) {
+            dynamicOptions.spice = selected.name;
+          } else if (gLower.includes('sốt')) {
+            dynamicOptions.sauce = selected.name;
+          } else {
+            dynamicOptions[group.name] = selected.name;
+          }
+          selectedToppings.push({
+            id: selected.id,
+            name: selected.name,
+            price: Number(selected.price || 0),
+            extraPrice: Number(selected.price || 0),
+            groupName: group.name
+          });
+        }
       }
     });
 
@@ -120,10 +163,11 @@ export default function DishCustomizationModal({ dish, isOpen, onClose, onConfir
       quantity,
       image: dishImage,
       selectedSize: detectedSize,
+      selectedToppings,
+      options: dynamicOptions,
       selectedOptionsSummary,
       optionsMap: selectedMap,
       note: customerNote.trim(),
-      // Khóa định danh duy nhất trong giỏ hàng
       cartItemId: `${dish._id || dish.name}_${encodeURIComponent(signatureKey)}_${encodeURIComponent(customerNote.trim())}`
     };
 
@@ -132,68 +176,117 @@ export default function DishCustomizationModal({ dish, isOpen, onClose, onConfir
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs animate-fadeIn">
+    <div
+      className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs animate-fadeIn"
+      onClick={onClose}
+    >
       <div
         className="bg-white dark:bg-[#1e1b18] text-[#2b2721] dark:text-[#ede6d8] border border-gray-100 dark:border-[rgba(240,234,224,0.12)] w-full max-w-lg rounded-t-3xl sm:rounded-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-slideUp"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header món ăn */}
-        <div className="relative border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)] p-4 flex gap-3.5 bg-gray-50/50 dark:bg-[#25201a]/70">
-          <img
-            src={dishImage}
-            alt={dish.name}
-            className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover shrink-0 border border-gray-200/80 dark:border-[rgba(240,234,224,0.12)] shadow-xs"
-          />
-          <div className="flex-1 min-w-0 pr-6 space-y-1">
-            <h3 className="font-extrabold text-gray-900 dark:text-[#ede6d8] text-sm sm:text-base leading-snug line-clamp-2">
-              {dish.name}
-            </h3>
-            {dish.description && (
-              <p className="text-xs text-gray-500 dark:text-[#ede6d8]/60 line-clamp-2 leading-relaxed">
-                {dish.description}
-              </p>
-            )}
-            <p className="text-sm sm:text-base font-black text-[#EE4D2D]">
-              {(Number(dish.price) || 0).toLocaleString('vi-VN')} đ
-            </p>
-          </div>
-
+        {/* Top bar theo mẫu ShopeeFood */}
+        <div className="flex items-center justify-center relative px-4 py-3.5 border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)]">
+          <h3 className="font-extrabold text-sm sm:text-base text-gray-900 dark:text-[#ede6d8]">
+            Thêm món mới
+          </h3>
           <button
+            type="button"
             onClick={onClose}
-            className="absolute top-3 right-3 p-1.5 rounded-full bg-white/80 dark:bg-[#2a241e] hover:bg-gray-100 dark:hover:bg-[#342b23] text-gray-500 dark:text-[#ede6d8]/70 transition-colors shadow-xs cursor-pointer"
+            className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-[#342b23] text-gray-500 dark:text-[#ede6d8]/70 transition-colors cursor-pointer"
             title="Đóng"
           >
             <X className="w-5 h-5 stroke-[2.2]" />
           </button>
         </div>
 
+        {/* Header món ăn + Bộ chọn số lượng ngay bên phải giống Shopee */}
+        <div className="border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)] p-4 flex gap-3.5 bg-white dark:bg-[#1e1b18]">
+          <img
+            src={dishImage}
+            alt={dish.name}
+            className="w-20 h-20 sm:w-22 sm:h-22 rounded-xl object-cover shrink-0 border border-gray-200/80 dark:border-[rgba(240,234,224,0.12)] shadow-xs"
+          />
+          <div className="flex-1 min-w-0 flex flex-col justify-between">
+            <div className="space-y-1">
+              <h4 className="font-extrabold text-gray-900 dark:text-[#ede6d8] text-sm sm:text-base leading-snug line-clamp-2">
+                {dish.name}
+              </h4>
+              {dish.description && (
+                <div className="text-xs text-gray-500 dark:text-[#ede6d8]/60 leading-relaxed">
+                  <span className={expandDesc ? '' : 'line-clamp-2'}>{dish.description}</span>
+                  {dish.description.length > 75 && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandDesc((v) => !v)}
+                      className="ml-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
+                    >
+                      {expandDesc ? 'Thu gọn' : 'Hiển thị thêm'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <p className="text-base font-black text-[#EE4D2D]">
+                {(Number(dish.price) || 0).toLocaleString('vi-VN')}đ
+              </p>
+
+              {/* Bộ đếm số lượng kiểu Shopee */}
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                  disabled={quantity <= 1}
+                  className="w-7 h-7 rounded-md border border-[#EE4D2D]/40 text-[#EE4D2D] flex items-center justify-center hover:bg-orange-50 dark:hover:bg-orange-950/30 disabled:opacity-30 cursor-pointer transition-colors"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="w-6 text-center text-sm font-extrabold text-gray-900 dark:text-[#ede6d8]">
+                  {quantity}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => q + 1)}
+                  className="w-7 h-7 rounded-md bg-[#EE4D2D] hover:bg-[#d73211] text-white flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         {/* Nội dung các nhóm tùy chọn cuộn dọc */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
-          {/* Render từng nhóm tùy chọn do Quán thiết lập */}
+        <div className="flex-1 overflow-y-auto divide-y divide-gray-100 dark:divide-[rgba(240,234,224,0.08)]">
           {optionGroups.map((group) => {
             const isHorizontal = group.layout === 'HORIZONTAL';
             const selectedVal = selectedMap[group.id];
+            const ruleLabel = group.multiple
+              ? `Topping, tối đa ${group.maxChoices || group.choices.length}`
+              : group.required
+              ? 'Chọn 1'
+              : 'Tối đa 1';
 
             return (
-              <div key={group.id} className="space-y-2.5">
-                {/* Tiêu đề nhóm (Trường chính) */}
-                <div className="flex items-center justify-between">
-                  <span className="text-xs sm:text-sm font-bold text-gray-900 dark:text-[#ede6d8] flex items-center gap-1.5">
-                    <span>{group.name}</span>
-                    {group.required && (
-                      <span className="text-[10px] text-red-500 font-semibold bg-red-50 dark:bg-red-950/40 px-1.5 py-0.5 rounded">
-                        Bắt buộc
-                      </span>
-                    )}
+              <div key={group.id}>
+                {/* Header nhóm màu xám nhạt giống ShopeeFood */}
+                <div className="px-4 py-2.5 bg-gray-100/80 dark:bg-[#26211c] flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-semibold text-gray-600 dark:text-[#ede6d8]/75">
+                    {group.name}{' '}
+                    <span className="font-normal text-gray-500 dark:text-[#ede6d8]/55">
+                      ({ruleLabel})
+                    </span>
                   </span>
-                  <span className="text-xs text-gray-400 dark:text-[#ede6d8]/50">
-                    {group.multiple ? 'Chọn nhiều' : 'Chọn 1'}
-                  </span>
+                  {group.required && (
+                    <span className="text-[10px] text-[#EE4D2D] font-bold bg-orange-50 dark:bg-orange-950/40 px-2 py-0.5 rounded-full border border-[#EE4D2D]/20 shrink-0">
+                      Bắt buộc
+                    </span>
+                  )}
                 </div>
 
-                {/* 1. DẠNG NGANG NHỎ (Horizontal small pills/chips - vd Đường, Đá, Mức cay) */}
                 {isHorizontal ? (
-                  <div className="flex flex-wrap gap-2 pt-0.5">
+                  <div className="p-4 flex flex-wrap gap-2">
                     {group.choices.map((choice) => {
                       const isSelected = group.multiple
                         ? Array.isArray(selectedVal) && selectedVal.some((c) => c.id === choice.id)
@@ -204,21 +297,20 @@ export default function DishCustomizationModal({ dish, isOpen, onClose, onConfir
                           type="button"
                           key={choice.id}
                           onClick={() => handleChoiceClick(group, choice)}
-                          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
                             isSelected
-                              ? 'bg-[#EE4D2D] text-white shadow-xs scale-[1.02]'
-                              : 'bg-gray-100 dark:bg-[#26211c] hover:bg-gray-200 dark:hover:bg-[#302a24] text-gray-700 dark:text-[#ede6d8]/80'
+                              ? 'bg-[#EE4D2D] text-white border-[#EE4D2D] shadow-xs'
+                              : 'bg-white dark:bg-[#25201a] hover:border-[#EE4D2D]/50 text-gray-700 dark:text-[#ede6d8]/80 border-gray-200 dark:border-[rgba(240,234,224,0.14)]'
                           }`}
                         >
                           {choice.name}
-                          {choice.price > 0 && ` (+${choice.price.toLocaleString('vi-VN')} đ)`}
+                          {choice.price > 0 && ` (+${choice.price.toLocaleString('vi-VN')}đ)`}
                         </button>
                       );
                     })}
                   </div>
                 ) : (
-                  /* 2. DẠNG DỌC LỚN (Vertical large cards - vd Size, Nước sốt, Topping) */
-                  <div className="space-y-2 pt-0.5">
+                  <div className="divide-y divide-gray-100 dark:divide-[rgba(240,234,224,0.08)]">
                     {group.choices.map((choice) => {
                       const isSelected = group.multiple
                         ? Array.isArray(selectedVal) && selectedVal.some((c) => c.id === choice.id)
@@ -228,39 +320,30 @@ export default function DishCustomizationModal({ dish, isOpen, onClose, onConfir
                         <div
                           key={choice.id}
                           onClick={() => handleChoiceClick(group, choice)}
-                          className={`flex items-center justify-between p-3 rounded-2xl border cursor-pointer transition-all ${
+                          className={`px-4 py-3 flex items-center justify-between cursor-pointer transition-colors ${
                             isSelected
-                              ? 'border-[#EE4D2D] bg-orange-50/50 dark:bg-orange-950/30 shadow-xs font-semibold'
-                              : 'border-gray-200 dark:border-[rgba(240,234,224,0.12)] hover:border-gray-300 dark:hover:border-stone-600 bg-white dark:bg-[#25201a]'
+                              ? 'bg-orange-50/40 dark:bg-orange-950/20'
+                              : 'hover:bg-gray-50 dark:hover:bg-[#25201a]'
                           }`}
                         >
-                          <div className="flex items-center gap-2.5">
-                            {group.multiple ? (
-                              <div
-                                className={`w-4 h-4 rounded-md border flex items-center justify-center transition-colors ${
-                                  isSelected
-                                    ? 'border-[#EE4D2D] bg-[#EE4D2D] text-white'
-                                    : 'border-gray-300 dark:border-stone-600 bg-white dark:bg-[#1a1714]'
-                                }`}
-                              >
-                                {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
-                              </div>
-                            ) : (
-                              <div
-                                className={`w-4 h-4 rounded-full border flex items-center justify-center transition-colors ${
-                                  isSelected
-                                    ? 'border-[#EE4D2D] bg-[#EE4D2D]'
-                                    : 'border-gray-300 dark:border-stone-600 bg-white dark:bg-[#1a1714]'
-                                }`}
-                              >
-                                {isSelected && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
-                              </div>
-                            )}
-                            <span className="text-xs sm:text-sm text-gray-800 dark:text-[#ede6d8]">{choice.name}</span>
+                          <div className="space-y-0.5 pr-3">
+                            <p className={`text-xs sm:text-sm ${isSelected ? 'font-bold text-gray-900 dark:text-[#ede6d8]' : 'font-semibold text-gray-800 dark:text-[#ede6d8]/90'}`}>
+                              {choice.name}
+                            </p>
+                            <p className="text-xs text-gray-500 dark:text-[#ede6d8]/60">
+                              {choice.price > 0 ? `+${choice.price.toLocaleString('vi-VN')}đ` : '0đ'}
+                            </p>
                           </div>
-                          <span className="text-xs font-bold text-gray-600 dark:text-[#ede6d8]/70">
-                            {choice.price > 0 ? `+${choice.price.toLocaleString('vi-VN')} đ` : '0 đ'}
-                          </span>
+
+                          <div
+                            className={`w-5 h-5 rounded-md border flex items-center justify-center transition-colors shrink-0 ${
+                              isSelected
+                                ? 'border-[#EE4D2D] bg-[#EE4D2D] text-white'
+                                : 'border-gray-300 dark:border-stone-600 bg-white dark:bg-[#1a1714]'
+                            }`}
+                          >
+                            {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                          </div>
                         </div>
                       );
                     })}
@@ -272,9 +355,9 @@ export default function DishCustomizationModal({ dish, isOpen, onClose, onConfir
 
           {/* Ghi chú cho quán */}
           {config?.allowNotes && (
-            <div className="space-y-1.5">
-              <label className="text-xs sm:text-sm font-bold text-gray-900 dark:text-[#ede6d8] block">
-                Ghi chú cho quán
+            <div className="p-4 space-y-1.5">
+              <label className="text-xs font-bold text-gray-700 dark:text-[#ede6d8]/80 block">
+                Ghi chú cho quán (tùy chọn)
               </label>
               <textarea
                 value={customerNote}
@@ -282,47 +365,45 @@ export default function DishCustomizationModal({ dish, isOpen, onClose, onConfir
                 placeholder={config.notePlaceholder || 'Ví dụ: không hành, ớt để riêng, ít cay...'}
                 maxLength={150}
                 rows={2}
-                className="w-full text-xs sm:text-sm p-3 border border-gray-200 dark:border-[rgba(240,234,224,0.14)] bg-white dark:bg-[#1a1714] text-gray-900 dark:text-[#ede6d8] focus:outline-none focus:border-[#EE4D2D] transition-colors resize-none placeholder:text-gray-400 dark:placeholder:text-[#ede6d8]/40 rounded-2xl"
+                className="w-full text-xs sm:text-sm p-3 border border-gray-200 dark:border-[rgba(240,234,224,0.14)] bg-gray-50/60 dark:bg-[#1a1714] text-gray-900 dark:text-[#ede6d8] focus:outline-none focus:border-[#EE4D2D] transition-colors resize-none placeholder:text-gray-400 dark:placeholder:text-[#ede6d8]/40 rounded-xl"
               />
-              <div className="text-right text-[10px] text-gray-400 dark:text-[#ede6d8]/40">
-                {customerNote.length}/150
-              </div>
             </div>
           )}
         </div>
 
-        {/* Footer: Bộ chọn số lượng & Nút Thêm vào giỏ */}
-        <div className="border-t border-gray-100 dark:border-[rgba(240,234,224,0.1)] p-4 bg-white dark:bg-[#1e1b18] flex items-center gap-3">
-          {/* Bộ đếm số lượng */}
-          <div className="flex items-center border border-gray-200 dark:border-[rgba(240,234,224,0.14)] rounded-2xl px-2 py-1.5 bg-gray-50 dark:bg-[#25201a] shrink-0">
-            <button
-              onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-              disabled={quantity <= 1}
-              className="p-1 text-gray-500 dark:text-[#ede6d8]/60 hover:text-gray-900 dark:hover:text-[#ede6d8] disabled:opacity-30 cursor-pointer"
-            >
-              <Minus className="w-4 h-4" />
-            </button>
-            <span className="w-8 text-center text-sm font-extrabold text-gray-900 dark:text-[#ede6d8]">
-              {quantity}
-            </span>
-            <button
-              onClick={() => setQuantity((q) => q + 1)}
-              className="p-1 text-gray-700 dark:text-[#ede6d8]/80 hover:text-[#EE4D2D] cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
+        {/* Cảnh báo validation (nếu thiếu nhóm bắt buộc / quá giới hạn topping) */}
+        {validationError && (
+          <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/40 border-t border-rose-200 dark:border-rose-800/40 text-rose-600 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{validationError}</span>
           </div>
+        )}
 
-          {/* Nút Thêm vào giỏ hàng */}
+        {/* Footer CTA nút toàn chiều ngang giống ShopeeFood */}
+        <div className="border-t border-gray-100 dark:border-[rgba(240,234,224,0.1)] p-3.5 sm:p-4 bg-white dark:bg-[#1e1b18]">
           <button
+            type="button"
             onClick={handleAddToCart}
-            className="flex-1 py-3.5 px-4 bg-[#EE4D2D] hover:bg-[#d73211] text-white font-extrabold text-xs sm:text-sm rounded-2xl shadow-lg shadow-orange-500/25 flex items-center justify-between transition-all cursor-pointer active:scale-98"
+            className="w-full py-3.5 px-4 bg-[#EE4D2D] hover:bg-[#d73211] text-white font-extrabold text-sm rounded-xl shadow-lg shadow-orange-500/25 flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.99]"
           >
-            <span>Thêm vào giỏ hàng</span>
-            <span>{totalPrice.toLocaleString('vi-VN')} đ</span>
+            <span>Thêm vào giỏ hàng - {totalPrice.toLocaleString('vi-VN')}đ</span>
           </button>
         </div>
       </div>
     </div>
+  );
+}
+
+export default function DishCustomizationModal({ dish, storeToppingGroups = [], isOpen, onClose, onConfirm }) {
+  if (!isOpen || !dish) return null;
+  const modalKey = `${dish._id || dish.menuItemId || dish.name}_${storeToppingGroups.length}`;
+  return (
+    <DishCustomizationInner
+      key={modalKey}
+      dish={dish}
+      storeToppingGroups={storeToppingGroups}
+      onClose={onClose}
+      onConfirm={onConfirm}
+    />
   );
 }

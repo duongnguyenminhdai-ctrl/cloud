@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Bell, Gift, Check, Trash2, Clock, Star, X, CheckCircle2, Camera, Upload, Briefcase, UserCheck, UserX } from 'lucide-react';
-import { notificationApi, reviewApi, storeApi } from '../api/client';
+import { Bell, Gift, Check, Trash2, Clock, Star, X, CheckCircle2, Camera, Upload } from 'lucide-react';
+import { notificationApi, reviewApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { compressReviewImage } from '../utils/imageHelpers';
-import { playNotificationChime } from '../utils/realtimeSync';
+import { playNotificationChime, publishRealtimeSignal, subscribeRealtimeStream } from '../utils/realtimeSync';
 
 export default function NotificationBell({ onReviewOrder }) {
   const { user, isAuthenticated, updateUserProfile } = useAuth();
@@ -23,30 +23,6 @@ export default function NotificationBell({ onReviewOrder }) {
   const [reviewImages, setReviewImages] = useState([]);
   const [uploadingReviewImg, setUploadingReviewImg] = useState(false);
   const reviewFileInputRef = useRef(null);
-
-  // Xử lý Lời mời làm nhân viên quán
-  const [respondingStaffId, setRespondingStaffId] = useState(null);
-
-  const handleRespondStaffInvitation = async (notif, action) => {
-    try {
-      setRespondingStaffId(notif._id);
-      const res = await storeApi.respondStaffInvitation({
-        storeId: notif.storeId,
-        staffId: notif.staffId,
-        action
-      });
-      if (res.data?.success) {
-        alert(res.data.message || (action === 'ACCEPT' ? 'Đã đồng ý gia nhập quán!' : 'Đã từ chối lời mời.'));
-        await fetchNotifications();
-      } else {
-        alert(res.data?.message || 'Có lỗi xảy ra khi xử lý phản hồi.');
-      }
-    } catch (err) {
-      alert(err.response?.data?.message || err.message || 'Lỗi khi phản hồi lời mời làm việc.');
-    } finally {
-      setRespondingStaffId(null);
-    }
-  };
 
   const handleReviewImageUpload = async (e) => {
     const files = Array.from(e.target.files || []);
@@ -95,38 +71,28 @@ export default function NotificationBell({ onReviewOrder }) {
     return () => clearInterval(interval);
   }, [isAuthenticated]);
 
-  // Lắng nghe SSE Realtime chuông thông báo
+  // Lắng nghe SSE Realtime chuông thông báo qua Bearer Header
   useEffect(() => {
     if (!isAuthenticated || !user) return;
     const currentUserId = user.id || user.userId || user._id;
     if (!currentUserId) return;
 
-    let eventSource;
-    try {
-      const streamUrl = `/api/v1/restaurants/stream?userId=${currentUserId}`;
-      eventSource = new EventSource(streamUrl);
-
-      eventSource.addEventListener('notification.created', (e) => {
-        try {
-          const payload = JSON.parse(e.data);
+    return subscribeRealtimeStream({
+      service: 'restaurant',
+      path: '/restaurants/stream',
+      events: ['notification.created', 'coins.updated', 'store.staff_updated'],
+      broadcastChannels: ['restaurant', 'notifications'],
+      fallbackIntervalMs: 25000,
+      onEvent: (evtName, payload) => {
+        if (evtName === 'notification.created') {
           playNotificationChime();
           fetchNotifications();
-        } catch {}
-      });
-
-      eventSource.addEventListener('coins.updated', (e) => {
-        try {
-          const payload = JSON.parse(e.data);
-          if (payload.newCoinsBalance !== undefined) {
-            updateUserProfile({ coins: payload.newCoinsBalance });
-          }
-        } catch {}
-      });
-    } catch {}
-
-    return () => {
-      if (eventSource) eventSource.close();
-    };
+        } else if (evtName === 'coins.updated' && payload?.newCoinsBalance !== undefined) {
+          updateUserProfile({ coins: payload.newCoinsBalance });
+        }
+      },
+      onPoll: fetchNotifications
+    });
   }, [isAuthenticated, user]);
 
   // Đóng dropdown khi click ra ngoài
@@ -280,49 +246,28 @@ export default function NotificationBell({ onReviewOrder }) {
               <div className="py-10 text-center space-y-2">
                 <Bell className="w-9 h-9 mx-auto text-[#2b2721]/30 dark:text-[#ede6d8]/30 stroke-[1.5]" />
                 <p className="text-xs font-bold text-[#2b2721]/75 dark:text-[#ede6d8]/75">Chưa có thông báo mới nào</p>
-                <p className="text-[10px] text-[#2b2721]/50 dark:text-[#ede6d8]/50">Các lời mời làm việc và đánh giá nhận 1.000 Xu sẽ hiện ở đây</p>
+                <p className="text-[10px] text-[#2b2721]/50 dark:text-[#ede6d8]/50">Các thông báo đơn hàng và đánh giá nhận 1.000 Xu sẽ hiện ở đây</p>
               </div>
             ) : (
               notifications.map((notif) => {
                 const daysLeft = getDaysRemaining(notif.expiresAt);
-                const isStaffInvitation = notif.type === 'STAFF_INVITATION';
-
-                const roleNameMap = {
-                  MANAGER: 'Quản lý (Manager)',
-                  CASHIER: 'Thu ngân (Cashier)',
-                  CHEF: 'Bếp (Chef)',
-                  STAFF: 'Nhân viên (Staff)'
-                };
 
                 return (
                   <div
                     key={notif._id}
                     className={`p-3.5 hover:bg-[#f2ece1]/60 dark:hover:bg-[#2b2621]/60 transition-colors flex items-start gap-3 relative group ${
-                      !notif.isRead
-                        ? (isStaffInvitation ? 'bg-blue-50/40 dark:bg-blue-950/20' : 'bg-[#f7f2ea] dark:bg-[#25211c]')
-                        : ''
+                      !notif.isRead ? 'bg-[#f7f2ea] dark:bg-[#25211c]' : ''
                     }`}
                   >
-                    {isStaffInvitation ? (
-                      <div className="w-10 h-10 rounded-xl bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0 border border-blue-200 dark:border-blue-800/60 shadow-2xs">
-                        <Briefcase className="w-5 h-5" />
-                      </div>
-                    ) : (
-                      <div className="w-10 h-10 rounded-xl bg-[#f2ece1] dark:bg-[#2d2721] text-[#9a6a3e] dark:text-[#e5b887] flex items-center justify-center shrink-0 border border-[rgba(154,106,62,0.25)] dark:border-[rgba(181,129,76,0.25)] shadow-2xs">
-                        <Gift className="w-5 h-5" />
-                      </div>
-                    )}
+                    <div className="w-10 h-10 rounded-xl bg-[#f2ece1] dark:bg-[#2d2721] text-[#9a6a3e] dark:text-[#e5b887] flex items-center justify-center shrink-0 border border-[rgba(154,106,62,0.25)] dark:border-[rgba(181,129,76,0.25)] shadow-2xs">
+                      <Gift className="w-5 h-5" />
+                    </div>
 
                     <div className="flex-1 min-w-0 space-y-1.5">
                       <div className="flex items-center justify-between gap-1">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          {isStaffInvitation && (
-                            <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 border border-blue-200 dark:border-blue-900 shrink-0">
-                              Lời mời việc
-                            </span>
-                          )}
                           <p className="text-xs font-black text-[#2b2721] dark:text-[#ede6d8] truncate">
-                            {notif.title || (isStaffInvitation ? 'Lời mời làm việc' : 'Đơn hàng đã giao thành công!')}
+                            {notif.title || 'Đơn hàng đã giao thành công!'}
                           </p>
                         </div>
                         <span className="text-[10px] font-bold text-[#2b2721]/60 dark:text-[#ede6d8]/60 bg-[#ece7dc] dark:bg-[#2b2621] px-1.5 py-0.5 rounded-full shrink-0 flex items-center gap-0.5">
@@ -335,47 +280,14 @@ export default function NotificationBell({ onReviewOrder }) {
                         {notif.content}
                       </p>
 
-                      {isStaffInvitation && notif.staffRole && (
-                        <div className="inline-block text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900/60 px-2 py-0.5 rounded-md">
-                          Vị trí đề xuất: {roleNameMap[notif.staffRole] || notif.staffRole}
-                        </div>
-                      )}
-
                       <div className="pt-1 flex items-center justify-between gap-2">
-                        {isStaffInvitation ? (
-                          !notif.isCompleted ? (
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                onClick={() => handleRespondStaffInvitation(notif, 'ACCEPT')}
-                                disabled={respondingStaffId === notif._id}
-                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-extrabold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
-                              >
-                                <Check className="w-3 h-3 stroke-[2.5]" />
-                                <span>{respondingStaffId === notif._id ? 'Đang duyệt...' : 'Đồng ý gia nhập'}</span>
-                              </button>
-                              <button
-                                onClick={() => handleRespondStaffInvitation(notif, 'REJECT')}
-                                disabled={respondingStaffId === notif._id}
-                                className="px-2 py-1 bg-[#f2ece1] dark:bg-[#2a241f] hover:bg-red-50 dark:hover:bg-red-950/40 text-[#2b2721]/70 dark:text-[#ede6d8]/70 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50 text-[11px] font-bold rounded-lg transition-all cursor-pointer"
-                              >
-                                <span>Từ chối</span>
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3" />
-                              Đã phản hồi
-                            </span>
-                          )
-                        ) : (
-                          <button
-                            onClick={() => handleOpenReview(notif)}
-                            className="px-2.5 py-1 bg-gradient-to-r from-[#9a6a3e] to-[#c28448] dark:from-[#b5814c] dark:to-[#845831] hover:brightness-105 text-white text-[11px] font-extrabold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
-                          >
-                            <Star className="w-3 h-3 fill-amber-300 text-amber-300" />
-                            <span>Đánh giá (+1.000 Xu)</span>
-                          </button>
-                        )}
+                        <button
+                          onClick={() => handleOpenReview(notif)}
+                          className="px-2.5 py-1 bg-gradient-to-r from-[#9a6a3e] to-[#c28448] dark:from-[#b5814c] dark:to-[#845831] hover:brightness-105 text-white text-[11px] font-extrabold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
+                        >
+                          <Star className="w-3 h-3 fill-amber-300 text-amber-300" />
+                          <span>Đánh giá (+1.000 Xu)</span>
+                        </button>
 
                         <button
                           onClick={(e) => handleDeleteNotification(notif._id, e)}

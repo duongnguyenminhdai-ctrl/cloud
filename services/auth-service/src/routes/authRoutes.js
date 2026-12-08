@@ -2,7 +2,12 @@ const express = require('express');
 const router = express.Router();
 const authController = require('../controllers/authController');
 const checkInController = require('../controllers/checkInController');
-const { verifyToken, requireAdmin, verifyInternalOrAdmin, verifyTokenOrInternal } = require('../middlewares/authMiddleware');
+const {
+  verifyToken,
+  requireAdmin,
+  verifyInternalServiceOrAdmin,
+  verifyInternalServiceOrToken
+} = require('../middlewares/authMiddleware');
 const { authRateLimiter, otpRateLimiter } = require('../middlewares/securityMiddleware');
 
 // 1. Gửi mã OTP (đăng ký hoặc quên mật khẩu) - Chống DoS OTP
@@ -65,6 +70,13 @@ router.post(
   authController.googleCredentialLogin
 );
 
+// 9b. Đổi OAuth one-time code lấy JWT + thông tin user (tránh đặt JWT lên URL redirect)
+router.post(
+  ['/google/exchange', '/auth/google/exchange', '/api/auth/google/exchange', '/api/v1/auth/google/exchange'],
+  authRateLimiter,
+  authController.googleExchangeCode
+);
+
 // -----------------------------------------------------------------------------
 // QUẢN TRỊ VIÊN (ADMIN ROUTES)
 // -----------------------------------------------------------------------------
@@ -100,12 +112,36 @@ router.put(
   authController.adminUpdateUser
 );
 
-// Xóa tài khoản
+// Xóa tài khoản (mặc định xóa mềm 7 ngày; ?permanent=true để xóa vĩnh viễn)
 router.delete(
   ['/admin/users/:id', '/auth/admin/users/:id', '/api/auth/admin/users/:id', '/api/v1/auth/admin/users/:id'],
   verifyToken,
   requireAdmin,
   authController.adminDeleteUser
+);
+
+// Khôi phục tài khoản đã xóa (trong vòng 7 ngày)
+router.post(
+  ['/admin/users/:id/restore', '/auth/admin/users/:id/restore', '/api/auth/admin/users/:id/restore', '/api/v1/auth/admin/users/:id/restore'],
+  verifyToken,
+  requireAdmin,
+  authController.adminRestoreUser
+);
+
+// Khóa tài khoản có thời hạn (ngày / tháng / năm) hoặc vô thời hạn kèm lý do
+router.post(
+  ['/admin/users/:id/lock', '/auth/admin/users/:id/lock', '/api/auth/admin/users/:id/lock', '/api/v1/auth/admin/users/:id/lock'],
+  verifyToken,
+  requireAdmin,
+  authController.adminLockUser
+);
+
+// Mở khóa tài khoản
+router.post(
+  ['/admin/users/:id/unlock', '/auth/admin/users/:id/unlock', '/api/auth/admin/users/:id/unlock', '/api/v1/auth/admin/users/:id/unlock'],
+  verifyToken,
+  requireAdmin,
+  authController.adminUnlockUser
 );
 
 // Đổi mật khẩu tài khoản Admin
@@ -185,20 +221,14 @@ router.get(
 );
 
 router.post(
-  ['/coins/reward', '/auth/coins/reward', '/api/auth/coins/reward', '/api/v1/auth/coins/reward', '/coins/internal/refund', '/auth/coins/internal/refund', '/api/v1/auth/coins/internal/refund'],
-  verifyInternalOrAdmin,
+  ['/coins/reward', '/auth/coins/reward', '/api/auth/coins/reward', '/api/v1/auth/coins/reward'],
+  verifyInternalServiceOrAdmin,
   authController.rewardCoins
 );
 
 router.post(
   ['/coins/deduct', '/auth/coins/deduct', '/api/auth/coins/deduct', '/api/v1/auth/coins/deduct'],
-  verifyTokenOrInternal,
-  authController.deductCoins
-);
-
-router.post(
-  ['/coins/internal/deduct', '/auth/coins/internal/deduct', '/api/auth/coins/internal/deduct', '/api/v1/auth/coins/internal/deduct'],
-  verifyInternalOrAdmin,
+  verifyToken,
   authController.deductCoins
 );
 
@@ -258,20 +288,35 @@ router.post(
 
 router.get(
   ['/checkin/verify-giam30k-eligibility', '/auth/checkin/verify-giam30k-eligibility', '/api/auth/checkin/verify-giam30k-eligibility', '/api/v1/auth/checkin/verify-giam30k-eligibility'],
-  verifyTokenOrInternal,
+  verifyInternalServiceOrToken,
   checkInController.verifyGiam30kEligibility
 );
 
-// Tra cứu thông tin user theo SĐT dành riêng cho giao tiếp nội bộ giữa các Microservices (như mời nhân viên quán)
+// -----------------------------------------------------------------------------
+// API NỘI BỘ LIÊN DỊCH VỤ (KHÔNG DÙNG TRUY VẤN CHÉO DATABASE)
+// -----------------------------------------------------------------------------
+router.post(
+  ['/internal/coins/deduct', '/auth/internal/coins/deduct', '/api/v1/auth/internal/coins/deduct'],
+  verifyInternalServiceOrAdmin,
+  authController.internalDeductCoins
+);
+
+router.post(
+  ['/internal/users/batch', '/auth/internal/users/batch', '/api/v1/auth/internal/users/batch'],
+  verifyInternalServiceOrAdmin,
+  authController.internalGetUsersBatch
+);
+
 router.get(
-  [
-    '/internal/users/by-phone',
-    '/auth/internal/users/by-phone',
-    '/api/auth/internal/users/by-phone',
-    '/api/v1/auth/internal/users/by-phone'
-  ],
-  verifyInternalOrAdmin,
-  authController.internalGetUserByPhone
+  ['/internal/config/phone-verification', '/auth/internal/config/phone-verification', '/api/v1/auth/internal/config/phone-verification'],
+  verifyInternalServiceOrAdmin,
+  authController.internalGetPhoneVerificationConfig
+);
+
+router.post(
+  ['/internal/users/:id/store-sync', '/auth/internal/users/:id/store-sync', '/api/v1/auth/internal/users/:id/store-sync'],
+  verifyInternalServiceOrAdmin,
+  authController.internalSyncUserStoreState
 );
 
 module.exports = router;

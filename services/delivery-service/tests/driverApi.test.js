@@ -1,14 +1,12 @@
 const request = require('supertest');
 const crypto = require('crypto');
 
-function signDriverToken(userId = 'driver_test_01', role = 'DRIVER') {
-  const secret = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+function signTestJwt(payload) {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(
-    JSON.stringify({ userId, role, exp: Math.floor(Date.now() / 1000) + 3600 })
-  ).toString('base64url');
-  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
-  return `${header}.${payload}.${sig}`;
+  const body = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, ...payload })).toString('base64url');
+  const sig = crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${sig}`;
 }
 
 // Mock Models và RabbitMQ
@@ -50,6 +48,7 @@ jest.mock('../src/models/Delivery', () => {
   MockDelivery.findById = jest.fn();
   MockDelivery.find = jest.fn();
   MockDelivery.findOneAndUpdate = jest.fn();
+  MockDelivery.deleteMany = jest.fn();
   return MockDelivery;
 });
 
@@ -59,6 +58,9 @@ const { publishEvent, DEFAULT_EXCHANGE } = require('../src/rabbitmq');
 const { startDeliverySimulation } = require('../src/workers/deliveryWorker');
 
 describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
+  const custToken = signTestJwt({ userId: 'cust_driver_test_1', role: 'CUSTOMER' });
+  const driverToken = signTestJwt({ userId: '65f999999999999999999999', role: 'DRIVER' });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -77,7 +79,9 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
         current_location: { lat: 10.7769, lng: 106.7009 }
       });
 
-      const res = await request(app).get('/api/v1/deliveries/track/order_test_driver_777');
+      const res = await request(app)
+        .get('/api/v1/deliveries/track/order_test_driver_777')
+        .set('Authorization', `Bearer ${custToken}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
@@ -88,7 +92,9 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
     it('Báo lỗi 404 nếu không tìm thấy thông tin chuyến giao', async () => {
       Delivery.findOne.mockResolvedValue(null);
 
-      const res = await request(app).get('/api/v1/deliveries/track/order_not_found');
+      const res = await request(app)
+        .get('/api/v1/deliveries/track/order_not_found')
+        .set('Authorization', `Bearer ${custToken}`);
 
       expect(res.statusCode).toBe(404);
       expect(res.body.success).toBe(false);
@@ -99,6 +105,16 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
   // 2. PATCH /api/v1/deliveries/:id/accept (Tài xế nhận cuốc)
   // ---------------------------------------------------------------------------
   describe('PATCH /api/v1/deliveries/:id/accept', () => {
+    it('Chặn 401/403 nếu khách hàng thường hoặc chưa đăng nhập gọi API tài xế', async () => {
+      const unauth = await request(app).patch('/api/v1/deliveries/order_test_driver_777/accept');
+      expect(unauth.statusCode).toBe(401);
+
+      const forbidden = await request(app)
+        .patch('/api/v1/deliveries/order_test_driver_777/accept')
+        .set('Authorization', `Bearer ${custToken}`);
+      expect(forbidden.statusCode).toBe(403);
+    });
+
     it('Tài xế nhận cuốc: chuyển FINDING_DRIVER sang DRIVER_ASSIGNED và phát event RabbitMQ (200)', async () => {
       Delivery.findOneAndUpdate.mockResolvedValue({
         _id: '65f1234567890abcdef12345',
@@ -112,7 +128,7 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
 
       const res = await request(app)
         .patch('/api/v1/deliveries/order_test_driver_777/accept')
-        .set('Authorization', `Bearer ${signDriverToken()}`)
+        .set('Authorization', `Bearer ${driverToken}`)
         .send({
           driver_name: 'Nguyễn Văn Tài Xế Thực',
           driver_phone: '0933 888 999',
@@ -148,7 +164,7 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
 
       const res = await request(app)
         .patch('/api/v1/deliveries/order_test_driver_777/pick-up')
-        .set('Authorization', `Bearer ${signDriverToken()}`);
+        .set('Authorization', `Bearer ${driverToken}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
@@ -178,7 +194,7 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
 
       const res = await request(app)
         .patch('/api/v1/deliveries/order_test_driver_777/complete')
-        .set('Authorization', `Bearer ${signDriverToken()}`);
+        .set('Authorization', `Bearer ${driverToken}`);
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
@@ -215,7 +231,7 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
 
       const res = await request(app)
         .patch('/api/v1/deliveries/order_test_driver_777/location')
-        .set('Authorization', `Bearer ${signDriverToken()}`)
+        .set('Authorization', `Bearer ${driverToken}`)
         .send({ lat: 10.7788, lng: 106.7022 });
 
       expect(res.statusCode).toBe(200);
@@ -226,7 +242,7 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
     it('Báo lỗi 400 nếu truyền tọa độ không hợp lệ', async () => {
       const res = await request(app)
         .patch('/api/v1/deliveries/order_test_driver_777/location')
-        .set('Authorization', `Bearer ${signDriverToken()}`)
+        .set('Authorization', `Bearer ${driverToken}`)
         .send({ lat: 'khong_phai_so', lng: 106.7022 });
 
       expect(res.statusCode).toBe(400);
@@ -254,6 +270,83 @@ describe('Driver API Endpoints & Evolutionary Architecture Tests', () => {
       expect(Delivery.findOneAndUpdate).not.toHaveBeenCalled();
 
       jest.useRealTimers();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 7. Admin Delete & Auto-Heal Stuck Delivery (DELETE /api/v1/deliveries/:id)
+  // ---------------------------------------------------------------------------
+  describe('Admin Delete & Auto-Heal Stuck Delivery', () => {
+    const adminToken = signTestJwt({ userId: 'admin_delivery_1', role: 'ADMIN' });
+    const nativeFetch = global.fetch;
+
+    afterEach(() => {
+      global.fetch = nativeFetch;
+    });
+
+    it('Chặn 403 nếu tài khoản không phải ADMIN khi xóa vận đơn', async () => {
+      const res = await request(app)
+        .delete('/api/v1/deliveries/order_stuck_001')
+        .set('Authorization', `Bearer ${driverToken}`);
+
+      expect(res.statusCode).toBe(403);
+    });
+
+    it('Admin xóa vận đơn bị kẹt DELIVERED và tự đồng bộ order-service về DELIVERED', async () => {
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
+      Delivery.findOne.mockResolvedValue({
+        _id: 'del_stuck_1',
+        orderId: 'order_stuck_001',
+        status: 'DELIVERED',
+        driverInfo: { name: 'Trần Văn Vận Chuyển (Đối tác Cloud)' }
+      });
+      Delivery.deleteMany.mockResolvedValue({ deletedCount: 1 });
+
+      const res = await request(app)
+        .delete('/api/v1/deliveries/order_stuck_001')
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.deletedCount).toBe(1);
+      expect(res.body.syncedOrderStatus).toBe('DELIVERED');
+      expect(Delivery.deleteMany).toHaveBeenCalled();
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/orders/internal/order_stuck_001/sync-delivery-status'),
+        expect.objectContaining({
+          method: 'PATCH',
+          body: expect.stringContaining('"DELIVERED"')
+        })
+      );
+      global.fetch = originalFetch;
+    });
+
+    it('Nhận cuốc gặp đơn đã DELIVERED sẽ trả 409 đồng thời tự đồng bộ lại order-service', async () => {
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
+      Delivery.findOne.mockResolvedValue({
+        _id: 'del_stuck_2',
+        orderId: 'order_stuck_002',
+        status: 'DELIVERED',
+        driverInfo: { name: 'Tài xế Test' }
+      });
+
+      const res = await request(app)
+        .patch('/api/v1/deliveries/order_stuck_002/accept')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+
+      expect(res.statusCode).toBe(409);
+      expect(res.body.message).toContain('DELIVERED');
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/orders/internal/order_stuck_002/sync-delivery-status'),
+        expect.objectContaining({
+          method: 'PATCH',
+          body: expect.stringContaining('"DELIVERED"')
+        })
+      );
+      global.fetch = originalFetch;
     });
   });
 });

@@ -59,11 +59,11 @@ export default function CitySelector() {
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 h-8 sm:h-9 rounded-lg sm:rounded-xl bg-[#f2ece1] dark:bg-[#26211c] hover:bg-[#ebdcc8] dark:hover:bg-[#302a24] border border-[rgba(154,106,62,0.3)] dark:border-[rgba(240,234,224,0.18)] text-xs font-bold text-[#2b2721] dark:text-[#ede6d8] hover:text-[#845831] dark:hover:text-[#e5b887] transition-all shadow-2xs group cursor-pointer shrink-0"
+        className="flex items-center gap-0.5 sm:gap-1.5 px-1.5 sm:px-3 h-8 sm:h-9 rounded-lg sm:rounded-xl bg-[#f2ece1] dark:bg-[#26211c] hover:bg-[#ebdcc8] dark:hover:bg-[#302a24] border border-[rgba(154,106,62,0.3)] dark:border-[rgba(240,234,224,0.18)] text-[11px] sm:text-xs font-bold text-[#2b2721] dark:text-[#ede6d8] hover:text-[#845831] dark:hover:text-[#e5b887] transition-all shadow-2xs group cursor-pointer shrink-0"
         title="Chọn Tỉnh/Thành phố của bạn"
       >
         <MapPin className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#9a6a3e] dark:text-[#e5b887] group-hover:scale-110 transition-transform shrink-0" />
-        <span className="font-extrabold text-[#2b2721] dark:text-[#ede6d8] group-hover:text-[#845831] dark:group-hover:text-[#e5b887] truncate max-w-[55px] xs:max-w-[70px] sm:max-w-none">
+        <span className="font-extrabold text-[#2b2721] dark:text-[#ede6d8] group-hover:text-[#845831] dark:group-hover:text-[#e5b887] truncate max-w-[48px] sm:max-w-none">
           {selectedCity?.shortName || 'TP. HCM'}
         </span>
         <ChevronDown

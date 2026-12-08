@@ -23,7 +23,10 @@ import {
   Trash2,
   UtensilsCrossed,
   Camera,
-  Users
+  Users,
+  Calendar,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { restaurantApi, reviewApi, orderApi, groupOrderApi } from '../api/client';
 import { useCart } from '../context/CartContext';
@@ -33,10 +36,12 @@ import DeliveryBadge from '../components/DeliveryBadge';
 import AddressPickerModal from '../components/AddressPickerModal';
 import DishCustomizationModal from '../components/DishCustomizationModal';
 import UpdateVariantModal from '../components/UpdateVariantModal';
+import CartDrawerModal from '../components/CartDrawerModal';
 import { hasDishCustomization } from '../utils/dishCustomization';
 import { compressReviewImage } from '../utils/imageHelpers';
 import Pagination from '../components/Pagination';
 import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
+import { evaluateStoreStatus } from '../utils/storeHours';
 
 export default function RestaurantDetail() {
   const { id } = useParams();
@@ -48,6 +53,8 @@ export default function RestaurantDetail() {
   const [addedItemIds, setAddedItemIds] = useState([]);
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
+  const [showWeeklyHours, setShowWeeklyHours] = useState(false);
+  const storeStatus = useMemo(() => evaluateStoreStatus(restaurant), [restaurant]);
 
   const handleCreateGroupOrder = async () => {
     if (!restaurant?._id) return;
@@ -57,7 +64,7 @@ export default function RestaurantDetail() {
       const res = await groupOrderApi.createRoom({
         restaurantId: restaurant._id,
         restaurantName: restaurant.name,
-        restaurantImage: restaurant.image,
+        restaurantImage: typeof restaurant.image === 'string' && !restaurant.image.startsWith('data:') ? restaurant.image : undefined,
         hostName,
         deliveryAddress: userCoord?.address || restaurant.address || 'TP. Hồ Chí Minh',
         note: ''
@@ -232,6 +239,7 @@ export default function RestaurantDetail() {
   };
 
   useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     fetchDetail();
     fetchReviews();
 
@@ -273,7 +281,8 @@ export default function RestaurantDetail() {
 
   const handleDecrement = (item) => {
     const itemId = item._id || item.menuItemId || item.name;
-    const variants = getDishVariants(itemId, item.name);
+    const storeId = restaurant?._id || id;
+    const variants = getDishVariants(itemId, item.name, storeId);
     if (!variants || variants.length === 0) return;
 
     if (variants.length === 1) {
@@ -450,6 +459,7 @@ export default function RestaurantDetail() {
   };
 
   const [customizingDish, setCustomizingDish] = useState(null);
+  const [isCartDrawerOpen, setIsCartDrawerOpen] = useState(false);
 
   const handleOpenCustomization = (item) => {
     setCustomizingDish(item);
@@ -467,8 +477,12 @@ export default function RestaurantDetail() {
   };
 
   const handleAdd = (item) => {
+    if (!storeStatus.isOpenNow) {
+      alert(storeStatus.detail || 'Quán hiện đang đóng cửa hoặc tạm ngưng nhận đơn.');
+      return;
+    }
     // Nếu món có cấu hình tùy chọn (Size, sốt, topping do quán đặt) -> mở Modal tùy chọn
-    if (hasDishCustomization(item)) {
+    if (hasDishCustomization(item, restaurant?.toppingGroups || [])) {
       handleOpenCustomization(item);
     } else {
       // Món chỉ có 1 size chuẩn, không topping -> thêm ngay vào giỏ hàng
@@ -546,7 +560,7 @@ export default function RestaurantDetail() {
             />
             <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
             <div className="absolute bottom-4 left-6 right-6 text-white">
-              <h1 className="sketch-title text-3xl sm:text-4xl font-bold drop-shadow">{restaurant.name}</h1>
+              <h1 className="sketch-title !text-white text-3xl sm:text-4xl font-bold drop-shadow-md">{restaurant.name}</h1>
               <p className="text-xs sm:text-sm text-gray-200 flex items-center gap-1.5 mt-1">
                 <MapPin className="w-4 h-4 text-orange-400 shrink-0" />
                 {restaurant.address}
@@ -588,6 +602,38 @@ export default function RestaurantDetail() {
                 </div>
               )}
               <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                    storeStatus.badgeTone === 'open'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50'
+                      : storeStatus.badgeTone === 'busy'
+                      ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/50'
+                      : 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800/50'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      storeStatus.badgeTone === 'open'
+                        ? 'bg-emerald-500 animate-pulse'
+                        : storeStatus.badgeTone === 'busy'
+                        ? 'bg-amber-500'
+                        : 'bg-red-500'
+                    }`}
+                  />
+                  {storeStatus.label}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setShowWeeklyHours((prev) => !prev)}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#f2ece1] dark:bg-[#2b2520] text-[#5c5044] dark:text-[#ede6d8]/85 border border-[rgba(154,106,62,0.22)] hover:border-[#9a6a3e]/60 transition-colors cursor-pointer"
+                  title="Xem giờ mở cửa cả tuần"
+                >
+                  <Clock className="w-3 h-3 text-[#9a6a3e] dark:text-[#e5b887]" />
+                  <span>Hôm nay: {storeStatus.todayHoursText}</span>
+                  {showWeeklyHours ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
+
                 {dataSource && (
                   <span
                     className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
@@ -619,9 +665,9 @@ export default function RestaurantDetail() {
               <button
                 type="button"
                 onClick={handleCreateGroupOrder}
-                disabled={creatingGroup}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl bg-gradient-to-r from-[#EE4D2D] to-orange-500 hover:from-[#dc3f1f] hover:to-[#ea580c] text-white font-bold text-xs shadow-md shadow-[#EE4D2D]/20 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
-                title="Tạo phòng đặt đơn nhóm và chia sẻ link cho bạn bè cùng đặt"
+                disabled={creatingGroup || !storeStatus.isOpenNow}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl bg-gradient-to-r from-[#EE4D2D] to-orange-500 hover:from-[#dc3f1f] hover:to-[#ea580c] text-white font-bold text-xs shadow-md shadow-[#EE4D2D]/20 active:scale-95 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title={storeStatus.isOpenNow ? 'Tạo phòng đặt đơn nhóm và chia sẻ link cho bạn bè cùng đặt' : 'Quán hiện đang đóng cửa hoặc tạm bận'}
               >
                 <Users className="w-3.5 h-3.5" />
                 <span>{creatingGroup ? 'Đang tạo phòng...' : 'Lập kèo ăn trưa'}</span>
@@ -649,6 +695,47 @@ export default function RestaurantDetail() {
               Đổi vị trí ({userCoord?.shortAddress || 'TP.HCM'})
             </button>
           </div>
+
+          {!storeStatus.isOpenNow && (
+            <div className="p-3 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300 text-xs font-medium flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>{storeStatus.label}:</strong> {storeStatus.detail || 'Hiện chưa thể đặt món tại quán này.'}
+              </span>
+            </div>
+          )}
+
+          {showWeeklyHours && (
+            <div className="p-4 rounded-2xl bg-[#f7f4ee] dark:bg-[#221d18] border border-[rgba(154,106,62,0.2)] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-[#2b2721] dark:text-[#ede6d8] flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-[#9a6a3e] dark:text-[#e5b887]" />
+                  Lịch đóng / mở cửa hàng tuần
+                </span>
+                <span className="text-[11px] text-[#7d7165] dark:text-slate-400">Giờ Việt Nam (GMT+7)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+                {storeStatus.weeklyRows.map((row) => (
+                  <div
+                    key={row.key}
+                    className={`flex items-center justify-between px-3 py-1.5 rounded-xl border ${
+                      row.isToday
+                        ? 'bg-orange-50 dark:bg-orange-950/30 border-orange-300 dark:border-orange-800/60 font-bold text-[#2b2721] dark:text-white'
+                        : 'bg-white/70 dark:bg-[#1c1814] border-[rgba(43,39,33,0.08)] dark:border-slate-800 text-[#5c5044] dark:text-slate-300'
+                    }`}
+                  >
+                    <span>
+                      {row.label}
+                      {row.isToday ? ' (Hôm nay)' : ''}
+                    </span>
+                    <span className={row.isOpen ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}>
+                      {row.hoursText}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -705,7 +792,7 @@ export default function RestaurantDetail() {
               {paginatedMenuItems.map((item, idx) => {
               const itemId = item._id || item.menuItemId || `${item.name}-${idx}`;
               const isAdded = addedItemIds.includes(itemId);
-              const dishQty = getDishTotalQuantity(itemId, item.name);
+              const dishQty = getDishTotalQuantity(itemId, item.name, restaurant?._id || id);
 
               return (
                 <div
@@ -763,17 +850,22 @@ export default function RestaurantDetail() {
                     ) : (
                       <button
                         onClick={() => handleAdd(item)}
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                          isAdded
-                            ? 'bg-emerald-600 text-white scale-105'
-                            : 'bg-orange-500/10 dark:bg-orange-500/20 text-orange-600 dark:text-orange-400 hover:bg-orange-600 dark:hover:bg-orange-500 hover:text-white dark:hover:text-white'
+                        disabled={!storeStatus.isOpenNow}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                          !storeStatus.isOpenNow
+                            ? 'bg-gray-100 dark:bg-stone-800 text-gray-400 dark:text-stone-500 cursor-not-allowed'
+                            : isAdded
+                            ? 'bg-emerald-600 text-white scale-105 cursor-pointer'
+                            : 'bg-orange-500/10 dark:bg-orange-500/20 text-orange-600 dark:text-orange-400 hover:bg-orange-600 dark:hover:bg-orange-500 hover:text-white dark:hover:text-white cursor-pointer'
                         }`}
                       >
-                        {isAdded ? (
+                        {!storeStatus.isOpenNow ? (
+                          <span>{storeStatus.badgeTone === 'busy' ? 'Quán đang bận' : 'Đã đóng cửa'}</span>
+                        ) : isAdded ? (
                           <>
                             <Check className="w-3.5 h-3.5" /> Đã thêm
                           </>
-                        ) : hasDishCustomization(item) ? (
+                        ) : hasDishCustomization(item, restaurant?.toppingGroups || []) ? (
                           <>
                             <Plus className="w-3.5 h-3.5" /> Tùy chọn & Thêm
                           </>
@@ -1382,32 +1474,48 @@ export default function RestaurantDetail() {
         </div>
       )}
 
-      {/* Floating Bottom Cart Bar for Mobile: Nổi phía trên Bottom Navigation (bottom-18 trên mobile, bottom-4 trên desktop) */}
+      {/* Floating Bottom Cart Bar + Corner Cart Button: Bấm vào Giỏ để xem chi tiết món & topping đã chọn */}
       {totalItems > 0 && (
         <div className="fixed bottom-18 md:bottom-4 left-3 right-3 sm:left-4 sm:right-4 max-w-4xl mx-auto z-40 animate-bounce-subtle">
           <div className="bg-gradient-to-r from-gray-900 to-gray-800 text-white rounded-2xl p-3 sm:p-4 shadow-2xl flex items-center justify-between gap-2 border border-gray-700/50 backdrop-blur-md">
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-              <div className="relative p-2 rounded-xl bg-orange-600 text-white shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsCartDrawerOpen(true)}
+              className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 text-left group cursor-pointer"
+              title="Bấm để xem chi tiết giỏ hàng & list topping đã chọn"
+            >
+              <div className="relative p-2 rounded-xl bg-orange-600 group-hover:bg-orange-500 text-white shrink-0 transition-colors">
                 <ShoppingBag className="w-5 h-5" />
-                <span className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-white text-orange-600 text-xs font-bold rounded-full flex items-center justify-center">
+                <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 bg-white text-orange-600 text-xs font-bold rounded-full flex items-center justify-center">
                   {totalItems}
                 </span>
               </div>
               <div className="min-w-0">
-                <p className="text-[11px] text-gray-400 font-medium truncate">Tổng ({totalItems} món)</p>
+                <p className="text-[11px] text-gray-300 font-medium truncate">
+                  Giỏ hàng ({totalItems} món) • <span className="text-orange-400 underline">Xem topping & chi tiết</span>
+                </p>
                 <p className="text-base sm:text-lg font-extrabold text-white truncate">
                   {totalPrice.toLocaleString('vi-VN')} đ
                 </p>
               </div>
-            </div>
+            </button>
 
-            <Link
-              to="/checkout"
-              className="px-3.5 sm:px-5 py-2 sm:py-2.5 bg-orange-600 hover:bg-orange-500 text-white text-xs sm:text-sm font-bold rounded-xl shadow-lg shadow-orange-600/30 transition-all shrink-0 text-center"
-            >
-              <span className="hidden sm:inline">Xem Giỏ Hàng & Thanh Toán →</span>
-              <span className="sm:hidden">Thanh toán →</span>
-            </Link>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsCartDrawerOpen(true)}
+                className="px-3 py-2 sm:py-2.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl border border-white/15 transition-colors cursor-pointer"
+              >
+                Xem giỏ
+              </button>
+              <Link
+                to="/checkout"
+                className="px-3.5 sm:px-5 py-2 sm:py-2.5 bg-orange-600 hover:bg-orange-500 text-white text-xs sm:text-sm font-bold rounded-xl shadow-lg shadow-orange-600/30 transition-all text-center"
+              >
+                <span className="hidden sm:inline">Tiếp tục →</span>
+                <span className="sm:hidden">Tiếp tục →</span>
+              </Link>
+            </div>
           </div>
         </div>
       )}
@@ -1423,9 +1531,16 @@ export default function RestaurantDetail() {
       {/* Modal tùy biến món ăn chuẩn FoodFast (Size, Toppings, Mức ngọt/đá, Ghi chú quán) */}
       <DishCustomizationModal
         dish={customizingDish}
+        storeToppingGroups={restaurant?.toppingGroups || []}
         isOpen={!!customizingDish}
         onClose={() => setCustomizingDish(null)}
         onConfirm={handleConfirmCustomization}
+      />
+
+      {/* Modal Giỏ hàng xem lại chi tiết danh sách món & topping đã chọn */}
+      <CartDrawerModal
+        isOpen={isCartDrawerOpen}
+        onClose={() => setIsCartDrawerOpen(false)}
       />
 
       {/* Modal chỉnh sửa / giảm biến thể giỏ hàng phong cách FoodFast */}
@@ -1436,7 +1551,8 @@ export default function RestaurantDetail() {
           updatingDishVariants
             ? getDishVariants(
                 updatingDishVariants.dish._id || updatingDishVariants.dish.menuItemId || updatingDishVariants.dish.name,
-                updatingDishVariants.dish.name
+                updatingDishVariants.dish.name,
+                restaurant?._id || id
               )
             : []
         }
@@ -1447,7 +1563,8 @@ export default function RestaurantDetail() {
             if (updatingDishVariants) {
               const remaining = getDishVariants(
                 updatingDishVariants.dish._id || updatingDishVariants.dish.menuItemId || updatingDishVariants.dish.name,
-                updatingDishVariants.dish.name
+                updatingDishVariants.dish.name,
+                restaurant?._id || id
               );
               if (remaining.length === 0) setUpdatingDishVariants(null);
             }

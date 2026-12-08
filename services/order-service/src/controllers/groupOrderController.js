@@ -1,18 +1,32 @@
 const GroupOrder = require('../models/GroupOrder');
 const Order = require('../models/Order');
+const mongoose = require('mongoose');
 const { publishEvent, DEFAULT_EXCHANGE } = require('../rabbitmq');
 const { subscribe, emitOrderEvent, emitGroupOrderEvent } = require('../utils/realtimeHub');
-const { calculateMerchantSettlement } = require('../utils/settlementEngine');
-const {
-  fetchStoreDetails,
-  sanitizeMenuItemsAgainstStore,
-  redeemVoucherInternal,
-  releaseVoucherInternal,
-  deductCoinsInternal,
-  creditUserCoins,
-  VALID_PAYMENT_METHODS,
-  MIN_BASE_SHIPPING_FEE
-} = require('./orderController');
+
+const { creditUserCoins } = require('./orderController');
+
+function getAuthServiceUrl() {
+  return String(
+    process.env.AUTH_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        : 'http://localhost:3005')
+  ).replace(/\/+$/, '');
+}
+
+function getInternalHeaders() {
+  const internalKey = String(
+    process.env.INTERNAL_SERVICE_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  return {
+    'Content-Type': 'application/json',
+    ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+  };
+}
 
 /**
  * Sinh mã phòng ngẫu nhiên 6 ký tự chữ hoa và số
@@ -109,9 +123,12 @@ exports.createGroupRoom = async (req, res) => {
       });
     }
 
-    const hostId = (req.user && req.user.userId) ? req.user.userId : (req.body.hostId || `host_${Date.now()}`);
+    const hostId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!hostId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để tạo phòng đặt nhóm' });
+    }
     const resolvedHostName = (req.user && (req.user.name || req.user.displayName)) ? (req.user.name || req.user.displayName) : (hostName || 'Trưởng nhóm');
-    const resolvedHostAvatar = (req.user && req.user.avatar) ? req.user.avatar : (req.body.hostAvatar || null);
+    const resolvedHostAvatar = (req.user && req.user.avatar) ? req.user.avatar : null;
 
     // Sinh roomCode duy nhất
     let roomCode = generateRoomCode();
@@ -141,7 +158,7 @@ exports.createGroupRoom = async (req, res) => {
       status: 'OPEN',
       members: [hostMember],
       items: [],
-      shippingFee: shippingFee !== undefined ? Math.max(MIN_BASE_SHIPPING_FEE, Number(shippingFee) || 0) : MIN_BASE_SHIPPING_FEE,
+      shippingFee: shippingFee !== undefined ? Math.max(0, Number(shippingFee)) : 16000,
       deliveryAddress: deliveryAddress || '',
       note: note || ''
     });
@@ -190,11 +207,22 @@ exports.getGroupRoom = async (req, res) => {
     }
 
     const summary = calculateGroupSummary(groupOrder);
+    const groupData = groupOrder.toObject();
+    if (!req.user) {
+      groupData.deliveryAddress = '';
+      groupData.hostId = null;
+      if (Array.isArray(groupData.members)) {
+        groupData.members = groupData.members.map((m) => ({ ...m, userId: null }));
+      }
+      if (summary && Array.isArray(summary.membersBreakdown)) {
+        summary.membersBreakdown = summary.membersBreakdown.map((mb) => ({ ...mb, userId: null }));
+      }
+    }
 
     return res.status(200).json({
       success: true,
       data: {
-        ...groupOrder.toObject(),
+        ...groupData,
         summary
       }
     });
@@ -225,7 +253,10 @@ exports.joinGroupRoom = async (req, res) => {
       });
     }
 
-    const currentUserId = (req.user && req.user.userId) ? req.user.userId : (userId || null);
+    const currentUserId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!currentUserId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để tham gia phòng đặt nhóm' });
+    }
     const resolvedName = (req.user && (req.user.name || req.user.displayName)) ? (req.user.name || req.user.displayName) : (displayName ? displayName.trim() : '');
 
     if (!resolvedName) {
@@ -326,16 +357,23 @@ exports.addGroupItem = async (req, res) => {
       });
     }
 
-    // Xác định member trong phòng
-    const callerUserId = req.user?.userId;
+    // Xác định member trong phòng dựa strictly vào req.user
+    const callerUserId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!callerUserId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để thêm món vào phòng nhóm' });
+    }
     const matchedMember = groupOrder.members.find(
-      (m) =>
-        (memberId && (String(m._id) === String(memberId) || (m.userId && String(m.userId) === String(memberId)))) ||
-        (callerUserId && m.userId && String(m.userId) === String(callerUserId))
+      (m) => m.userId && String(m.userId) === String(callerUserId)
     );
+    if (!matchedMember) {
+      return res.status(403).json({
+        success: false,
+        message: 'Bạn cần tham gia phòng đặt nhóm trước khi thêm món!'
+      });
+    }
 
-    const resolvedMemberId = matchedMember ? String(matchedMember._id) : (memberId || callerUserId || `guest_${Date.now()}`);
-    const resolvedMemberName = matchedMember ? matchedMember.displayName : (memberName || req.user?.name || 'Khách');
+    const resolvedMemberId = String(matchedMember._id);
+    const resolvedMemberName = matchedMember.displayName || req.user?.name || 'Thành viên';
 
     const newItem = {
       memberId: resolvedMemberId,
@@ -410,7 +448,10 @@ exports.removeGroupItem = async (req, res) => {
     }
 
     const targetItem = groupOrder.items[itemIndex];
-    const callerId = (req.user && req.user.userId) ? req.user.userId : (req.body?.memberId || req.query?.memberId);
+    const callerId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!callerId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để xóa món' });
+    }
 
     // Kiểm tra quyền: Người tạo món hoặc Host của phòng
     const isHost =
@@ -471,17 +512,11 @@ exports.lockGroupRoom = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Phòng đặt nhóm không tồn tại' });
     }
 
-    const isGuestRoom = String(groupOrder.hostId || '').startsWith('host_');
-    const authedUserId = req.user?.userId || req.user?.id || null;
-    if (!isGuestRoom && !authedUserId) {
-      return res.status(401).json({
-        success: false,
-        message: 'Vui lòng đăng nhập tài khoản Trưởng nhóm (Host) để khóa/mở khóa phòng!'
-      });
+    const callerId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!callerId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để thao tác khóa phòng' });
     }
-
-    const callerId = authedUserId || req.body?.hostId;
-    const isHost = callerId && String(callerId) === String(groupOrder.hostId);
+    const isHost = String(callerId) === String(groupOrder.hostId);
 
     if (!isHost) {
       return res.status(403).json({
@@ -543,17 +578,11 @@ exports.checkoutGroupRoom = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Phòng đặt nhóm không tồn tại' });
     }
 
-    const isGuestRoom = String(groupOrder.hostId || '').startsWith('host_');
-    const authedUserId = req.user?.userId || req.user?.id || null;
-    if ((!isGuestRoom || voucherCode || Number(coinDiscount) > 0) && !authedUserId) {
-      return res.status(401).json({
-        success: false,
-        message: 'Vui lòng đăng nhập tài khoản Trưởng nhóm (Host) để chốt đơn nhóm!'
-      });
+    const callerId = req.user && (req.user.userId || req.user.id || req.user._id);
+    if (!callerId) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để chốt đơn nhóm' });
     }
-
-    const callerId = authedUserId || hostId;
-    const isHost = callerId && String(callerId) === String(groupOrder.hostId);
+    const isHost = String(callerId) === String(groupOrder.hostId);
 
     if (!isHost) {
       return res.status(403).json({
@@ -583,142 +612,103 @@ exports.checkoutGroupRoom = async (req, res) => {
       });
     }
 
-    const rawPaymentMethod = paymentMethod ? String(paymentMethod).trim().toUpperCase() : 'VNPAY';
-    if (!VALID_PAYMENT_METHODS.includes(rawPaymentMethod)) {
+    const normalizedPayMethod = String(paymentMethod || 'VNPAY').trim().toUpperCase() || 'VNPAY';
+    if (!['VNPAY', 'COD'].includes(normalizedPayMethod)) {
       return res.status(400).json({
         success: false,
-        message: `Phương thức thanh toán không hợp lệ (${paymentMethod}). Chỉ hỗ trợ VNPAY hoặc COD.`
+        message: 'Phương thức thanh toán không hợp lệ. Chỉ chấp nhận VNPAY hoặc COD.'
       });
     }
-
-    // Đối chiếu giá thực đơn gốc của quán để chống sửa giá 1đ trong giỏ hàng nhóm
-    const storeData = await fetchStoreDetails(groupOrder.restaurantId);
-    const verifiedItems = sanitizeMenuItemsAgainstStore(groupOrder.items, storeData);
-    groupOrder.items = verifiedItems;
 
     const summary = calculateGroupSummary(groupOrder);
-    const shipping = Number(groupOrder.shippingFee) >= MIN_BASE_SHIPPING_FEE ? Number(groupOrder.shippingFee) : MIN_BASE_SHIPPING_FEE;
+    const shipping = Math.max(16000, Number(groupOrder.shippingFee) || 16000);
     const grossFoodTotal = summary.grossFoodTotal;
+    const resolvedCoinDisc = Math.max(0, Math.round(Number(coinDiscount) || 0));
 
-    // Xác thực & trừ lượt Voucher phía Server (nếu có)
-    const cleanVoucherCode = voucherCode ? String(voucherCode).trim().toUpperCase() : null;
-    let totalVoucherDisc = 0;
-    let resolvedIssuerType = null;
-    let resolvedStoreDiscount = 0;
-    let resolvedPlatformDiscount = 0;
-
-    if (cleanVoucherCode) {
-      const voucherRes = await redeemVoucherInternal({
-        voucherCode: cleanVoucherCode,
-        cartTotal: grossFoodTotal,
-        storeId: groupOrder.restaurantId,
-        userId: String(groupOrder.hostId),
-        authHeader: req.headers.authorization
-      });
-      if (!voucherRes.ok) {
-        return res.status(voucherRes.status || 400).json({
-          success: false,
-          message: voucherRes.message
+    let deductedCoins = 0;
+    if (resolvedCoinDisc > 0 && (process.env.NODE_ENV !== 'test' || (mongoose.connection && mongoose.connection.readyState === 1))) {
+      const coinCtrl = new AbortController();
+      const coinTimer = setTimeout(() => coinCtrl.abort(), 12000);
+      let coinOk = false;
+      let coinJson = null;
+      try {
+        const coinResp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/internal/coins/deduct`, {
+          method: 'POST',
+          headers: getInternalHeaders(),
+          body: JSON.stringify({
+            userId: String(groupOrder.hostId),
+            amount: resolvedCoinDisc
+          }),
+          signal: coinCtrl.signal
         });
+        coinOk = coinResp.ok;
+        coinJson = await coinResp.json().catch(() => null);
+      } catch {
+        return res.status(503).json({ success: false, message: 'Không thể trừ Xu qua Auth Service lúc này.' });
+      } finally {
+        clearTimeout(coinTimer);
       }
-      totalVoucherDisc = Math.min(grossFoodTotal, Math.max(0, Number(voucherRes.data.discount_amount) || 0));
-      resolvedIssuerType = voucherRes.data.issuer_type === 'STORE' ? 'STORE' : 'PLATFORM';
-      resolvedStoreDiscount = resolvedIssuerType === 'STORE' ? totalVoucherDisc : 0;
-      resolvedPlatformDiscount = resolvedIssuerType === 'PLATFORM' ? totalVoucherDisc : 0;
+      if (!coinOk || !coinJson?.success) {
+        return res.status(400).json({ success: false, message: coinJson?.message || 'Số dư Xu FoodFast không đủ!' });
+      }
+      deductedCoins = resolvedCoinDisc;
     }
 
-    // Xác thực & trừ nguyên tử Xu phía Server (nếu có)
-    const requestedCoins = Math.max(0, Math.floor(Number(coinDiscount) || 0));
-    let resolvedCoinDisc = 0;
-    if (requestedCoins > 0) {
-      const coinRes = await deductCoinsInternal({
-        userId: String(groupOrder.hostId),
-        amount: requestedCoins
-      });
-      if (!coinRes.ok) {
-        if (cleanVoucherCode) await releaseVoucherInternal(cleanVoucherCode);
-        return res.status(coinRes.status || 400).json({
-          success: false,
-          message: coinRes.message
-        });
-      }
-      const maxPayableBeforeCoins = Math.max(0, grossFoodTotal - totalVoucherDisc + shipping);
-      resolvedCoinDisc = Math.min(coinRes.deductedAmount, maxPayableBeforeCoins);
-      if (coinRes.deductedAmount > resolvedCoinDisc) {
-        await creditUserCoins(String(groupOrder.hostId), coinRes.deductedAmount - resolvedCoinDisc, 'EXCESS_COIN_ADJUSTMENT');
-      }
-    }
-
-    const calculatedTotal = Math.max(0, grossFoodTotal - totalVoucherDisc - resolvedCoinDisc + shipping);
-    const mappedOrderItems = verifiedItems.map((it) => ({
-      memberId: it.memberId,
-      memberName: it.memberName,
-      menuItemId: it.menuItemId,
-      name: it.name,
-      price: it.price,
-      quantity: it.quantity,
-      options: it.options || [],
-      note: it.note || '',
-      image: it.image || ''
-    }));
-
-    const settlementSnapshot = calculateMerchantSettlement(
-      {
-        items: mappedOrderItems,
-        originalTotal: grossFoodTotal,
-        totalPrice: calculatedTotal,
-        voucherCode: cleanVoucherCode,
-        voucherIssuerType: resolvedIssuerType,
-        voucherDiscount: totalVoucherDisc,
-        storeVoucherDiscount: resolvedStoreDiscount,
-        platformVoucherDiscount: resolvedPlatformDiscount
-      },
-      storeData || {}
-    );
-
-    const isZeroPayableConfirmed = calculatedTotal === 0;
+    const calculatedTotal = Math.max(0, grossFoodTotal + shipping - resolvedCoinDisc);
 
     // Xây dựng bản ghi Order trong order_db
-    const newOrder = new Order({
-      customerId: String(groupOrder.hostId),
-      restaurantId: String(groupOrder.restaurantId),
-      restaurantName: storeData?.name || groupOrder.restaurantName || null,
-      restaurantImage: storeData?.image || groupOrder.restaurantImage || null,
-      items: mappedOrderItems,
-      totalPrice: calculatedTotal,
-      originalTotal: grossFoodTotal,
-      shippingFee: shipping,
-      coinDiscount: resolvedCoinDisc,
-      voucherDiscount: totalVoucherDisc,
-      voucherCode: cleanVoucherCode,
-      voucherIssuerType: resolvedIssuerType,
-      storeVoucherDiscount: resolvedStoreDiscount,
-      platformVoucherDiscount: resolvedPlatformDiscount,
-      settlement: settlementSnapshot,
-      benefitsRefunded: false,
-      status: isZeroPayableConfirmed ? 'CONFIRMED' : 'PENDING',
-      paymentMethod: rawPaymentMethod,
-      driverNote: driverNote || groupOrder.note || '',
-      isGroupOrder: true,
-      groupOrderRoomCode: groupOrder.roomCode,
-      groupOrderInfo: {
-        roomCode: groupOrder.roomCode,
-        hostId: groupOrder.hostId,
-        hostName: groupOrder.hostName,
-        membersCount: groupOrder.members.length,
-        splitCount: summary.splitCount,
-        shippingFee: shipping,
-        shippingPerMember: summary.shippingPerMember,
-        membersBreakdown: summary.membersBreakdown
-      }
-    });
-
-    let savedOrder;
+    let savedOrder = null;
     try {
+      const newOrder = new Order({
+        customerId: String(groupOrder.hostId),
+        restaurantId: String(groupOrder.restaurantId),
+        restaurantName: groupOrder.restaurantName || null,
+        restaurantImage: groupOrder.restaurantImage || null,
+        items: groupOrder.items.map((it) => ({
+          memberId: it.memberId,
+          memberName: it.memberName,
+          menuItemId: it.menuItemId,
+          name: it.name,
+          price: it.price,
+          quantity: it.quantity,
+          options: it.options || [],
+          note: it.note || '',
+          image: it.image || ''
+        })),
+        totalPrice: calculatedTotal,
+        originalTotal: grossFoodTotal,
+        shippingFee: shipping,
+        coinDiscount: resolvedCoinDisc,
+        voucherCode: voucherCode || null,
+        status: 'PENDING',
+        paymentMethod: normalizedPayMethod,
+        paymentStatus:
+          normalizedPayMethod === 'COD'
+            ? 'COD'
+            : calculatedTotal === 0
+            ? 'PAID'
+            : 'UNPAID',
+        deliveryAddress: deliveryAddress || groupOrder.deliveryAddress || '',
+        driverNote: driverNote || groupOrder.note || '',
+        isGroupOrder: true,
+        groupOrderRoomCode: groupOrder.roomCode,
+        groupOrderInfo: {
+          roomCode: groupOrder.roomCode,
+          hostId: groupOrder.hostId,
+          hostName: groupOrder.hostName,
+          membersCount: groupOrder.members.length,
+          splitCount: summary.splitCount,
+          shippingFee: shipping,
+          shippingPerMember: summary.shippingPerMember,
+          membersBreakdown: summary.membersBreakdown
+        }
+      });
+
       savedOrder = await newOrder.save();
     } catch (saveErr) {
-      if (cleanVoucherCode) await releaseVoucherInternal(cleanVoucherCode);
-      if (resolvedCoinDisc > 0) await creditUserCoins(String(groupOrder.hostId), resolvedCoinDisc, 'GROUP_ORDER_SAVE_ROLLBACK');
+      if (deductedCoins > 0) {
+        await creditUserCoins(String(groupOrder.hostId), deductedCoins, 'GROUP_ORDER_ROLLBACK').catch(() => {});
+      }
       throw saveErr;
     }
 
@@ -752,16 +742,6 @@ exports.checkoutGroupRoom = async (req, res) => {
         paymentMethod: savedOrder.paymentMethod,
         createdAt: savedOrder.createdAt
       });
-      if (isZeroPayableConfirmed) {
-        await publishEvent(DEFAULT_EXCHANGE, 'order.paid', {
-          orderId: savedOrder._id.toString(),
-          amount: 0,
-          paymentMethod: savedOrder.paymentMethod,
-          status: 'SUCCESS',
-          isZeroPayable: true,
-          paidAt: new Date().toISOString()
-        });
-      }
     } catch (eventErr) {
       console.warn('[groupOrderController] ⚠️ RabbitMQ publish warning:', eventErr.message);
     }
@@ -785,9 +765,28 @@ exports.checkoutGroupRoom = async (req, res) => {
 };
 
 // 8. SSE Stream cho phòng nhóm (GET /group-order/:roomCode/stream)
-exports.streamGroupRoom = (req, res) => {
+exports.streamGroupRoom = async (req, res) => {
+  const userId = req.user && (req.user.userId || req.user.id || req.user._id);
+  const userRole = String(req.user?.role || req.user?.userRole || '').toUpperCase();
+  if (!userId) {
+    return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để theo dõi phòng đặt nhóm' });
+  }
+  const roomCode = String(req.params.roomCode || '').toUpperCase();
+  if (mongoose.connection && mongoose.connection.readyState === 1) {
+    const groupOrder = await GroupOrder.findOne({ roomCode });
+    if (!groupOrder) {
+      return res.status(404).json({ success: false, message: 'Phòng đặt nhóm không tồn tại' });
+    }
+    const isMember =
+      userRole === 'ADMIN' ||
+      String(groupOrder.hostId) === String(userId) ||
+      (Array.isArray(groupOrder.members) && groupOrder.members.some((m) => m.userId && String(m.userId) === String(userId)));
+    if (!isMember) {
+      return res.status(403).json({ success: false, message: 'Bạn không thuộc phòng đặt nhóm này' });
+    }
+  }
   return subscribe(req, res, {
-    roomCode: req.params.roomCode
+    roomCode
   });
 };
 

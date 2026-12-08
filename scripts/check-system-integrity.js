@@ -18,9 +18,12 @@ try {
   dns.setServers(['8.8.8.8', '1.1.1.1']);
 } catch (e) {}
 
-const BASE_CLUSTER_URI =
-  process.env.MONGO_URI ||
-  'mongodb://127.0.0.1:27017';
+const BASE_CLUSTER_URI = process.env.MONGO_URI || '';
+
+if (!BASE_CLUSTER_URI && (!process.env.MONGO_URI_AUTH || !process.env.MONGO_URI_RESTAURANT)) {
+  console.error('❌ Thiếu MONGO_URI hoặc các biến MONGO_URI_* trong môi trường (.env).');
+  process.exit(1);
+}
 
 const DB_URIS = {
   auth: process.env.MONGO_URI_AUTH || `${BASE_CLUSTER_URI}/auth_db?retryWrites=true&w=majority`,

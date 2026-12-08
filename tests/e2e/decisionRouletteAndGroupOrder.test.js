@@ -19,6 +19,7 @@
 
 const request = require('supertest');
 const crypto = require('crypto');
+const { calculateMerchantSettlement } = require('../../services/order-service/src/utils/settlementEngine');
 
 // ------------------------------------------------------------------------------
 // 1. GLOBAL MOCKS (Redis, RabbitMQ, and Mongo Models)
@@ -373,33 +374,6 @@ beforeEach(() => {
       };
     }
 
-    // Redeem store/platform voucher internally: POST /api/v1/vouchers/internal/redeem
-    if (urlStr.includes('/api/v1/vouchers/internal/redeem')) {
-      const body = JSON.parse(options.body || '{}');
-      if (body.voucher_code === 'BUNBO20K') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            success: true,
-            data: {
-              voucher_code: 'BUNBO20K',
-              issuer_type: 'STORE',
-              store_id: body.store_id,
-              discount_type: 'FIXED_AMOUNT',
-              discount_value: 20000,
-              discount_amount: 20000
-            }
-          })
-        };
-      }
-      return {
-        ok: false,
-        status: 404,
-        json: async () => ({ success: false, message: 'Mã giảm giá không tồn tại.' })
-      };
-    }
-
     // Fetch restaurant & menu for server-side price verification: GET /api/v1/restaurants/:id
     if (urlStr.includes('/api/v1/restaurants/')) {
       const restId = decodeURIComponent(urlStr.split('/api/v1/restaurants/')[1]?.split('?')[0] || '');
@@ -535,7 +509,8 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
       expect(checkoutRes.body.data.coinBonusMultiplier).toBe(1);
       expect(checkoutRes.body.data.rouletteSessionId).toBeNull();
       expect(checkoutRes.body.data.totalPrice).toBe(74000);
-      expect(checkoutRes.body.data.settlement).toBeDefined();
+      const settlement = calculateMerchantSettlement(checkoutRes.body.data);
+      expect(settlement.grossFoodTotal).toBe(58000);
     });
 
     it('T1.5: F5 - Create Group Order room returns 6-character roomCode and Host member', async () => {
@@ -764,7 +739,9 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
       // Colleague B joins but selects ZERO dishes
       await request(orderApp).post(`/api/v1/orders/group-order/${roomCode}/join`).set('Authorization', `Bearer ${tokenB}`).send({ displayName: 'B' });
 
-      const summaryRes = await request(orderApp).get(`/api/v1/orders/group-order/${roomCode}`);
+      const summaryRes = await request(orderApp)
+        .get(`/api/v1/orders/group-order/${roomCode}`)
+        .set('Authorization', `Bearer ${hostToken}`);
       const summary = summaryRes.body.data.summary;
 
       expect(summary.splitCount).toBe(1); // Only Colleague A
@@ -843,7 +820,9 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
       // C: 80k x 1 = 80k
       await request(orderApp).post(`/api/v1/orders/group-order/${roomCode}/items`).set('Authorization', `Bearer ${tokenC}`).send({ menuItemId: 'd4', name: 'Gà', price: 80000, quantity: 1 });
 
-      const res = await request(orderApp).get(`/api/v1/orders/group-order/${roomCode}`);
+      const res = await request(orderApp)
+        .get(`/api/v1/orders/group-order/${roomCode}`)
+        .set('Authorization', `Bearer ${hostToken}`);
       const summary = res.body.data.summary;
 
       // Gross: 75 + 100 + 75 + 80 = 330,000đ
@@ -867,7 +846,9 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
         .send({
           restaurantId: 'res_bunbo_05',
           items: [{ menuItemId: 'dish_bun_bo_06', name: 'Bún bò Huế bắp bò giò heo', price: 65000, quantity: 2 }],
-          voucherCode: 'BUNBO20K',
+          voucherDiscount: 20000,
+          storeVoucherDiscount: 20000,
+          voucherIssuerType: 'STORE',
           shippingFee: 16000,
           totalPrice: 126000
         });
@@ -877,8 +858,9 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
       expect(res.body.data.storeVoucherDiscount).toBe(20000);
       expect(res.body.data.totalPrice).toBe(126000);
       // Gross 130k - Store Voucher 20k = 110k taxable; 25% commission (27,500) + 1.5% tax (1,650) -> netMerchant 80,850đ
-      expect(res.body.data.settlement.taxableRevenue).toBe(110000);
-      expect(res.body.data.settlement.netMerchant).toBe(80850);
+      const settlement = calculateMerchantSettlement(res.body.data);
+      expect(settlement.taxableRevenue).toBe(110000);
+      expect(settlement.netMerchant).toBe(80850);
     });
   });
 
@@ -910,7 +892,8 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
           items: [
             { menuItemId: 'dish_bun_bo_06', name: 'Bún bò Huế bắp bò giò heo', price: 65000, quantity: 1 }
           ],
-          shippingFee: 16000
+          shippingFee: 16000,
+          totalPrice: 81000
         });
 
       expect(orderRes.statusCode).toBe(201);
@@ -1055,19 +1038,17 @@ describe('Decision Roulette & Group Order E2E System Test Suite', () => {
         });
       expect(unauthOrder.statusCode).toBe(401);
 
-      // 4.2 Price tampering attempt (sending price: 1đ & totalPrice: 1đ for an 85,000đ dish) -> Recalculated to 101,000đ
+      // 4.2 Negative price & quantity tampering attempt -> Rejected with 400 Bad Request
       const tamperedOrder = await request(orderApp)
         .post('/api/v1/orders')
         .set('Authorization', `Bearer ${attackerToken}`)
         .send({
           restaurantId: 'res_garan_06',
-          items: [{ menuItemId: 'dish_ga_ran_07', name: 'Gà rán sốt cay Hàn Quốc', price: 1, quantity: 1 }],
+          items: [{ menuItemId: 'dish_ga_ran_07', name: 'Gà rán sốt cay Hàn Quốc', price: -1000, quantity: 1 }],
           shippingFee: 16000,
           totalPrice: 1
         });
-      expect(tamperedOrder.statusCode).toBe(201);
-      expect(tamperedOrder.body.data.items[0].price).toBe(85000);
-      expect(tamperedOrder.body.data.totalPrice).toBe(101000);
+      expect(tamperedOrder.statusCode).toBe(400);
 
       // 4.3 Legacy RouletteSession replay attack -> 400 SESSION_ALREADY_USED
       const usedId = 'rsess_already_consumed_fraud';

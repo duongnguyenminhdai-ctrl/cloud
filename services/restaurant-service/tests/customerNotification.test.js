@@ -1,6 +1,6 @@
 const request = require('supertest');
 
-jest.mock('../redis', () => ({
+jest.mock('../src/config/redis', () => ({
   client: { isOpen: true, exists: jest.fn().mockResolvedValue(true) },
   getCache: jest.fn(),
   setCache: jest.fn(),
@@ -28,7 +28,9 @@ jest.mock('../src/middlewares/authMiddleware', () => ({
     req.user = { userId: 'user_123', name: 'Nguyễn Văn Test', role: 'USER' };
     next();
   },
-  requireAdmin: (req, res, next) => next()
+  optionalAuth: (req, res, next) => next(),
+  requireAdmin: (req, res, next) => next(),
+  verifyInternalService: (req, res, next) => next()
 }));
 
 const CustomerNotification = require('../src/models/CustomerNotification');

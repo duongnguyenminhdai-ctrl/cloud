@@ -21,7 +21,6 @@ import {
   Phone,
   Shield,
   KeyRound,
-  Users,
   Calendar,
   Coffee,
   RotateCw,
@@ -29,9 +28,9 @@ import {
   ArrowUp,
   ArrowDown,
   HelpCircle,
-  Send,
   Eye,
   CheckCircle2,
+  XCircle,
   AlertTriangle,
   Lock,
   Wallet,
@@ -39,7 +38,6 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   CalendarDays,
-  UserPlus,
   BadgeAlert,
   Bell,
   Unlock,
@@ -53,11 +51,14 @@ import {
   Image as ImageIcon,
   Link as LinkIcon,
   Loader2,
-  Search
+  Search,
+  Landmark
 } from 'lucide-react';
 import { storeApi, orderApi, reviewApi, uploadApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import Pagination, { paginateList } from '../components/Pagination';
+import PhoneVerificationBox from '../components/PhoneVerificationBox';
+import { VIETNAM_VNPAY_BANKS, findVNPayBank } from '../constants/vietnamBanks';
 import { compressReviewImage } from '../utils/imageHelpers';
 import {
   calculateMerchantSettlement,
@@ -75,12 +76,20 @@ const formatVND = (amount) => {
   return new Intl.NumberFormat('vi-VN').format(Math.round(amount || 0)) + ' đ';
 };
 
+// Nhãn vai trò tại cửa hàng (Chỉ quản lý theo role Chủ quán)
+const STORE_ROLE_LABELS = {
+  OWNER: 'Chủ quán'
+};
+
 export default function MerchantDashboard() {
   const { user, isAuthenticated } = useAuth();
   const navigate = useNavigate();
 
-  // Dữ liệu cửa hàng
+  // Dữ liệu cửa hàng & vai trò chủ quán
   const [store, setStore] = useState(null);
+  const [userRoleInStore, setUserRoleInStore] = useState('OWNER');
+  const isStoreOwner = userRoleInStore === 'OWNER';
+  const canManageStore = isStoreOwner;
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [successToast, setSuccessToast] = useState('');
@@ -132,7 +141,10 @@ export default function MerchantDashboard() {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [showOrderModal, setShowOrderModal] = useState(false);
   const [showModifyModal, setShowModifyModal] = useState(false);
+  const [modifyModalMode, setModifyModalMode] = useState('modify'); // 'modify' | 'cancel'
   const [modifyReason, setModifyReason] = useState('Món đã hết'); // 'Món đã hết' | 'Sai giá món'
+  const [merchantCancelReason, setMerchantCancelReason] = useState('Quán hết món / hết nguyên liệu');
+  const [cancellingMerchantOrder, setCancellingMerchantOrder] = useState(false);
   const [modifyingItems, setModifyingItems] = useState([]);
 
   // =========================================================================
@@ -148,6 +160,10 @@ export default function MerchantDashboard() {
   // Modal Sắp xếp thứ tự danh mục (Image 5)
   const [showCategoryOrderModal, setShowCategoryOrderModal] = useState(false);
   const [editingCategories, setEditingCategories] = useState([]);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [renamingCatId, setRenamingCatId] = useState(null);
+  const [renamingCatName, setRenamingCatName] = useState('');
+  const [savingCategories, setSavingCategories] = useState(false);
 
   // Modal Thêm / Sửa Nhóm Topping (Images 7, 8)
   const [showToppingGroupModal, setShowToppingGroupModal] = useState(false);
@@ -194,6 +210,9 @@ export default function MerchantDashboard() {
   // =========================================================================
   const [showBusyModal, setShowBusyModal] = useState(false);
   const [busyDuration, setBusyDuration] = useState('30'); // '30' | '60' | 'today' | 'custom'
+  const [weeklyDraft, setWeeklyDraft] = useState(null);
+  const [isWeeklyDirty, setIsWeeklyDirty] = useState(false);
+  const weeklyDirtyRef = useRef(false);
   const [showSpecialScheduleModal, setShowSpecialScheduleModal] = useState(false);
   const [specialScheduleForm, setSpecialScheduleForm] = useState({
     date: new Date().toISOString().split('T')[0],
@@ -202,22 +221,7 @@ export default function MerchantDashboard() {
     shifts: [{ open: '08:00', close: '22:00' }]
   });
 
-  // =========================================================================
-  // 4. PHÂN HỆ QUẢN LÝ NHÂN VIÊN (Images 16 - 17)
-  // =========================================================================
-  const [showStaffModal, setShowStaffModal] = useState(false);
-  const [staffForm, setStaffForm] = useState({
-    phone: '',
-    role: 'STAFF', // 'MANAGER' | 'CASHIER' | 'CHEF' | 'STAFF'
-    scope: 'ALL' // 'ALL' | 'SPECIFIC'
-  });
-  const [lookupUserResult, setLookupUserResult] = useState(null);
-  const [lookingUpUser, setLookingUpUser] = useState(false);
-  const [lookupUserError, setLookupUserError] = useState('');
-  const [invitingStaff, setInvitingStaff] = useState(false);
-
-  // =========================================================================
-  // 5. PHÂN HỆ TÀI CHÍNH & VÍ ĐỐI TÁC (Images 17 - 18)
+  // 4. PHÂN HỆ TÀI CHÍNH & VÍ ĐỐI TÁC (Images 17 - 18)
   // =========================================================================
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
   const [withdrawStep, setWithdrawStep] = useState('amount'); // 'amount' | 'pin' | 'success'
@@ -225,6 +229,43 @@ export default function MerchantDashboard() {
   const [enteredPin, setEnteredPin] = useState('');
   const [pinError, setPinError] = useState('');
   const [lastPayoutRecord, setLastPayoutRecord] = useState(null);
+
+  // Modal Thiết lập / Đổi / Quên mã PIN rút tiền 6 số (Xác minh SĐT)
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [pinModalMode, setPinModalMode] = useState('create'); // 'create' | 'change' | 'reset_phone'
+  const [pinForm, setPinForm] = useState({ oldPin: '', newPin: '', confirmPin: '' });
+  const [pinPhone, setPinPhone] = useState('');
+  const [pinPhoneProofToken, setPinPhoneProofToken] = useState('');
+  const [pinModalError, setPinModalError] = useState('');
+  const [savingPin, setSavingPin] = useState(false);
+
+  // Modal Chỉnh sửa Tài khoản ngân hàng thụ hưởng chuẩn VNPay (Xác minh SĐT)
+  const [showBankModal, setShowBankModal] = useState(false);
+  const [bankSearch, setBankSearch] = useState('');
+  const [bankForm, setBankForm] = useState({
+    bankCode: 'VCB',
+    bankName: 'Vietcombank',
+    accountNumber: '',
+    accountHolder: '',
+    branch: ''
+  });
+  const [bankPhone, setBankPhone] = useState('');
+  const [bankPhoneProofToken, setBankPhoneProofToken] = useState('');
+  const [bankModalError, setBankModalError] = useState('');
+  const [savingBank, setSavingBank] = useState(false);
+
+  const hasWalletPin = Boolean(store?.wallet?.hasPin);
+  const merchantRegisteredPhone = store?.repPhone || store?.phone || user?.phone || '';
+  const filteredVnpayBanks = useMemo(() => {
+    const q = bankSearch.trim().toLowerCase();
+    if (!q) return VIETNAM_VNPAY_BANKS;
+    return VIETNAM_VNPAY_BANKS.filter(
+      (b) =>
+        b.code.toLowerCase().includes(q) ||
+        b.shortName.toLowerCase().includes(q) ||
+        b.fullName.toLowerCase().includes(q)
+    );
+  }, [bankSearch]);
 
   // Hiển thị toast thông báo
   const showToast = (msg) => {
@@ -278,6 +319,11 @@ export default function MerchantDashboard() {
       if (res.data?.success) {
         const storeData = res.data.data;
         setStore(storeData);
+        if (!weeklyDirtyRef.current) {
+          setWeeklyDraft(storeData.weeklySchedule ? JSON.parse(JSON.stringify(storeData.weeklySchedule)) : null);
+        }
+        const roleFromServer = res.data.userRoleInStore || 'OWNER';
+        setUserRoleInStore(roleFromServer);
         const currentUserId = user?.id || user?._id || user?.userId;
         if (currentUserId && storeData.status) {
           localStorage.setItem(`foodfast_store_status_${currentUserId}`, storeData.status);
@@ -308,6 +354,10 @@ export default function MerchantDashboard() {
     } catch (err) {
       if (!silent) {
         if (err.response?.status === 404) {
+          const currentUserId = user?.id || user?._id || user?.userId;
+          if (currentUserId) {
+            localStorage.removeItem(`foodfast_store_status_${currentUserId}`);
+          }
           navigate('/merchant/status');
         } else {
           setErrorMsg(err.response?.data?.message || err.message || 'Lỗi tải thông tin quán');
@@ -400,6 +450,12 @@ export default function MerchantDashboard() {
   useEffect(() => {
     showCategoryModalRef.current = showCategoryOrderModal;
   }, [showCategoryOrderModal]);
+
+  useEffect(() => {
+    if (!isStoreOwner && activeMainTab === 'wallet') {
+      setActiveMainTab('orders');
+    }
+  }, [isStoreOwner, activeMainTab]);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -543,7 +599,7 @@ export default function MerchantDashboard() {
     if (orderSubTab === 'all') return orders;
     if (orderSubTab === 'new') return orders.filter((o) => ['PENDING', 'NEW'].includes(o.status));
     if (orderSubTab === 'preparing') return orders.filter((o) => ['CONFIRMED', 'PREPARING'].includes(o.status));
-    if (orderSubTab === 'delivering') return orders.filter((o) => ['FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status));
+    if (orderSubTab === 'delivering') return orders.filter((o) => ['READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status));
     if (orderSubTab === 'history') return orders.filter((o) => ['COMPLETED', 'DELIVERED', 'CANCELLED'].includes(o.status));
     return orders;
   }, [orders, orderSubTab]);
@@ -614,12 +670,12 @@ export default function MerchantDashboard() {
       }
     });
 
-    // 3. Đảm bảo 3 danh mục mặc định luôn có mặt
-    defaultCats.forEach((dc) => {
-      if (!catsMap.has(dc.id)) {
+    // 3. Chỉ tự thêm danh mục mặc định khi quán chưa từng thiết lập danh mục nào
+    if (catsMap.size === 0) {
+      defaultCats.forEach((dc) => {
         catsMap.set(dc.id, { ...dc, order: dc.order || catsMap.size + 1 });
-      }
-    });
+      });
+    }
 
     return Array.from(catsMap.values()).sort((a, b) => (a.order || 0) - (b.order || 0));
   }, [store?.categories, store?.menuItems, editingCategories]);
@@ -654,13 +710,6 @@ export default function MerchantDashboard() {
     [store?.specialSchedules, specialSchedulePage]
   );
 
-  const [staffPage, setStaffPage] = useState(1);
-  const STAFF_PAGE_SIZE = 6;
-  const paginatedStaff = useMemo(
-    () => paginateList(store?.staff || [], staffPage, STAFF_PAGE_SIZE),
-    [store?.staff, staffPage]
-  );
-
   const [merchantVoucherPage, setMerchantVoucherPage] = useState(1);
   const MERCHANT_VOUCHER_PAGE_SIZE = 4;
 
@@ -690,24 +739,52 @@ export default function MerchantDashboard() {
     }
   };
 
-  // Báo đã nấu xong món -> chuyển sang READY
+  // Báo đã nấu xong món -> chuyển sang FINDING_DRIVER để điều phối tài xế
   const handleReadyOrder = async (orderId) => {
     try {
-      await orderApi.updateStatus(orderId, { status: 'READY' });
+      await orderApi.updateStatus(orderId, { status: 'FINDING_DRIVER' });
       showToast('Đã báo hoàn tất làm món! Đang chờ tài xế đến nhận.');
       fetchOrders();
-      publishRealtimeSignal('order', { type: 'order.updated', orderId, status: 'READY' });
+      publishRealtimeSignal('order', { type: 'order.updated', orderId, status: 'FINDING_DRIVER' });
     } catch (err) {
       alert('Lỗi cập nhật: ' + (err.response?.data?.message || err.message));
     }
   };
 
-  // Mở modal Chỉnh sửa đơn do Hết món / Sai giá (Image 2)
-  const handleOpenModifyModal = (order) => {
+  // Mở modal Chỉnh sửa đơn hoặc Từ chối / Hủy đơn
+  const handleOpenModifyModal = (order, defaultMode = 'modify') => {
     setSelectedOrder(order);
     setModifyingItems(order.items ? JSON.parse(JSON.stringify(order.items)) : []);
     setModifyReason('Món đã hết');
+    setMerchantCancelReason('Quán hết món / hết nguyên liệu');
+    setModifyModalMode(defaultMode);
     setShowModifyModal(true);
+  };
+
+  // Chủ quán xác nhận từ chối / hủy toàn bộ đơn hàng
+  const handleConfirmMerchantCancelOrder = async () => {
+    if (!selectedOrder) return;
+    setCancellingMerchantOrder(true);
+    try {
+      await orderApi.updateStatus(selectedOrder._id, {
+        status: 'CANCELLED',
+        cancelReason: merchantCancelReason.trim() || 'Quán từ chối đơn / Hết món'
+      });
+      showToast('Đã từ chối / hủy đơn hàng và thông báo hoàn trả cho khách hàng!');
+      setShowModifyModal(false);
+      setSelectedOrder(null);
+      fetchOrders();
+      fetchStoreData?.();
+      publishRealtimeSignal('order', {
+        type: 'order.updated',
+        orderId: selectedOrder._id,
+        status: 'CANCELLED'
+      });
+    } catch (err) {
+      alert('Không thể hủy đơn: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setCancellingMerchantOrder(false);
+    }
   };
 
   // Xóa một món hết khỏi đơn hàng
@@ -760,16 +837,56 @@ export default function MerchantDashboard() {
     }
   };
 
-  // Lưu thứ tự danh mục món ăn (Image 5)
+  const handleOpenCategoryModal = () => {
+    setEditingCategories(availableCategories.map((c, idx) => ({ ...c, order: idx + 1 })));
+    setNewCategoryName('');
+    setRenamingCatId(null);
+    setRenamingCatName('');
+    setShowCategoryOrderModal(true);
+  };
+
+  // Lưu danh sách & thứ tự danh mục món ăn (Thêm / Sửa / Xóa / Sắp xếp)
   const handleSaveCategoryOrder = async () => {
+    let listToSave = editingCategories.map((c, idx) => ({
+      id: c.id,
+      name: String(c.name || '').trim(),
+      order: idx + 1
+    }));
+
+    if (renamingCatId && renamingCatName.trim()) {
+      listToSave = listToSave.map((c) =>
+        c.id === renamingCatId ? { ...c, name: renamingCatName.trim() } : c
+      );
+      setRenamingCatId(null);
+      setRenamingCatName('');
+    }
+
+    listToSave = listToSave.filter((c) => c.name);
+    if (listToSave.length === 0) {
+      alert('Cửa hàng cần có ít nhất 1 danh mục món ăn!');
+      return;
+    }
+
+    setSavingCategories(true);
     try {
-      await storeApi.updateCategories({ categories: editingCategories });
-      showToast('Đã lưu thứ tự danh mục thành công!');
+      const res = await storeApi.updateCategories({ categories: listToSave });
+      const savedCats = Array.isArray(res.data?.data) ? res.data.data : listToSave;
+      const savedItems = Array.isArray(res.data?.menuItems) ? res.data.menuItems : store?.menuItems;
+      setEditingCategories(savedCats);
+      if (store) {
+        setStore({ ...store, categories: savedCats, menuItems: savedItems });
+      }
+      if (selectedCategory !== 'ALL' && !savedCats.some((c) => c.id === selectedCategory)) {
+        setSelectedCategory('ALL');
+      }
+      showToast('Đã lưu danh mục thực đơn thành công!');
       setShowCategoryOrderModal(false);
       fetchStoreData({ silent: true });
       publishRealtimeSignal('restaurant', { type: 'store.menu_updated', storeId: store?._id });
     } catch (err) {
-      alert('Lỗi lưu thứ tự: ' + (err.response?.data?.message || err.message));
+      alert('Lỗi lưu danh mục: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setSavingCategories(false);
     }
   };
 
@@ -781,23 +898,80 @@ export default function MerchantDashboard() {
     const temp = updated[index];
     updated[index] = updated[targetIdx];
     updated[targetIdx] = temp;
-    // Cập nhật lại trường order
     updated.forEach((c, idx) => {
       c.order = idx + 1;
     });
     setEditingCategories(updated);
   };
 
-  // Thêm mới danh mục
-  const handleAddCategory = () => {
-    const catName = prompt('Nhập tên danh mục món mới (VD: Cơm trưa, Trà sữa, Khai vị):');
-    if (!catName || !catName.trim()) return;
+  // Thêm mới danh mục trực tiếp từ input trong Modal
+  const handleAddCategory = (e) => {
+    if (e) e.preventDefault();
+    const trimmed = newCategoryName.trim();
+    if (!trimmed) return;
+    if (editingCategories.some((c) => c.name.trim().toLowerCase() === trimmed.toLowerCase())) {
+      alert(`Danh mục "${trimmed}" đã tồn tại!`);
+      return;
+    }
     const newCat = {
       id: `cat_${Date.now()}`,
-      name: catName.trim(),
+      name: trimmed,
       order: editingCategories.length + 1
     };
     setEditingCategories([...editingCategories, newCat]);
+    setNewCategoryName('');
+  };
+
+  const handleStartRenameCategory = (cat) => {
+    setRenamingCatId(cat.id);
+    setRenamingCatName(cat.name);
+  };
+
+  const handleCommitRenameCategory = () => {
+    if (!renamingCatId) return;
+    const trimmed = renamingCatName.trim();
+    if (!trimmed) {
+      alert('Tên danh mục không được để trống!');
+      return;
+    }
+    const duplicated = editingCategories.some(
+      (c) => c.id !== renamingCatId && c.name.trim().toLowerCase() === trimmed.toLowerCase()
+    );
+    if (duplicated) {
+      alert(`Danh mục "${trimmed}" đã tồn tại!`);
+      return;
+    }
+    setEditingCategories((prev) =>
+      prev.map((c) => (c.id === renamingCatId ? { ...c, name: trimmed } : c))
+    );
+    setRenamingCatId(null);
+    setRenamingCatName('');
+  };
+
+  const handleDeleteCategory = (cat) => {
+    if (editingCategories.length <= 1) {
+      alert('Cửa hàng cần giữ lại ít nhất 1 danh mục món ăn!');
+      return;
+    }
+    const linkedCount = (store?.menuItems || []).filter(
+      (m) => (m.categoryId || m.category) === cat.id
+    ).length;
+    if (
+      linkedCount > 0 &&
+      !window.confirm(
+        `Danh mục "${cat.name}" hiện đang có ${linkedCount} món ăn.\nNếu xóa, các món đó sẽ được chuyển sang danh mục đầu tiên còn lại. Bạn có chắc muốn xóa?`
+      )
+    ) {
+      return;
+    }
+    const next = editingCategories
+      .filter((c) => c.id !== cat.id)
+      .map((c, idx) => ({ ...c, order: idx + 1 }));
+    setEditingCategories(next);
+    if (renamingCatId === cat.id) {
+      setRenamingCatId(null);
+      setRenamingCatName('');
+    }
   };
 
   // Thêm nhanh danh mục ngay trong Modal Món ăn
@@ -837,25 +1011,31 @@ export default function MerchantDashboard() {
       return;
     }
 
+    let compressed = null;
     try {
       setUploadingDishImage(true);
       setDishImageError(false);
 
       // 1. Nén ảnh nhanh phía client qua canvas
-      const compressed = await compressReviewImage(file);
+      compressed = await compressReviewImage(file);
       // Hiển thị preview lạc quan ngay lập tức
       setItemForm((prev) => ({ ...prev, image: compressed }));
 
-      // 2. Upload lên Cloudinary CDN
+      // 2. Upload lên Cloudinary CDN (hoặc fallback ảnh nén an toàn nếu CDN chưa cấu hình)
       const res = await uploadApi.uploadImage(compressed, 'foodfast/dishes');
       const cdnUrl = res.data?.data?.url || res.data?.url || res.data?.data?.secure_url;
       if (cdnUrl) {
         setItemForm((prev) => ({ ...prev, image: cdnUrl }));
-        showToast('Đã tải ảnh món lên Cloudinary CDN thành công!');
+        showToast(res.data?.fallback ? 'Đã nén và chọn ảnh món ăn thành công!' : 'Đã tải ảnh món lên Cloudinary CDN thành công!');
       }
     } catch (err) {
       console.error('Lỗi upload ảnh món:', err);
-      alert('Không thể tải ảnh lên: ' + (err.response?.data?.message || err.message));
+      if (compressed) {
+        setItemForm((prev) => ({ ...prev, image: compressed }));
+        showToast('Đã giữ ảnh nén trực tiếp cho món ăn (CDN tạm gián đoạn).');
+      } else {
+        alert('Không thể tải ảnh lên: ' + (err.response?.data?.message || err.message));
+      }
     } finally {
       setUploadingDishImage(false);
       if (dishFileInputRef.current) dishFileInputRef.current.value = '';
@@ -1086,6 +1266,20 @@ export default function MerchantDashboard() {
           busyUntil: busyUntil
         }
       });
+      setStore((prev) =>
+        prev
+          ? {
+              ...prev,
+              operatingStatus: {
+                ...(prev.operatingStatus || {}),
+                isOpen: true,
+                isBusy: true,
+                busyReason: 'Quán đang quá tải đơn bếp, tạm dừng nhận đơn mới',
+                busyUntil: busyUntil.toISOString()
+              }
+            }
+          : prev
+      );
       showToast(`Đã kích hoạt chế độ Quán Bận đến ${busyUntil.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}!`);
       setShowBusyModal(false);
       fetchStoreData({ silent: true });
@@ -1095,10 +1289,49 @@ export default function MerchantDashboard() {
     }
   };
 
+  // Tắt / Xóa chế độ Quán Bận ngay lập tức (khi hết bận đột xuất)
+  const handleClearBusyMode = async () => {
+    try {
+      await storeApi.updateOperations({
+        operatingStatus: {
+          isOpen: true,
+          isBusy: false,
+          busyReason: '',
+          busyUntil: null
+        }
+      });
+      setStore((prev) =>
+        prev
+          ? {
+              ...prev,
+              operatingStatus: {
+                ...(prev.operatingStatus || {}),
+                isOpen: true,
+                isBusy: false,
+                busyReason: '',
+                busyUntil: null
+              }
+            }
+          : prev
+      );
+      setShowBusyModal(false);
+      showToast('Đã tắt chế độ Quán Bận! Quán đã sẵn sàng nhận đơn mới.');
+      fetchStoreData({ silent: true });
+      publishRealtimeSignal('restaurant', { type: 'store.operations_updated', storeId: store?._id });
+    } catch (err) {
+      alert('Lỗi tắt trạng thái quán bận: ' + (err.response?.data?.message || err.message));
+    }
+  };
+
   // Lưu lịch thường ngày (Images 10, 11)
   const handleSaveWeeklySchedule = async (newWeekly) => {
     try {
-      await storeApi.updateOperations({ weeklySchedule: newWeekly });
+      const payloadWeekly = newWeekly || weeklyDraft || store?.weeklySchedule;
+      await storeApi.updateOperations({ weeklySchedule: payloadWeekly });
+      weeklyDirtyRef.current = false;
+      setIsWeeklyDirty(false);
+      setWeeklyDraft(payloadWeekly);
+      setStore((prev) => (prev ? { ...prev, weeklySchedule: payloadWeekly } : prev));
       showToast('Đã lưu Lịch mở cửa thường ngày thành công!');
       fetchStoreData({ silent: true });
       publishRealtimeSignal('restaurant', { type: 'store.operations_updated', storeId: store?._id });
@@ -1123,78 +1356,6 @@ export default function MerchantDashboard() {
   };
 
   // =========================================================================
-  // XỬ LÝ PHÂN HỆ QUẢN LÝ NHÂN VIÊN (Images 16, 17 - Người dùng thật & Lời mời)
-  // =========================================================================
-  const handleLookupUserByPhone = async (phoneInput) => {
-    const raw = String(phoneInput !== undefined ? phoneInput : staffForm.phone || '').trim();
-    if (!raw) {
-      setLookupUserError('Vui lòng nhập số điện thoại');
-      setLookupUserResult(null);
-      return;
-    }
-    setLookingUpUser(true);
-    setLookupUserError('');
-    try {
-      const res = await storeApi.lookupStaffUser(raw);
-      if (res.data?.success && res.data.data) {
-        setLookupUserResult(res.data.data);
-      } else {
-        setLookupUserResult(null);
-        setLookupUserError(res.data?.message || 'Không tìm thấy người dùng');
-      }
-    } catch (err) {
-      setLookupUserResult(null);
-      setLookupUserError(err.response?.data?.message || 'Không tìm thấy tài khoản người dùng với SĐT này trên FoodFast.');
-    } finally {
-      setLookingUpUser(false);
-    }
-  };
-
-  const handleInviteStaff = async () => {
-    if (!staffForm.phone) {
-      setLookupUserError('Vui lòng nhập Số điện thoại nhân viên!');
-      return;
-    }
-    setInvitingStaff(true);
-    setLookupUserError('');
-    try {
-      const res = await storeApi.inviteStaff({
-        phone: staffForm.phone,
-        role: staffForm.role,
-        scope: staffForm.scope
-      });
-      if (res.data?.success) {
-        showToast(res.data.message || 'Đã gửi lời mời thành công!');
-        setShowStaffModal(false);
-        setStaffForm({ phone: '', role: 'STAFF', scope: 'ALL' });
-        setLookupUserResult(null);
-        setLookupUserError('');
-        fetchStoreData({ silent: true });
-      } else {
-        setLookupUserError(res.data?.message || 'Không thể gửi lời mời');
-      }
-    } catch (err) {
-      setLookupUserError(err.response?.data?.message || err.message || 'Lỗi gửi lời mời');
-    } finally {
-      setInvitingStaff(false);
-    }
-  };
-
-  const handleDeleteStaff = async (staffId, staffName, status) => {
-    const actionLabel = status === 'PENDING' ? `hủy lời mời gửi tới [${staffName}]` : `xóa quyền nhân viên của [${staffName}]`;
-    if (!confirm(`Bạn có chắc chắn muốn ${actionLabel}?`)) return;
-    try {
-      const res = await storeApi.deleteStaff(staffId);
-      if (res.data?.success) {
-        showToast(res.data.message || 'Thao tác thành công!');
-        fetchStoreData({ silent: true });
-      }
-    } catch (err) {
-      alert('Lỗi: ' + (err.response?.data?.message || err.message));
-    }
-  };
-
-  // =========================================================================
   // XỬ LÝ PHÂN HỆ VÍ ĐỐI TÁC & RÚT TIỀN (Images 17, 18)
   // =========================================================================
   const handleOpenWithdrawModal = () => {
@@ -1207,6 +1368,17 @@ export default function MerchantDashboard() {
 
   // Chuyển sang bước nhập PIN 6 số
   const handleProceedToPin = () => {
+    const activeBankNumber = store?.wallet?.bankAccount?.accountNumber || store?.bankAccountNumber;
+    const activeBankName = store?.wallet?.bankAccount?.bankName || store?.bankName;
+    if (!activeBankName || !activeBankNumber) {
+      alert('Vui lòng cập nhật tài khoản ngân hàng thụ hưởng trước khi thực hiện rút tiền!');
+      return;
+    }
+    if (!hasWalletPin) {
+      setShowWithdrawModal(false);
+      handleOpenPinModal('create');
+      return;
+    }
     const amount = Number(withdrawAmount);
     const available = realMetrics.availableBalance;
     if (!amount || amount < 100000) {
@@ -1220,6 +1392,145 @@ export default function MerchantDashboard() {
     setWithdrawStep('pin');
     setEnteredPin('');
     setPinError('');
+  };
+
+  // Mở modal Thiết lập / Đổi / Đặt lại mã PIN rút tiền 6 số
+  const handleOpenPinModal = (preferredMode) => {
+    const nextMode = !hasWalletPin ? 'create' : preferredMode || 'change';
+    setPinModalMode(nextMode);
+    setPinForm({ oldPin: '', newPin: '', confirmPin: '' });
+    setPinPhone(merchantRegisteredPhone);
+    setPinPhoneProofToken('');
+    setPinModalError('');
+    setShowPinModal(true);
+  };
+
+  const handleSaveWalletPin = async (e) => {
+    e.preventDefault();
+    setPinModalError('');
+    if (!/^\d{6}$/.test(String(pinForm.newPin))) {
+      setPinModalError('Mã PIN mới phải gồm đúng 6 chữ số (0-9).');
+      return;
+    }
+    if (pinForm.newPin !== pinForm.confirmPin) {
+      setPinModalError('Mã PIN xác nhận không khớp với mã PIN mới.');
+      return;
+    }
+    if (pinModalMode === 'change') {
+      if (!/^\d{6}$/.test(String(pinForm.oldPin))) {
+        setPinModalError('Vui lòng nhập đúng mã PIN hiện tại (6 chữ số).');
+        return;
+      }
+    } else if (!pinPhoneProofToken) {
+      setPinModalError('Vui lòng xác minh số điện thoại chủ quán trước khi thiết lập mã PIN.');
+      return;
+    }
+
+    setSavingPin(true);
+    try {
+      const payload = {
+        action: 'set_pin',
+        newPin: pinForm.newPin,
+        confirmPin: pinForm.confirmPin
+      };
+      if (pinModalMode === 'change') {
+        payload.oldPin = pinForm.oldPin;
+      } else {
+        payload.phoneProofToken = pinPhoneProofToken;
+      }
+      const res = await storeApi.manageWallet(payload);
+      if (res.data?.success) {
+        if (res.data?.data?.wallet) {
+          setStore((prev) => (prev ? { ...prev, wallet: res.data.data.wallet } : prev));
+        }
+        setShowPinModal(false);
+        showToast(res.data?.message || 'Đã cập nhật mã PIN rút tiền 6 số!');
+        fetchStoreData({ silent: true });
+        publishRealtimeSignal('restaurant', { type: 'wallet.updated', storeId: store?._id });
+      }
+    } catch (err) {
+      setPinModalError(err.response?.data?.message || 'Không thể lưu mã PIN rút tiền.');
+    } finally {
+      setSavingPin(false);
+    }
+  };
+
+  // Mở modal Chỉnh sửa Ngân hàng thụ hưởng (Danh sách VNPay + Xác minh SĐT)
+  const handleOpenBankModal = () => {
+    const currentBank = store?.wallet?.bankAccount || {};
+    const matched = findVNPayBank(currentBank.bankCode || currentBank.bankName || store?.bankName);
+    setBankSearch('');
+    setBankForm({
+      bankCode: matched?.code || currentBank.bankCode || 'VCB',
+      bankName: matched?.value || currentBank.bankName || store?.bankName || 'Vietcombank',
+      accountNumber: currentBank.accountNumber || store?.bankAccountNumber || '',
+      accountHolder:
+        currentBank.accountHolder || store?.bankAccountHolder || store?.representativeName || '',
+      branch: currentBank.branch || store?.bankBranch || ''
+    });
+    setBankPhone(merchantRegisteredPhone);
+    setBankPhoneProofToken('');
+    setBankModalError('');
+    setShowBankModal(true);
+  };
+
+  const handleSaveBankAccount = async (e) => {
+    e.preventDefault();
+    setBankModalError('');
+    if (!bankPhoneProofToken) {
+      setBankModalError('Vui lòng xác minh số điện thoại chủ quán trước khi cập nhật ngân hàng thụ hưởng.');
+      return;
+    }
+    const cleanAccNum = String(bankForm.accountNumber || '').replace(/[\s-]/g, '').trim();
+    if (!/^[A-Za-z0-9]{6,25}$/.test(cleanAccNum)) {
+      setBankModalError('Số tài khoản ngân hàng phải gồm 6 - 25 ký tự chữ hoặc số hợp lệ.');
+      return;
+    }
+    if (!String(bankForm.accountHolder || '').trim() || String(bankForm.accountHolder || '').trim().length < 2) {
+      setBankModalError('Vui lòng nhập đầy đủ tên chủ tài khoản ngân hàng thụ hưởng.');
+      return;
+    }
+
+    setSavingBank(true);
+    try {
+      const res = await storeApi.manageWallet({
+        action: 'update_bank',
+        phoneProofToken: bankPhoneProofToken,
+        bankAccount: {
+          bankCode: bankForm.bankCode,
+          bankName: bankForm.bankName,
+          accountNumber: cleanAccNum,
+          accountHolder: bankForm.accountHolder.trim().toUpperCase(),
+          branch: bankForm.branch.trim()
+        }
+      });
+      if (res.data?.success) {
+        const updatedBank = res.data?.data?.bankAccount;
+        setStore((prev) =>
+          prev
+            ? {
+                ...prev,
+                bankName: updatedBank?.bankName || prev.bankName,
+                bankAccountNumber: updatedBank?.accountNumber || prev.bankAccountNumber,
+                bankAccountHolder: updatedBank?.accountHolder || prev.bankAccountHolder,
+                bankBranch: updatedBank?.branch ?? prev.bankBranch,
+                wallet: res.data?.data?.wallet || {
+                  ...prev.wallet,
+                  bankAccount: updatedBank
+                }
+              }
+            : prev
+        );
+        setShowBankModal(false);
+        showToast('Đã cập nhật tài khoản ngân hàng thụ hưởng thành công!');
+        fetchStoreData({ silent: true });
+        publishRealtimeSignal('restaurant', { type: 'wallet.updated', storeId: store?._id });
+      }
+    } catch (err) {
+      setBankModalError(err.response?.data?.message || 'Không thể cập nhật tài khoản ngân hàng.');
+    } finally {
+      setSavingBank(false);
+    }
   };
 
   // Xử lý bấm phím số trên bàn phím PIN pad bảo mật (Image 18)
@@ -1496,7 +1807,15 @@ export default function MerchantDashboard() {
 
   const isStoreBanned = store.status === 'BANNED' || store.status === 'LOCKED' || Boolean(store.banInfo?.isBanned);
   const isStoreOpen = !isStoreBanned && store.operatingStatus?.isOpen !== false;
-  const isStoreBusy = !isStoreBanned && Boolean(store.operatingStatus?.isBusy);
+  const storeBusyUntilDate = store.operatingStatus?.busyUntil ? new Date(store.operatingStatus.busyUntil) : null;
+  const isStoreBusy =
+    !isStoreBanned &&
+    Boolean(store.operatingStatus?.isBusy) &&
+    (!storeBusyUntilDate || Number.isNaN(storeBusyUntilDate.getTime()) || storeBusyUntilDate > new Date());
+  const storeBusyUntilLabel =
+    storeBusyUntilDate && !Number.isNaN(storeBusyUntilDate.getTime())
+      ? storeBusyUntilDate.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+      : '';
 
   return (
     <div className="min-h-screen merchant-sketchbook-theme pb-16 text-[#2b2721]">
@@ -1576,7 +1895,7 @@ export default function MerchantDashboard() {
                   </span>
                 ) : isStoreBusy ? (
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/40 animate-pulse">
-                    Quán Bận
+                    Quán Bận{storeBusyUntilLabel ? ` (đến ${storeBusyUntilLabel})` : ''}
                   </span>
                 ) : isStoreOpen ? (
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/40">
@@ -1587,6 +1906,9 @@ export default function MerchantDashboard() {
                     Đã đóng cửa
                   </span>
                 )}
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#f2ece1] dark:bg-slate-800 text-[#845831] dark:text-orange-300 border border-[rgba(154,106,62,0.25)] dark:border-slate-700 shrink-0">
+                  {STORE_ROLE_LABELS[userRoleInStore] || userRoleInStore}
+                </span>
                 <span
                   className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-500/30"
                   title="Tự động đồng bộ thông báo, đơn hàng, ví và số liệu theo thời gian thực"
@@ -1603,32 +1925,57 @@ export default function MerchantDashboard() {
 
           {/* Quick Actions Trạng thái quán & Chuông thông báo */}
           <div className="flex items-center gap-2.5 shrink-0">
-            {/* Nút bật/tắt Mở cửa / Đóng cửa */}
-            <button
-              onClick={handleToggleStoreOpen}
-              disabled={isStoreBanned}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border shadow-xs ${
-                isStoreBanned
-                  ? 'bg-red-500/10 text-red-400/60 border-red-500/20 cursor-not-allowed opacity-60'
-                  : isStoreOpen
-                  ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border-rose-500/30'
-                  : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
-              }`}
-              title={isStoreBanned ? 'Quán đang trong thời gian bị khóa hoạt động' : undefined}
-            >
-              <Clock className="w-3.5 h-3.5" />
-              <span>{isStoreBanned ? 'Bị tạm khóa' : isStoreOpen ? 'Đóng cửa quán' : 'Mở cửa ngay'}</span>
-            </button>
-
-            {/* Nút Quán bận */}
-            {!isStoreBanned && (
+            {/* Nút bật/tắt Mở cửa / Đóng cửa (Chủ quán & Quản lý) */}
+            {canManageStore && (
               <button
-                onClick={() => setShowBusyModal(true)}
-                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 transition-all flex items-center gap-1.5"
+                onClick={handleToggleStoreOpen}
+                disabled={isStoreBanned}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border shadow-xs ${
+                  isStoreBanned
+                    ? 'bg-red-500/10 text-red-400/60 border-red-500/20 cursor-not-allowed opacity-60'
+                    : isStoreOpen
+                    ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                    : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                }`}
+                title={isStoreBanned ? 'Quán đang trong thời gian bị khóa hoạt động' : undefined}
               >
-                <Coffee className="w-3.5 h-3.5" />
-                <span>Quán bận</span>
+                <Clock className="w-3.5 h-3.5" />
+                <span>{isStoreBanned ? 'Bị tạm khóa' : isStoreOpen ? 'Đóng cửa quán' : 'Mở cửa ngay'}</span>
               </button>
+            )}
+
+            {/* Nút Quán bận / Tắt Quán bận */}
+            {canManageStore && !isStoreBanned && (
+              isStoreBusy ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleClearBusyMode}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 transition-all flex items-center gap-1.5 cursor-pointer"
+                    title="Tắt chế độ Quán Bận ngay lập tức để nhận đơn lại"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Tắt bận</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBusyModal(true)}
+                    className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-400 border border-amber-500/35 transition-all flex items-center gap-1 cursor-pointer"
+                    title="Điều chỉnh thời gian Quán Bận"
+                  >
+                    <Coffee className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowBusyModal(true)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 transition-all flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Coffee className="w-3.5 h-3.5" />
+                  <span>Quán bận</span>
+                </button>
+              )
             )}
 
             {/* Nút Chuông Thông báo từ Admin */}
@@ -1763,16 +2110,16 @@ export default function MerchantDashboard() {
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-800/80 p-4 rounded-2xl border border-[rgba(154,106,62,0.18)] dark:border-slate-700 shadow-2xs flex items-center justify-between cursor-pointer hover:border-orange-500/50 transition-all"
-            onClick={() => setActiveMainTab('wallet')}
+          <div className={`bg-white dark:bg-slate-800/80 p-4 rounded-2xl border border-[rgba(154,106,62,0.18)] dark:border-slate-700 shadow-2xs flex items-center justify-between transition-all ${isStoreOwner ? 'cursor-pointer hover:border-orange-500/50' : ''}`}
+            onClick={() => { if (isStoreOwner) setActiveMainTab('wallet'); }}
           >
             <div>
               <p className="text-xs text-[#7d7165] dark:text-slate-400 font-medium">Số dư Ví đối tác</p>
               <p className="text-lg sm:text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-                {formatVND(realMetrics.availableBalance)}
+                {isStoreOwner ? formatVND(realMetrics.availableBalance) : '•••••• đ'}
               </p>
               <p className="text-[10px] text-[#9c8e7f] dark:text-slate-500 mt-0.5">
-                {realTransactions.length} giao dịch ghi nhận
+                {isStoreOwner ? `${realTransactions.length} giao dịch ghi nhận` : 'Chỉ Chủ quán xem ví'}
               </p>
             </div>
             <div className="w-10 h-10 rounded-xl bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
@@ -1782,17 +2129,16 @@ export default function MerchantDashboard() {
         </div>
 
         {/* ===================================================================== */}
-        {/* 3. THANH ĐIỀU HƯỚNG 6 TABS CHUẨN FOODFAST PARTNER */}
+        {/* 3. THANH ĐIỀU HƯỚNG PHÂN HỆ CHUẨN FOODFAST PARTNER */}
         {/* ===================================================================== */}
         <div className="flex items-center gap-2 border-b border-[rgba(154,106,62,0.2)] dark:border-slate-800 pb-3 overflow-x-auto">
           {[
-            { id: 'orders', label: '1. Đơn hàng (Live Orders)', icon: ShoppingBag, badge: orders.filter((o) => ['PENDING', 'NEW'].includes(o.status)).length },
-            { id: 'menu', label: '2. Thực đơn & Topping', icon: UtensilsCrossed, badge: store.menuItems?.length || 0 },
-            { id: 'operations', label: '3. Giờ mở cửa & Quán bận', icon: Clock },
-            { id: 'staff', label: '4. Quản lý Nhân viên', icon: Users, badge: store.staff?.length || 0 },
-            { id: 'vouchers', label: '5. Voucher của Quán', icon: Ticket, badge: merchantVouchers.filter((v) => v.is_active).length },
-            { id: 'wallet', label: '6. Tài chính & Ví đối tác', icon: Wallet }
-          ].map((tab) => {
+            { id: 'orders', label: '1. Đơn hàng (Live Orders)', icon: ShoppingBag, badge: orders.filter((o) => ['PENDING', 'NEW'].includes(o.status)).length, visible: true },
+            { id: 'menu', label: '2. Thực đơn & Topping', icon: UtensilsCrossed, badge: store.menuItems?.length || 0, visible: true },
+            { id: 'operations', label: '3. Giờ mở cửa & Quán bận', icon: Clock, visible: canManageStore },
+            { id: 'vouchers', label: '4. Voucher của Quán', icon: Ticket, badge: merchantVouchers.filter((v) => v.is_active).length, visible: true },
+            { id: 'wallet', label: '5. Tài chính & Ví đối tác', icon: Wallet, visible: isStoreOwner }
+          ].filter((t) => t.visible).map((tab) => {
             const Icon = tab.icon;
             const isActive = activeMainTab === tab.id;
             return (
@@ -1828,7 +2174,7 @@ export default function MerchantDashboard() {
                 {[
                   { id: 'new', label: 'Đơn mới', count: orders.filter((o) => ['PENDING', 'NEW'].includes(o.status)).length },
                   { id: 'preparing', label: 'Đang chuẩn bị', count: orders.filter((o) => ['CONFIRMED', 'PREPARING'].includes(o.status)).length },
-                  { id: 'delivering', label: 'Đang giao', count: orders.filter((o) => ['FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status)).length },
+                  { id: 'delivering', label: 'Đang giao', count: orders.filter((o) => ['READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(o.status)).length },
                   { id: 'history', label: 'Lịch sử', count: orders.filter((o) => ['COMPLETED', 'DELIVERED', 'CANCELLED'].includes(o.status)).length },
                   { id: 'all', label: 'Tất cả', count: orders.length }
                 ].map((st) => (
@@ -1867,8 +2213,9 @@ export default function MerchantDashboard() {
                   {paginatedOrders.map((ord) => {
                   const isNew = ['PENDING', 'NEW'].includes(ord.status);
                   const isPreparing = ['CONFIRMED', 'PREPARING'].includes(ord.status);
-                  const isDelivering = ['FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(ord.status);
+                  const isDelivering = ['READY', 'FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'].includes(ord.status);
                   const isDelivered = ['COMPLETED', 'DELIVERED'].includes(ord.status);
+                  const isCancelled = ord.status === 'CANCELLED';
 
                   // Tính tài chính đơn hàng theo công thức FoodFast Partner & Thuế Hộ Kinh Doanh
                   const settlement = calculateMerchantSettlement(ord, store);
@@ -1877,40 +2224,64 @@ export default function MerchantDashboard() {
                     <div
                       key={ord._id}
                       className={`bg-white dark:bg-slate-800/90 rounded-2xl p-4 border transition-all space-y-3.5 shadow-2xs ${
-                        isNew ? 'border-orange-500 shadow-orange-500/10' : 'border-[rgba(154,106,62,0.18)] dark:border-slate-700'
+                        isNew ? 'border-orange-500 shadow-orange-500/10' : isCancelled ? 'border-rose-500/30 opacity-85' : 'border-[rgba(154,106,62,0.18)] dark:border-slate-700'
                       }`}
                     >
                       {/* Header đơn */}
-                      <div className="flex items-center justify-between border-b border-[rgba(154,106,62,0.15)] dark:border-slate-700 pb-2.5">
-                        <div className="flex items-center gap-2">
+                      <div className="flex items-center justify-between border-b border-[rgba(154,106,62,0.15)] dark:border-slate-700 pb-2.5 gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="px-2 py-0.5 rounded-md bg-orange-500/20 text-orange-600 dark:text-orange-400 font-black text-xs">
                             #{ord._id?.slice(-6).toUpperCase()}
                           </span>
                           <span className="text-xs text-[#7d7165] dark:text-slate-400">
                             {new Date(ord.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#f2ece1] dark:bg-slate-700 text-[#6e5c4a] dark:text-slate-300">
+                            {ord.paymentMethod === 'COD' ? '💵 COD' : '💳 VNPay đã trả'}
+                          </span>
                         </div>
                         {isNew && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-orange-600 text-white text-[11px] font-bold animate-pulse">
+                          <span className="px-2.5 py-0.5 rounded-full bg-orange-600 text-white text-[11px] font-bold animate-pulse shrink-0">
                             Đơn mới cần nhận
                           </span>
                         )}
                         {isPreparing && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-700 dark:text-blue-400 text-[11px] font-bold">
+                          <span className="px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-700 dark:text-blue-400 text-[11px] font-bold shrink-0">
                             Đang làm món
                           </span>
                         )}
                         {isDelivering && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[11px] font-bold">
-                            Tài xế đang giao
+                          <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[11px] font-bold shrink-0">
+                            {ord.status === 'FINDING_DRIVER' || ord.status === 'READY'
+                              ? 'Đang tìm tài xế...'
+                              : ord.status === 'DRIVER_ASSIGNED'
+                              ? 'Tài xế đang tới lấy'
+                              : 'Tài xế đang giao'}
                           </span>
                         )}
                         {isDelivered && (
-                          <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold">
+                          <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold shrink-0">
                             Đã giao thành công
                           </span>
                         )}
+                        {isCancelled && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-700 dark:text-rose-400 text-[11px] font-bold shrink-0">
+                            Đã hủy
+                          </span>
+                        )}
                       </div>
+
+                      {isCancelled && ord.cancelReason && (
+                        <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2">
+                          <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                          <div>
+                            <span className="font-bold">
+                              {ord.cancelledBy === 'CUSTOMER' ? 'Khách hàng hủy: ' : ord.cancelledBy === 'MERCHANT' ? 'Quán đã từ chối: ' : 'Đã hủy: '}
+                            </span>
+                            <span>{ord.cancelReason}</span>
+                          </div>
+                        </div>
+                      )}
 
                       {/* Ghi chú của khách hàng (Đóng khung cam nổi bật - Image 1) */}
                       {ord.driverNote && (
@@ -2069,12 +2440,21 @@ export default function MerchantDashboard() {
                         )}
 
                         {isPreparing && (
-                          <button
-                            onClick={() => handleReadyOrder(ord._id)}
-                            className="w-full py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold text-xs shadow-md transition-all cursor-pointer"
-                          >
-                            Đã nấu xong - Báo tài xế lấy món
-                          </button>
+                          <>
+                            <button
+                              onClick={() => handleReadyOrder(ord._id)}
+                              className="flex-1 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold text-xs shadow-md transition-all cursor-pointer"
+                            >
+                              Đã nấu xong - Báo tài xế lấy món
+                            </button>
+                            <button
+                              onClick={() => handleOpenModifyModal(ord, 'cancel')}
+                              className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/50 dark:hover:bg-rose-950 dark:text-rose-400 border border-rose-200 dark:border-rose-800/50 rounded-xl font-bold text-xs transition-colors cursor-pointer shrink-0"
+                              title="Hủy đơn trong trường hợp bếp gặp sự cố"
+                            >
+                              Hủy đơn
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -2128,14 +2508,14 @@ export default function MerchantDashboard() {
                 </button>
               </div>
 
-              {menuSubTab === 'items' && (
+              {canManageStore && menuSubTab === 'items' && (
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => setShowCategoryOrderModal(true)}
+                    onClick={handleOpenCategoryModal}
                     className="px-3 py-1.5 bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold border border-[rgba(154,106,62,0.18)] dark:border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-                    <span>Sắp xếp danh mục</span>
+                    <span>Quản lý danh mục</span>
                   </button>
                   <button
                     onClick={handleOpenAddItemModal}
@@ -2147,7 +2527,7 @@ export default function MerchantDashboard() {
                 </div>
               )}
 
-              {menuSubTab === 'topping_groups' && (
+              {canManageStore && menuSubTab === 'topping_groups' && (
                 <button
                   onClick={handleOpenAddToppingGroupModal}
                   className="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors flex items-center gap-1.5 cursor-pointer"
@@ -2247,22 +2627,24 @@ export default function MerchantDashboard() {
                             </label>
 
                             {/* Buttons Sửa / Xóa */}
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                onClick={() => handleOpenEditItemModal(item)}
-                                className="p-1.5 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 transition-colors"
-                                title="Chỉnh sửa món"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => handleDeleteMenuItem(item._id, item.name)}
-                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition-colors"
-                                title="Xóa món"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                            {canManageStore && (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  onClick={() => handleOpenEditItemModal(item)}
+                                  className="p-1.5 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 transition-colors"
+                                  title="Chỉnh sửa món"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteMenuItem(item._id, item.name)}
+                                  className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition-colors"
+                                  title="Xóa món"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );
@@ -2324,22 +2706,24 @@ export default function MerchantDashboard() {
                               </span>
                             </div>
                           </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              onClick={() => handleOpenEditToppingGroupModal(group)}
-                              className="p-1.5 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 transition-colors"
-                              title="Sửa nhóm topping"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteToppingGroup(group.id, group.name)}
-                              className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition-colors"
-                              title="Xóa nhóm topping"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                          {canManageStore && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                onClick={() => handleOpenEditToppingGroupModal(group)}
+                                className="p-1.5 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 transition-colors"
+                                title="Sửa nhóm topping"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => handleDeleteToppingGroup(group.id, group.name)}
+                                className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition-colors"
+                                title="Xóa nhóm topping"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         {/* Danh sách Topping trong nhóm */}
@@ -2380,20 +2764,66 @@ export default function MerchantDashboard() {
         {/* ===================================================================== */}
         {activeMainTab === 'operations' && (
           <div className="space-y-6">
+            {/* 0. Trạng thái Quán Bận tạm thời */}
+            <div className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 flex flex-wrap items-center justify-between gap-4 shadow-2xs">
+              <div className="space-y-1">
+                <h3 className="font-bold text-[#2b2721] dark:text-white text-base flex items-center gap-2">
+                  <Coffee className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                  <span>Chế độ Quán Bận tạm thời</span>
+                  {isStoreBusy && (
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40">
+                      Đang bận{storeBusyUntilLabel ? ` đến ${storeBusyUntilLabel}` : ''}
+                    </span>
+                  )}
+                </h3>
+                <p className="text-xs text-[#7d7165] dark:text-slate-400">
+                  {isStoreBusy
+                    ? 'Quán đang tạm ngưng nhận đơn mới. Bấm "Tắt Quán Bận" ngay nếu đã xử lý xong đơn để nhận khách lại bình thường.'
+                    : 'Dùng khi bếp quá tải đột xuất. Bạn có thể bật hoặc tắt chế độ bận bất cứ lúc nào.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {isStoreBusy && (
+                  <button
+                    type="button"
+                    onClick={handleClearBusyMode}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Tắt Quán Bận (Nhận đơn lại)</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowBusyModal(true)}
+                  className="px-4 py-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/35 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Coffee className="w-4 h-4" />
+                  <span>{isStoreBusy ? 'Đổi thời gian bận' : 'Bật Quán Bận'}</span>
+                </button>
+              </div>
+            </div>
+
             {/* 1. Lịch thường ngày (Thứ 2 đến Chủ nhật - Images 10, 11) */}
             <div className="bg-white dark:bg-slate-800/80 rounded-2xl p-5 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 space-y-4 shadow-2xs">
-              <div className="flex items-center justify-between border-b border-[rgba(154,106,62,0.15)] dark:border-slate-700 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(154,106,62,0.15)] dark:border-slate-700 pb-3">
                 <div>
                   <h3 className="font-bold text-[#2b2721] dark:text-white text-base flex items-center gap-2">
                     <Calendar className="w-5 h-5 text-orange-600 dark:text-orange-400" />
                     <span>Lịch đóng/mở cửa thường ngày</span>
+                    {isWeeklyDirty && (
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                        Chưa lưu
+                      </span>
+                    )}
                   </h3>
                   <p className="text-xs text-[#7d7165] dark:text-slate-400 mt-0.5">
                     Áp dụng cho việc cài đặt mặc định thời gian kinh doanh các ngày trong tuần
                   </p>
                 </div>
                 <button
-                  onClick={() => handleSaveWeeklySchedule(store.weeklySchedule)}
+                  type="button"
+                  onClick={() => handleSaveWeeklySchedule(weeklyDraft || store.weeklySchedule)}
                   className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors cursor-pointer"
                 >
                   Lưu lịch tuần
@@ -2411,26 +2841,38 @@ export default function MerchantDashboard() {
                   { key: 'sat', label: 'Thứ Bảy' },
                   { key: 'sun', label: 'Chủ Nhật' }
                 ].map((d) => {
-                  const dayData = store.weeklySchedule?.[d.key] || { isOpen: true, is24h: false, shifts: [{ open: '08:00', close: '22:00' }] };
+                  const activeWeekly = weeklyDraft || store.weeklySchedule || {};
+                  const fallbackDay = { isOpen: true, is24h: false, shifts: [{ open: '08:00', close: '22:00' }] };
+                  const rawDay = activeWeekly[d.key] || fallbackDay;
+                  const dayData = {
+                    isOpen: rawDay.isOpen !== false,
+                    is24h: Boolean(rawDay.is24h),
+                    shifts: Array.isArray(rawDay.shifts) && rawDay.shifts.length > 0 ? rawDay.shifts : [{ open: '08:00', close: '22:00' }]
+                  };
+                  const updateDaySchedule = (patch) => {
+                    const updated = {
+                      ...activeWeekly,
+                      [d.key]: { ...dayData, ...patch }
+                    };
+                    weeklyDirtyRef.current = true;
+                    setIsWeeklyDirty(true);
+                    setWeeklyDraft(updated);
+                  };
                   return (
-                    <div key={d.key} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                      <div className="w-24">
+                    <div key={d.key} className="py-3 grid grid-cols-1 sm:grid-cols-[100px_130px_125px_1fr] items-center gap-3 text-xs">
+                      <div>
                         <span className="font-bold text-[#2b2721] dark:text-white">{d.label}</span>
                       </div>
 
                       {/* Công tắc Mở/Đóng ngày này */}
-                      <label className="flex items-center gap-2 cursor-pointer">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
                         <input
                           type="checkbox"
                           checked={dayData.isOpen}
-                          onChange={(e) => {
-                            const updated = { ...store.weeklySchedule };
-                            updated[d.key] = { ...dayData, isOpen: e.target.checked };
-                            setStore({ ...store, weeklySchedule: updated });
-                          }}
+                          onChange={(e) => updateDaySchedule({ isOpen: e.target.checked })}
                           className="sr-only"
                         />
-                        <div className={`w-8 h-4.5 rounded-full transition-colors relative ${dayData.isOpen ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}`}>
+                        <div className={`w-8 h-4.5 rounded-full transition-colors relative shrink-0 ${dayData.isOpen ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'}`}>
                           <div className={`w-3.5 h-3.5 rounded-full bg-white absolute top-0.5 transition-transform ${dayData.isOpen ? 'right-0.5' : 'left-0.5'}`} />
                         </div>
                         <span className={dayData.isOpen ? 'text-emerald-700 dark:text-emerald-400 font-bold' : 'text-[#7d7165] dark:text-slate-500 font-bold'}>
@@ -2439,50 +2881,60 @@ export default function MerchantDashboard() {
                       </label>
 
                       {/* Checkbox 24 giờ */}
-                      {dayData.isOpen && (
-                        <label className="flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={dayData.is24h}
-                            onChange={(e) => {
-                              const updated = { ...store.weeklySchedule };
-                              updated[d.key] = { ...dayData, is24h: e.target.checked };
-                              setStore({ ...store, weeklySchedule: updated });
-                            }}
-                            className="rounded border-[rgba(154,106,62,0.25)] dark:border-slate-700 text-orange-600 focus:ring-0"
-                          />
-                          <span className="text-[#5c5044] dark:text-slate-300 font-semibold">Mở 24 giờ</span>
-                        </label>
-                      )}
+                      <div>
+                        {dayData.isOpen && (
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={dayData.is24h}
+                              onChange={(e) => {
+                                const next24h = e.target.checked;
+                                updateDaySchedule({
+                                  is24h: next24h,
+                                  shifts: dayData.shifts?.length ? dayData.shifts : [{ open: '08:00', close: '22:00' }]
+                                });
+                              }}
+                              className="rounded border-[rgba(154,106,62,0.25)] dark:border-slate-700 text-orange-600 focus:ring-0"
+                            />
+                            <span className="text-[#5c5044] dark:text-slate-300 font-semibold">Mở 24 giờ</span>
+                          </label>
+                        )}
+                      </div>
 
                       {/* Khung giờ mở - đóng */}
-                      {dayData.isOpen && !dayData.is24h && (
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="time"
-                            value={dayData.shifts?.[0]?.open || '08:00'}
-                            onChange={(e) => {
-                              const updated = { ...store.weeklySchedule };
-                              const shifts = [{ open: e.target.value, close: dayData.shifts?.[0]?.close || '22:00' }];
-                              updated[d.key] = { ...dayData, shifts };
-                              setStore({ ...store, weeklySchedule: updated });
-                            }}
-                            className="bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 rounded-lg px-2 py-1 text-[#2b2721] dark:text-white text-xs"
-                          />
-                          <span className="text-[#7d7165] dark:text-slate-400">đến</span>
-                          <input
-                            type="time"
-                            value={dayData.shifts?.[0]?.close || '22:00'}
-                            onChange={(e) => {
-                              const updated = { ...store.weeklySchedule };
-                              const shifts = [{ open: dayData.shifts?.[0]?.open || '08:00', close: e.target.value }];
-                              updated[d.key] = { ...dayData, shifts };
-                              setStore({ ...store, weeklySchedule: updated });
-                            }}
-                            className="bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 rounded-lg px-2 py-1 text-[#2b2721] dark:text-white text-xs"
-                          />
-                        </div>
-                      )}
+                      <div className="flex items-center sm:justify-end">
+                        {dayData.isOpen ? (
+                          dayData.is24h ? (
+                            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800/50">
+                              Hoạt động 24/24
+                            </span>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="time"
+                                value={dayData.shifts?.[0]?.open || '08:00'}
+                                onChange={(e) => {
+                                  const shifts = [{ open: e.target.value, close: dayData.shifts?.[0]?.close || '22:00' }];
+                                  updateDaySchedule({ shifts });
+                                }}
+                                className="bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 rounded-lg px-2 py-1 text-[#2b2721] dark:text-white text-xs"
+                              />
+                              <span className="text-[#7d7165] dark:text-slate-400">đến</span>
+                              <input
+                                type="time"
+                                value={dayData.shifts?.[0]?.close || '22:00'}
+                                onChange={(e) => {
+                                  const shifts = [{ open: dayData.shifts?.[0]?.open || '08:00', close: e.target.value }];
+                                  updateDaySchedule({ shifts });
+                                }}
+                                className="bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 rounded-lg px-2 py-1 text-[#2b2721] dark:text-white text-xs"
+                              />
+                            </div>
+                          )
+                        ) : (
+                          <span className="text-[11px] font-medium text-[#7d7165] dark:text-slate-500">Nghỉ cả ngày</span>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -2560,136 +3012,7 @@ export default function MerchantDashboard() {
         )}
 
         {/* ===================================================================== */}
-        {/* PHÂN HỆ 4: QUẢN LÝ NHÂN VIÊN (Images 16, 17) */}
-        {/* ===================================================================== */}
-        {activeMainTab === 'staff' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between border-b border-[rgba(154,106,62,0.15)] dark:border-slate-800 pb-3">
-              <div>
-                <h3 className="font-bold text-[#2b2721] dark:text-white text-base flex items-center gap-2">
-                  <Users className="w-5 h-5 text-orange-600 dark:text-orange-400" />
-                  <span>Danh sách nhân viên cửa hàng</span>
-                </h3>
-                <p className="text-xs text-[#7d7165] dark:text-slate-400 mt-0.5">
-                  Phân quyền tài khoản riêng cho nhân viên để quản lý đơn hàng và món ăn an toàn
-                </p>
-              </div>
-              <button
-                onClick={() => setShowStaffModal(true)}
-                className="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors flex items-center gap-1.5 cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>Thêm nhân viên</span>
-              </button>
-            </div>
-
-            {(store.staff || []).length === 0 ? (
-              <div className="bg-white/80 dark:bg-slate-800/40 rounded-3xl p-10 text-center border border-[rgba(154,106,62,0.18)] dark:border-slate-800 space-y-3">
-                <Users className="w-12 h-12 text-[#b8ab9d] dark:text-slate-600 mx-auto" />
-                <p className="text-base font-bold text-[#2b2721] dark:text-slate-300">Chưa có tài khoản nhân viên</p>
-                <p className="text-xs text-[#7d7165] dark:text-slate-500 max-w-sm mx-auto">
-                  Tạo tài khoản riêng cho nhân viên đứng bếp hoặc thu ngân để nhận đơn và cập nhật hết món.
-                </p>
-                <button
-                  onClick={() => setShowStaffModal(true)}
-                  className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors inline-flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Thêm nhân viên đầu tiên</span>
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {paginatedStaff.items.map((st) => {
-                      const isPending = st.status === 'PENDING';
-                      const roleMap = {
-                        MANAGER: 'Quản lý (Manager)',
-                        CASHIER: 'Thu ngân (Cashier)',
-                        CHEF: 'Bếp (Chef)',
-                        STAFF: 'Nhân viên (Staff)'
-                      };
-                      const roleDisplay = roleMap[st.role] || 'Nhân viên (Staff)';
-
-                      return (
-                        <div key={st.id || st._id} className="bg-white dark:bg-slate-800/80 rounded-2xl p-4 border border-[rgba(154,106,62,0.18)] dark:border-slate-700 shadow-2xs space-y-3">
-                          <div className="flex items-start justify-between">
-                            <div className="flex items-center gap-2.5">
-                              {st.avatar ? (
-                                <img
-                                  src={st.avatar}
-                                  alt={st.name}
-                                  className="w-10 h-10 rounded-full object-cover border border-[rgba(154,106,62,0.2)] dark:border-slate-600"
-                                />
-                              ) : (
-                                <div className="w-10 h-10 rounded-full bg-[#f2ece1] text-[#2b2721] dark:bg-slate-700 dark:text-white font-bold flex items-center justify-center text-sm border border-[rgba(154,106,62,0.2)] dark:border-transparent">
-                                  {st.name?.slice(0, 1).toUpperCase()}
-                                </div>
-                              )}
-                              <div>
-                                <p className="font-bold text-[#2b2721] dark:text-white text-sm">{st.name}</p>
-                                <p className="text-xs text-[#7d7165] dark:text-slate-400 font-mono">{st.phone?.startsWith('0') ? st.phone : `0${st.phone}`}</p>
-                                {st.email && <p className="text-[11px] text-[#9c8e7f] dark:text-slate-500 truncate max-w-[150px]">{st.email}</p>}
-                              </div>
-                            </div>
-                            {isPending ? (
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1">
-                                <Clock className="w-3 h-3" /> Chờ chấp nhận
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
-                                <CheckCircle2 className="w-3 h-3" /> Hoạt động
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs space-y-1">
-                            <div className="flex justify-between">
-                              <span className="text-slate-400">Vị trí:</span>
-                              <span className="font-bold text-orange-400">{roleDisplay}</span>
-                            </div>
-                            <div className="flex justify-between">
-                              <span className="text-slate-400">Trạng thái:</span>
-                              <span className={isPending ? 'text-amber-400 font-semibold' : 'text-emerald-400 font-semibold'}>
-                                {isPending ? 'Đang chờ nhân viên đồng ý' : 'Đã duyệt làm việc'}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="flex justify-end pt-1">
-                            <button
-                              onClick={() => handleDeleteStaff(st.id || st._id, st.name, st.status)}
-                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 cursor-pointer ${
-                                isPending
-                                  ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-400'
-                                  : 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-400'
-                              }`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>{isPending ? 'Hủy lời mời' : 'Xóa quyền'}</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                </div>
-
-                <Pagination
-                  currentPage={paginatedStaff.page}
-                  totalPages={paginatedStaff.totalPages}
-                  totalItems={paginatedStaff.totalItems}
-                  pageSize={paginatedStaff.pageSize}
-                  itemLabel="nhân viên"
-                  theme="dark"
-                  onPageChange={(p) => setStaffPage(p)}
-                />
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ===================================================================== */}
-        {/* PHÂN HỆ 5: VOUCHER KHUYẾN MÃI CỦA QUÁN & TÍNH THUẾ HỘ KINH DOANH */}
+        {/* PHÂN HỆ 4: VOUCHER KHUYẾN MÃI CỦA QUÁN & TÍNH THUẾ HỘ KINH DOANH */}
         {/* ===================================================================== */}
         {activeMainTab === 'vouchers' && (
           <div className="space-y-6">
@@ -2704,13 +3027,15 @@ export default function MerchantDashboard() {
                   Tự tạo mã giảm giá thu hút khách hàng — 0đ phí khởi tạo, chỉ trừ khi có đơn giao thành công.
                 </p>
               </div>
-              <button
-                onClick={handleOpenCreateVoucher}
-                className="px-4 py-2.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-orange-600/25 flex items-center gap-1.5 transition cursor-pointer shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Tạo Voucher Quán Mới</span>
-              </button>
+              {canManageStore && (
+                <button
+                  onClick={handleOpenCreateVoucher}
+                  className="px-4 py-2.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-orange-600/25 flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Tạo Voucher Quán Mới</span>
+                </button>
+              )}
             </div>
 
             {/* Banner Chính sách Tài chính & Giảm trừ thuế Hộ Kinh Doanh */}
@@ -2815,8 +3140,11 @@ export default function MerchantDashboard() {
                         </div>
 
                         <button
-                          onClick={() => handleToggleVoucher(v._id)}
-                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold border transition cursor-pointer shrink-0 ${
+                          onClick={() => canManageStore && handleToggleVoucher(v._id)}
+                          disabled={!canManageStore}
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold border transition shrink-0 ${
+                            !canManageStore ? 'cursor-default opacity-80' : 'cursor-pointer'
+                          } ${
                             v.is_active
                               ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
                               : 'bg-[#f2ece1] dark:bg-slate-700 text-[#7d7165] dark:text-slate-400 border-[rgba(154,106,62,0.2)] dark:border-slate-600'
@@ -2865,20 +3193,22 @@ export default function MerchantDashboard() {
                         <span className="text-[11px] text-[#7d7165] dark:text-slate-400">
                           HSD: {v.end_date ? new Date(v.end_date).toLocaleDateString('vi-VN') : 'Vô thời hạn'}
                         </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            onClick={() => handleOpenEditVoucher(v)}
-                            className="px-2.5 py-1 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 font-semibold flex items-center gap-1"
-                          >
-                            <Edit2 className="w-3 h-3" /> Sửa
-                          </button>
-                          <button
-                            onClick={() => handleDeleteVoucher(v._id, v.code)}
-                            className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-1"
-                          >
-                            <Trash2 className="w-3 h-3" /> Xóa
-                          </button>
-                        </div>
+                        {canManageStore && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              onClick={() => handleOpenEditVoucher(v)}
+                              className="px-2.5 py-1 rounded-lg bg-[#f2ece1] hover:bg-[#ebdcc8] text-[#2b2721] dark:bg-slate-700 dark:hover:bg-slate-600 dark:text-slate-200 font-semibold flex items-center gap-1"
+                            >
+                              <Edit2 className="w-3 h-3" /> Sửa
+                            </button>
+                            <button
+                              onClick={() => handleDeleteVoucher(v._id, v.code)}
+                              className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-1"
+                            >
+                              <Trash2 className="w-3 h-3" /> Xóa
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -2924,14 +3254,47 @@ export default function MerchantDashboard() {
                   </p>
                 </div>
 
-                <button
-                  onClick={handleOpenWithdrawModal}
-                  className="px-6 py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-2xl font-bold text-sm shadow-xl shadow-orange-600/30 transition-all flex items-center gap-2 cursor-pointer active:scale-95"
-                >
-                  <ArrowUpRight className="w-4 h-4 stroke-[3]" />
-                  <span>Rút tiền ngay</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {isStoreOwner && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenPinModal(hasWalletPin ? 'change' : 'create')}
+                      className={`px-4 py-3 rounded-2xl font-bold text-xs sm:text-sm transition-all flex items-center gap-2 cursor-pointer border ${
+                        hasWalletPin
+                          ? 'bg-white/90 dark:bg-slate-900/90 hover:bg-white dark:hover:bg-slate-800 text-[#2b2721] dark:text-slate-200 border-[rgba(154,106,62,0.28)] dark:border-slate-700'
+                          : 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400 shadow-lg shadow-amber-500/25'
+                      }`}
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      <span>{hasWalletPin ? 'Đổi / Quên PIN' : 'Thiết lập PIN rút tiền'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    onClick={handleOpenWithdrawModal}
+                    className="px-6 py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-2xl font-bold text-sm shadow-xl shadow-orange-600/30 transition-all flex items-center gap-2 cursor-pointer active:scale-95"
+                  >
+                    <ArrowUpRight className="w-4 h-4 stroke-[3]" />
+                    <span>Rút tiền ngay</span>
+                  </button>
+                </div>
               </div>
+
+              {isStoreOwner && !hasWalletPin && (
+                <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-700/50 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+                  <span className="flex items-center gap-2 font-medium">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    Bạn chưa thiết lập mã PIN rút tiền 6 số. Vui lòng xác minh SĐT chủ quán để tạo PIN bảo mật trước khi rút tiền.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenPinModal('create')}
+                    className="px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+                  >
+                    Thiết lập ngay
+                  </button>
+                </div>
+              )}
 
               {/* Thông tin số dư đang chờ xử lý & Tài khoản ngân hàng */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-[rgba(154,106,62,0.15)] dark:border-slate-800 text-xs">
@@ -2945,9 +3308,37 @@ export default function MerchantDashboard() {
                   </p>
                 </div>
 
-                <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900/80 border border-[rgba(154,106,62,0.18)] dark:border-slate-800 space-y-1 shadow-2xs">
-                  <span className="text-[#7d7165] dark:text-slate-400 font-medium">Tài khoản ngân hàng thụ hưởng:</span>
+                <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900/80 border border-[rgba(154,106,62,0.18)] dark:border-slate-800 space-y-1.5 shadow-2xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#7d7165] dark:text-slate-400 font-medium flex items-center gap-1.5">
+                      <span>Tài khoản ngân hàng thụ hưởng:</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                          hasWalletPin
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {hasWalletPin ? 'Đã bật PIN 6 số' : 'Chưa có PIN'}
+                      </span>
+                    </span>
+                    {isStoreOwner && (
+                      <button
+                        type="button"
+                        onClick={handleOpenBankModal}
+                        className="px-2.5 py-1 rounded-xl bg-orange-500/10 hover:bg-orange-500/20 text-orange-700 dark:text-orange-300 border border-orange-500/25 font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                        <span>Chỉnh sửa</span>
+                      </button>
+                    )}
+                  </div>
                   <p className="text-sm font-extrabold text-[#2b2721] dark:text-white">
+                    {store.wallet?.bankAccount?.bankCode && (
+                      <span className="mr-1.5 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-mono">
+                        {store.wallet.bankAccount.bankCode}
+                      </span>
+                    )}
                     {store.wallet?.bankAccount?.bankName || store.bankName || 'Chưa cập nhật ngân hàng'}{' '}
                     {(store.wallet?.bankAccount?.accountNumber || store.bankAccountNumber) && (
                       <>• {store.wallet?.bankAccount?.accountNumber || store.bankAccountNumber}</>
@@ -2955,6 +3346,9 @@ export default function MerchantDashboard() {
                   </p>
                   <p className="text-[11px] text-[#7d7165] dark:text-slate-400">
                     Chủ tài khoản: {store.wallet?.bankAccount?.accountHolder || store.bankAccountHolder || store.representativeName || 'Chưa cập nhật'}
+                    {(store.wallet?.bankAccount?.branch || store.bankBranch) && (
+                      <> • CN: {store.wallet?.bankAccount?.branch || store.bankBranch}</>
+                    )}
                   </p>
                 </div>
               </div>
@@ -3133,138 +3527,329 @@ export default function MerchantDashboard() {
       {/* ===================================================================== */}
       {showModifyModal && selectedOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
-                <h3 className="font-bold text-white text-base">Chỉnh sửa đơn hàng</h3>
+                <h3 className="font-bold text-white text-base">
+                  {modifyModalMode === 'cancel' ? 'Từ chối / Hủy đơn hàng' : 'Chỉnh sửa đơn hàng'}
+                </h3>
                 <p className="text-xs text-slate-400">Mã đơn: #{selectedOrder._id?.slice(-6).toUpperCase()}</p>
               </div>
-              <button onClick={() => setShowModifyModal(false)} className="text-slate-400 hover:text-white">
+              <button onClick={() => setShowModifyModal(false)} className="text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Cảnh báo nghiêm ngặt theo quy chuẩn FoodFast Partner */}
-            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs space-y-1">
-              <p className="font-bold flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Vui lòng gọi cho khách để thông báo thay đổi:</span>
-              </p>
-              <p>• Quán có thể bị phạt nếu không thông báo cho khách hàng trước.</p>
-              <p>• Đơn hàng chỉ được phép chỉnh sửa tối đa 1 lần duy nhất.</p>
+            {/* Thanh chuyển nhanh giữa Sửa món và Từ chối/Hủy toàn bộ đơn */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-800 border border-slate-700">
+              <button
+                type="button"
+                onClick={() => setModifyModalMode('modify')}
+                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modifyModalMode === 'modify'
+                    ? 'bg-orange-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Sửa món hết / Sai giá
+              </button>
+              <button
+                type="button"
+                onClick={() => setModifyModalMode('cancel')}
+                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  modifyModalMode === 'cancel'
+                    ? 'bg-rose-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Từ chối / Hủy đơn
+              </button>
             </div>
 
-            {/* Chọn lý do chỉnh sửa (Image 2) */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-300">Lý do chỉnh sửa (*):</label>
-              <div className="grid grid-cols-2 gap-2">
-                {['Món đã hết', 'Sai giá món'].map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => setModifyReason(r)}
-                    className={`py-2 px-3 rounded-xl text-xs font-bold border text-center transition-all cursor-pointer ${
-                      modifyReason === r
-                        ? 'bg-orange-600/20 text-orange-400 border-orange-500'
-                        : 'bg-slate-800 text-slate-400 border-slate-700'
-                    }`}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </div>
-            </div>
+            {modifyModalMode === 'modify' ? (
+              <>
+                <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs space-y-1">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Vui lòng gọi cho khách để thông báo thay đổi:</span>
+                  </p>
+                  <p>• Quán có thể bị phạt nếu không thông báo cho khách hàng trước.</p>
+                  <p>• Đơn hàng chỉ được phép chỉnh sửa tối đa 1 lần duy nhất.</p>
+                </div>
 
-            {/* Danh sách món và nút xóa món đã hết */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-300">Danh sách món trong đơn:</label>
-              <div className="divide-y divide-slate-800 max-h-48 overflow-y-auto">
-                {modifyingItems.map((it, idx) => (
-                  <div key={idx} className="py-2 flex items-center justify-between text-xs">
-                    <div>
-                      <p className="font-bold text-white">{it.quantity || 1}x {it.name}</p>
-                      <p className="text-orange-400 font-semibold">{formatVND(it.price)}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveModifyingItem(idx)}
-                      className="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 font-bold transition-colors cursor-pointer"
-                    >
-                      Xóa món hết
-                    </button>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300">Lý do chỉnh sửa (*):</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {['Món đã hết', 'Sai giá món'].map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setModifyReason(r)}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border text-center transition-all cursor-pointer ${
+                          modifyReason === r
+                            ? 'bg-orange-600/20 text-orange-400 border-orange-500'
+                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    ))}
                   </div>
-                ))}
-              </div>
-            </div>
+                </div>
 
-            <button
-              onClick={handleConfirmModifyOrder}
-              disabled={modifyingItems.length === 0}
-              className="w-full py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl font-bold text-sm shadow-md transition-all cursor-pointer disabled:opacity-50"
-            >
-              Xác nhận chỉnh sửa đơn hàng
-            </button>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300">Danh sách món trong đơn:</label>
+                  <div className="divide-y divide-slate-800 max-h-48 overflow-y-auto">
+                    {modifyingItems.map((it, idx) => (
+                      <div key={idx} className="py-2 flex items-center justify-between text-xs">
+                        <div>
+                          <p className="font-bold text-white">{it.quantity || 1}x {it.name}</p>
+                          <p className="text-orange-400 font-semibold">{formatVND(it.price)}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveModifyingItem(idx)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 font-bold transition-colors cursor-pointer"
+                        >
+                          Xóa món hết
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  onClick={handleConfirmModifyOrder}
+                  disabled={modifyingItems.length === 0}
+                  className="w-full py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl font-bold text-sm shadow-md transition-all cursor-pointer disabled:opacity-50"
+                >
+                  Xác nhận chỉnh sửa đơn hàng
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs space-y-1">
+                  <p className="font-bold flex items-center gap-1.5 text-rose-300">
+                    <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span>Lưu ý khi hủy đơn hàng:</span>
+                  </p>
+                  <p>• Khách hàng sẽ nhận được thông báo ngay kèm lý do từ chối của quán.</p>
+                  <p>• Xu FoodFast và tiền VNPay (nếu đã thanh toán) sẽ được hoàn trả tự động.</p>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300">Chọn lý do từ chối / hủy (*):</label>
+                  <div className="grid grid-cols-1 gap-2">
+                    {[
+                      'Quán hết món / hết nguyên liệu',
+                      'Quán quá tải / sắp đóng cửa',
+                      'Không liên hệ được khách hàng',
+                      'Sự cố bếp đột xuất'
+                    ].map((reason) => (
+                      <button
+                        key={reason}
+                        type="button"
+                        onClick={() => setMerchantCancelReason(reason)}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border text-left transition-all cursor-pointer ${
+                          merchantCancelReason === reason
+                            ? 'bg-rose-600/20 text-rose-300 border-rose-500'
+                            : 'bg-slate-800 text-slate-400 border-slate-700 hover:border-slate-600'
+                        }`}
+                      >
+                        {reason}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    value={merchantCancelReason}
+                    onChange={(e) => setMerchantCancelReason(e.target.value)}
+                    placeholder="Hoặc nhập lý do chi tiết cho khách..."
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-xs focus:outline-none focus:border-rose-500"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={cancellingMerchantOrder}
+                  onClick={handleConfirmMerchantCancelOrder}
+                  className="w-full py-3 bg-rose-600 hover:bg-rose-500 text-white rounded-xl font-bold text-sm shadow-md transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {cancellingMerchantOrder ? 'Đang xử lý hủy đơn...' : 'Xác nhận từ chối / hủy đơn hàng'}
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
 
       {/* ===================================================================== */}
-      {/* MODAL 2: SẮP XẾP THỨ TỰ DANH MỤC MÓN (Image 5) */}
+      {/* MODAL 2: QUẢN LÝ DANH MỤC MÓN ĂN (THÊM / SỬA / XÓA / SẮP XẾP) */}
       {/* ===================================================================== */}
       {showCategoryOrderModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="font-bold text-white text-base">Vị trí danh mục món ăn</h3>
-              <button onClick={() => setShowCategoryOrderModal(false)} className="text-slate-400 hover:text-white">
+              <h3 className="font-bold text-white text-base">Quản lý danh mục món ăn</h3>
+              <button
+                type="button"
+                onClick={() => setShowCategoryOrderModal(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <p className="text-xs text-slate-400">
-              Điều chỉnh các mũi tên $\uparrow \downarrow$ để sắp xếp nhóm danh mục xuất hiện trước mắt khách hàng.
+              Thêm mới, đổi tên, xóa hoặc nhấn ↑ / ↓ để sắp xếp nhóm danh mục xuất hiện trước mắt khách hàng.
             </p>
 
-            <div className="space-y-2 max-h-60 overflow-y-auto">
-              {editingCategories.map((cat, idx) => (
-                <div key={cat.id} className="p-3 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-between text-xs">
-                  <span className="font-bold text-white">{idx + 1}. {cat.name}</span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => handleMoveCategory(idx, -1)}
-                      className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === editingCategories.length - 1}
-                      onClick={() => handleMoveCategory(idx, 1)}
-                      className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white"
-                    >
-                      <ArrowDown className="w-3.5 h-3.5" />
-                    </button>
+            {/* Form thêm nhanh danh mục trực tiếp */}
+            <form onSubmit={handleAddCategory} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={newCategoryName}
+                onChange={(e) => setNewCategoryName(e.target.value)}
+                placeholder="Nhập tên danh mục mới (VD: Cơm trưa, Trà sữa...)"
+                maxLength={80}
+                className="flex-1 px-3.5 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-orange-500"
+              />
+              <button
+                type="submit"
+                disabled={!newCategoryName.trim()}
+                className="px-4 py-2.5 bg-orange-600/20 hover:bg-orange-600 text-orange-300 hover:text-white border border-orange-500/40 rounded-xl text-xs font-bold flex items-center gap-1 transition-colors disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" /> Thêm
+              </button>
+            </form>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              {editingCategories.map((cat, idx) => {
+                const isRenaming = renamingCatId === cat.id;
+                const itemCount = (store?.menuItems || []).filter(
+                  (m) => (m.categoryId || m.category) === cat.id
+                ).length;
+
+                return (
+                  <div
+                    key={cat.id}
+                    className="p-3 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-between gap-2 text-xs"
+                  >
+                    {isRenaming ? (
+                      <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                        <input
+                          type="text"
+                          value={renamingCatName}
+                          onChange={(e) => setRenamingCatName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleCommitRenameCategory();
+                            } else if (e.key === 'Escape') {
+                              setRenamingCatId(null);
+                              setRenamingCatName('');
+                            }
+                          }}
+                          autoFocus
+                          maxLength={80}
+                          className="flex-1 px-2.5 py-1.5 bg-slate-900 border border-orange-500 rounded-lg text-white text-xs focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleCommitRenameCategory}
+                          className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                          title="Lưu tên mới"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingCatId(null);
+                            setRenamingCatName('');
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-300 cursor-pointer"
+                          title="Hủy sửa"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span className="font-bold text-white truncate">
+                          {idx + 1}. {cat.name}
+                        </span>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-900 text-slate-400 border border-slate-700 shrink-0">
+                          {itemCount} món
+                        </span>
+                      </div>
+                    )}
+
+                    {!isRenaming && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleStartRenameCategory(cat)}
+                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-orange-600 text-slate-200 hover:text-white cursor-pointer transition-colors"
+                          title="Đổi tên danh mục"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveCategory(idx, -1)}
+                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white cursor-pointer"
+                          title="Đưa lên trên"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === editingCategories.length - 1}
+                          onClick={() => handleMoveCategory(idx, 1)}
+                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-30 text-white cursor-pointer"
+                          title="Đưa xuống dưới"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={editingCategories.length <= 1}
+                          onClick={() => handleDeleteCategory(cat)}
+                          className="p-1.5 rounded-lg bg-slate-700 hover:bg-rose-600 disabled:opacity-30 text-slate-200 hover:text-white cursor-pointer transition-colors"
+                          title={
+                            editingCategories.length <= 1
+                              ? 'Cần giữ ít nhất 1 danh mục'
+                              : itemCount > 0
+                              ? `Xóa danh mục (${itemCount} món sẽ chuyển sang danh mục đầu tiên)`
+                              : 'Xóa danh mục'
+                          }
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
-            <div className="flex items-center gap-2 pt-2">
+            <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
               <button
                 type="button"
-                onClick={handleAddCategory}
-                className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold border border-slate-700 transition-colors"
+                onClick={() => setShowCategoryOrderModal(false)}
+                className="py-2.5 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold border border-slate-700 transition-colors cursor-pointer"
               >
-                + Thêm nhóm
+                Đóng
               </button>
               <button
                 type="button"
+                disabled={savingCategories}
                 onClick={handleSaveCategoryOrder}
-                className="flex-1 py-2.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors"
+                className="flex-1 py-2.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-md transition-colors disabled:opacity-50 cursor-pointer"
               >
-                Lưu vị trí danh mục
+                {savingCategories ? 'Đang lưu...' : 'Lưu danh mục'}
               </button>
             </div>
           </div>
@@ -3287,6 +3872,22 @@ export default function MerchantDashboard() {
             <p className="text-xs text-slate-400">
               Tính năng tạm thời ngừng nhận đơn cho những khung giờ cao điểm hoặc bếp quá tải.
             </p>
+
+            {isStoreBusy && (
+              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5 text-xs">
+                <p className="font-bold text-amber-300">
+                  Quán hiện đang bật chế độ Quán Bận{storeBusyUntilLabel ? ` đến ${storeBusyUntilLabel}` : ''}.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleClearBusyMode}
+                  className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Tắt Quán Bận ngay (Mở nhận đơn lại)</span>
+                </button>
+              </div>
+            )}
 
             <div className="space-y-2">
               {[
@@ -3363,17 +3964,50 @@ export default function MerchantDashboard() {
                 </div>
 
                 <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs space-y-1 text-slate-400">
-                  <p className="font-bold text-white">Ngân hàng nhận tiền:</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-white">Ngân hàng nhận tiền:</p>
+                    {isStoreOwner && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowWithdrawModal(false);
+                          handleOpenBankModal();
+                        }}
+                        className="text-[11px] text-orange-400 hover:underline font-semibold cursor-pointer"
+                      >
+                        Đổi ngân hàng
+                      </button>
+                    )}
+                  </div>
                   <p>{store.wallet?.bankAccount?.bankName || store.bankName || 'Chưa cập nhật'} • {store.wallet?.bankAccount?.accountNumber || store.bankAccountNumber || 'Chưa có STK'}</p>
                   <p>Chủ thụ hưởng: {store.wallet?.bankAccount?.accountHolder || store.bankAccountHolder || store.representativeName || 'Chưa cập nhật'}</p>
                 </div>
+
+                {!hasWalletPin && (
+                  <div className="p-3 rounded-2xl bg-amber-950/50 border border-amber-700/50 text-xs text-amber-200 space-y-2">
+                    <p className="font-semibold flex items-center gap-1.5">
+                      <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
+                      Bạn chưa thiết lập mã PIN rút tiền 6 số.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowWithdrawModal(false);
+                        handleOpenPinModal('create');
+                      }}
+                      className="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
+                    >
+                      Thiết lập mã PIN ngay (Xác minh SĐT)
+                    </button>
+                  </div>
+                )}
 
                 <button
                   type="button"
                   onClick={handleProceedToPin}
                   className="w-full py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl font-bold text-sm shadow-md transition-all cursor-pointer"
                 >
-                  Tiếp tục xác thực PIN
+                  {hasWalletPin ? 'Tiếp tục xác thực PIN' : 'Thiết lập PIN trước khi rút tiền'}
                 </button>
               </div>
             )}
@@ -3434,9 +4068,18 @@ export default function MerchantDashboard() {
                   </button>
                 </div>
 
-                <p className="text-[11px] text-slate-500">
-                  (Mã PIN mặc định ban đầu: 123456)
-                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowWithdrawModal(false);
+                      handleOpenPinModal('reset_phone');
+                    }}
+                    className="text-xs text-orange-400 hover:text-orange-300 hover:underline font-semibold cursor-pointer"
+                  >
+                    Quên mã PIN? Đặt lại bằng SĐT chủ quán
+                  </button>
+                </div>
               </div>
             )}
 
@@ -3471,6 +4114,332 @@ export default function MerchantDashboard() {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 4B: THIẾT LẬP / ĐỔI / QUÊN MÃ PIN RÚT TIỀN 6 SỐ */}
+      {/* ===================================================================== */}
+      {showPinModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
+          <form
+            onSubmit={handleSaveWalletPin}
+            className="bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.22)] dark:border-slate-700 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto text-[#2b2721] dark:text-slate-100"
+          >
+            <div className="flex items-center justify-between border-b border-[rgba(154,106,62,0.16)] dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-orange-500" />
+                <h3 className="font-bold text-base">
+                  {pinModalMode === 'create'
+                    ? 'Thiết lập mã PIN rút tiền 6 số'
+                    : pinModalMode === 'reset_phone'
+                    ? 'Đặt lại mã PIN bằng SĐT'
+                    : 'Đổi mã PIN rút tiền'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPinModal(false)}
+                className="text-gray-400 hover:text-gray-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {hasWalletPin && (
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-gray-100 dark:bg-slate-950 border border-gray-200 dark:border-slate-800 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinModalMode('change');
+                    setPinModalError('');
+                  }}
+                  className={`py-2 rounded-lg transition-colors cursor-pointer ${
+                    pinModalMode === 'change'
+                      ? 'bg-orange-600 text-white shadow-xs'
+                      : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  Đổi bằng PIN cũ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinModalMode('reset_phone');
+                    setPinModalError('');
+                  }}
+                  className={`py-2 rounded-lg transition-colors cursor-pointer ${
+                    pinModalMode === 'reset_phone'
+                      ? 'bg-orange-600 text-white shadow-xs'
+                      : 'text-gray-600 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  Quên PIN (Xác minh SĐT)
+                </button>
+              </div>
+            )}
+
+            {(pinModalMode === 'create' || pinModalMode === 'reset_phone') ? (
+              <PhoneVerificationBox
+                phone={pinPhone}
+                onPhoneChange={(val) => {
+                  setPinPhone(val);
+                  setPinPhoneProofToken('');
+                }}
+                isVerified={Boolean(pinPhoneProofToken)}
+                purpose="WALLET_SECURITY"
+                syncWithBackend={true}
+                stacked={true}
+                label="Bước 1: Xác minh SĐT chủ quán / người đại diện"
+                placeholder={merchantRegisteredPhone || '0969535231'}
+                onVerified={({ phone: vPhone, walletPhoneProofToken, storePhoneProofToken }) => {
+                  setPinPhone(vPhone);
+                  setPinPhoneProofToken(walletPhoneProofToken || storePhoneProofToken || '');
+                  setPinModalError('');
+                }}
+              />
+            ) : (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-gray-700 dark:text-slate-300">
+                  Mã PIN hiện tại (6 chữ số):
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pinForm.oldPin}
+                  onChange={(e) => setPinForm({ ...pinForm, oldPin: e.target.value.replace(/\D/g, '').slice(0, 6) })}
+                  placeholder="Nhập 6 chữ số PIN cũ"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm font-mono tracking-[0.25em] focus:outline-none focus:border-orange-500"
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-gray-700 dark:text-slate-300">
+                  Mã PIN mới (6 số):
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pinForm.newPin}
+                  onChange={(e) => setPinForm({ ...pinForm, newPin: e.target.value.replace(/\D/g, '').slice(0, 6) })}
+                  placeholder="••••••"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm font-mono tracking-[0.25em] focus:outline-none focus:border-orange-500"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-gray-700 dark:text-slate-300">
+                  Xác nhận mã PIN mới:
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pinForm.confirmPin}
+                  onChange={(e) => setPinForm({ ...pinForm, confirmPin: e.target.value.replace(/\D/g, '').slice(0, 6) })}
+                  placeholder="••••••"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm font-mono tracking-[0.25em] focus:outline-none focus:border-orange-500"
+                />
+              </div>
+            </div>
+
+            {pinModalError && (
+              <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{pinModalError}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={savingPin}
+              className="w-full py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl font-bold text-sm shadow-md transition-all disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+            >
+              {savingPin ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+              <span>{savingPin ? 'Đang lưu mã PIN...' : 'Lưu mã PIN rút tiền'}</span>
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 4C: CHỈNH SỬA NGÂN HÀNG THỤ HƯỞNG (DANH SÁCH VNPAY + XÁC MINH SĐT) */}
+      {/* ===================================================================== */}
+      {showBankModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
+          <form
+            onSubmit={handleSaveBankAccount}
+            className="bg-white dark:bg-slate-900 border border-[rgba(154,106,62,0.22)] dark:border-slate-700 rounded-3xl max-w-2xl w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto text-[#2b2721] dark:text-slate-100"
+          >
+            <div className="flex items-center justify-between border-b border-[rgba(154,106,62,0.16)] dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Landmark className="w-5 h-5 text-orange-500" />
+                <div>
+                  <h3 className="font-bold text-base">Cập nhật tài khoản ngân hàng thụ hưởng</h3>
+                  <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                    Danh sách ngân hàng chuẩn cổng VNPay / Napas 24/7 — Yêu cầu xác minh SĐT chủ quán
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBankModal(false)}
+                className="text-gray-400 hover:text-gray-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Bước 1: Xác minh SĐT chủ quán */}
+            <PhoneVerificationBox
+              phone={bankPhone}
+              onPhoneChange={(val) => {
+                setBankPhone(val);
+                setBankPhoneProofToken('');
+              }}
+              isVerified={Boolean(bankPhoneProofToken)}
+              purpose="WALLET_SECURITY"
+              syncWithBackend={true}
+              label="Bước 1: Xác minh số điện thoại chủ quán để mở khóa chỉnh sửa"
+              placeholder={merchantRegisteredPhone || '0969535231'}
+              onVerified={({ phone: vPhone, walletPhoneProofToken, storePhoneProofToken }) => {
+                setBankPhone(vPhone);
+                setBankPhoneProofToken(walletPhoneProofToken || storePhoneProofToken || '');
+                setBankModalError('');
+              }}
+            />
+
+            {/* Bước 2: Chọn ngân hàng theo danh sách VNPay */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="text-xs font-bold text-gray-700 dark:text-slate-300">
+                  Bước 2: Chọn ngân hàng thụ hưởng (Chuẩn VNPay):
+                </label>
+                <span className="text-[11px] font-bold text-orange-600 dark:text-orange-400">
+                  Đang chọn: {bankForm.bankCode ? `[${bankForm.bankCode}] ` : ''}{bankForm.bankName}
+                </span>
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={bankSearch}
+                  onChange={(e) => setBankSearch(e.target.value)}
+                  placeholder="Tìm nhanh theo tên hoặc mã ngân hàng VNPay (VD: VCB, NCB, MBBank, Techcombank...)"
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-xs focus:outline-none focus:border-orange-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto p-1.5 rounded-2xl bg-gray-50 dark:bg-slate-950 border border-gray-200 dark:border-slate-800">
+                {filteredVnpayBanks.map((bank) => {
+                  const selected =
+                    bankForm.bankCode === bank.code ||
+                    bankForm.bankName.toLowerCase() === bank.value.toLowerCase();
+                  return (
+                    <button
+                      key={bank.code}
+                      type="button"
+                      onClick={() =>
+                        setBankForm((prev) => ({
+                          ...prev,
+                          bankCode: bank.code,
+                          bankName: bank.value
+                        }))
+                      }
+                      className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                        selected
+                          ? 'border-orange-500 bg-orange-50 dark:bg-orange-500/20 ring-1 ring-orange-500/40'
+                          : 'border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-orange-300 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300">
+                          {bank.code}
+                        </span>
+                        {selected && <Check className="w-3.5 h-3.5 text-orange-500 shrink-0" />}
+                      </div>
+                      <p className="text-xs font-bold mt-1 truncate text-gray-900 dark:text-white">
+                        {bank.shortName}
+                      </p>
+                      <p className="text-[10px] text-gray-500 dark:text-slate-400 truncate">
+                        {bank.fullName}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Bước 3: Số tài khoản, Chủ tài khoản, Chi nhánh */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-gray-700 dark:text-slate-300">
+                  <span className="text-red-500">*</span> Số tài khoản ngân hàng
+                </label>
+                <input
+                  type="text"
+                  value={bankForm.accountNumber}
+                  onChange={(e) => setBankForm({ ...bankForm, accountNumber: e.target.value })}
+                  placeholder="VD: 1033618225"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm font-mono focus:outline-none focus:border-orange-500"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-bold text-gray-700 dark:text-slate-300">
+                  <span className="text-red-500">*</span> Tên chủ tài khoản (Không dấu / In hoa)
+                </label>
+                <input
+                  type="text"
+                  value={bankForm.accountHolder}
+                  onChange={(e) => setBankForm({ ...bankForm, accountHolder: e.target.value })}
+                  placeholder="VD: NGUYEN VAN A"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm uppercase focus:outline-none focus:border-orange-500"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-bold text-gray-700 dark:text-slate-300">
+                Chi nhánh ngân hàng (Tùy chọn)
+              </label>
+              <input
+                type="text"
+                value={bankForm.branch}
+                onChange={(e) => setBankForm({ ...bankForm, branch: e.target.value })}
+                placeholder="VD: Chi nhánh Thủ Đức - TP. Hồ Chí Minh"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm focus:outline-none focus:border-orange-500"
+              />
+            </div>
+
+            {bankModalError && (
+              <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{bankModalError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-gray-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowBankModal(false)}
+                className="px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-xs font-bold text-gray-600 dark:text-slate-300 hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={savingBank || !bankPhoneProofToken}
+                className="px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs sm:text-sm font-bold shadow-md transition-all disabled:opacity-50 cursor-pointer flex items-center gap-2"
+              >
+                {savingBank ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                <span>{savingBank ? 'Đang lưu...' : 'Xác nhận & Lưu ngân hàng'}</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -4139,157 +5108,7 @@ export default function MerchantDashboard() {
       )}
 
       {/* ===================================================================== */}
-      {/* MODAL 7: THÊM NHÂN VIÊN MỚI - TÌM NGƯỜI DÙNG THẬT & GỬI LỜI MỜI */}
-      {/* ===================================================================== */}
-      {showStaffModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="font-bold text-white text-base flex items-center gap-2">
-                <UserPlus className="w-5 h-5 text-orange-400" />
-                <span>Gửi lời mời nhân viên cửa hàng</span>
-              </h3>
-              <button
-                onClick={() => {
-                  setShowStaffModal(false);
-                  setLookupUserResult(null);
-                  setLookupUserError('');
-                  setStaffForm({ phone: '', role: 'STAFF', scope: 'ALL' });
-                }}
-                className="text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3.5">
-              {/* Nhập SĐT để dò tìm người dùng thật */}
-              <div>
-                <label className="text-xs font-bold text-slate-300">
-                  Số điện thoại người dùng (*):
-                </label>
-                <div className="flex items-center gap-2 mt-1">
-                  <div className="relative flex-1">
-                    <Phone className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="tel"
-                      value={staffForm.phone}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\D/g, '');
-                        setStaffForm({ ...staffForm, phone: val });
-                        setLookupUserError('');
-                        if (val.length === 10) {
-                          handleLookupUserByPhone(val);
-                        } else {
-                          setLookupUserResult(null);
-                        }
-                      }}
-                      onBlur={() => {
-                        if (staffForm.phone.length >= 9) {
-                          handleLookupUserByPhone(staffForm.phone);
-                        }
-                      }}
-                      placeholder="VD: 0323456789"
-                      className="w-full pl-9 pr-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white text-xs font-mono font-bold focus:border-orange-500 focus:outline-none"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleLookupUserByPhone(staffForm.phone)}
-                    disabled={lookingUpUser || !staffForm.phone}
-                    className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
-                  >
-                    {lookingUpUser ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Hệ thống sẽ tra cứu tài khoản thật gắn với số điện thoại này để gửi lời mời vị trí làm việc.
-                </p>
-              </div>
-
-              {/* Thông báo lỗi tra cứu nếu không tìm thấy */}
-              {lookupUserError && (
-                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-medium flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{lookupUserError}</span>
-                </div>
-              )}
-
-              {/* Preview người dùng thật tìm thấy trên FoodFast */}
-              {lookupUserResult && (
-                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 space-y-2 animate-fadeIn">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
-                      Đã tìm thấy tài khoản hợp lệ:
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300">
-                      FoodFast User ✓
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3 pt-0.5">
-                    {lookupUserResult.avatar ? (
-                      <img
-                        src={lookupUserResult.avatar}
-                        alt={lookupUserResult.name}
-                        className="w-10 h-10 rounded-full object-cover border border-emerald-500/40"
-                      />
-                    ) : (
-                      <div className="w-10 h-10 rounded-full bg-emerald-600/30 text-emerald-300 font-black flex items-center justify-center text-sm border border-emerald-500/30">
-                        {lookupUserResult.name?.slice(0, 1).toUpperCase()}
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <p className="font-extrabold text-white text-sm truncate">{lookupUserResult.name}</p>
-                      <p className="text-xs text-slate-400 font-mono">{lookupUserResult.phone}</p>
-                      {lookupUserResult.email && (
-                        <p className="text-[11px] text-slate-500 truncate">{lookupUserResult.email}</p>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Chọn vai trò */}
-              <div>
-                <label className="text-xs font-bold text-slate-300">Vị trí công việc phân công (*):</label>
-                <select
-                  value={staffForm.role}
-                  onChange={(e) => setStaffForm({ ...staffForm, role: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white text-xs mt-1 focus:border-orange-500 focus:outline-none"
-                >
-                  <option value="STAFF">Nhân viên (Staff - Nhận đơn, chế biến, cập nhật hết món)</option>
-                  <option value="CASHIER">Thu ngân (Cashier - Xác nhận thanh toán & in bill)</option>
-                  <option value="CHEF">Đầu bếp (Chef - Quản lý chuẩn bị món ăn)</option>
-                  <option value="MANAGER">Quản lý (Manager - Toàn quyền quản lý cửa hàng)</option>
-                </select>
-              </div>
-
-              <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-800 text-[11px] text-slate-400 leading-relaxed">
-                💡 <strong>Cơ chế duyệt 2 chiều:</strong> Sau khi bạn gửi lời mời, người dùng sở hữu số điện thoại trên sẽ nhận được thông báo chuông. Khi người dùng <strong>bấm đồng ý</strong>, tài khoản đó mới chính thức được duyệt làm việc tại quán.
-              </div>
-            </div>
-
-            <button
-              onClick={handleInviteStaff}
-              disabled={invitingStaff || !staffForm.phone}
-              className="w-full py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl font-bold text-sm shadow-md transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {invitingStaff ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" /> Đang gửi lời mời...
-                </>
-              ) : (
-                <>
-                  <Send className="w-4 h-4" /> Gửi Lời Mời Gia Nhập Quán
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* MODAL 8: THÊM LỊCH NGÀY LỄ ĐẶC BIỆT (Images 12 - 14) */}
+      {/* MODAL 7: THÊM LỊCH NGÀY LỄ ĐẶC BIỆT (Images 12 - 14) */}
       {/* ===================================================================== */}
       {showSpecialScheduleModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">

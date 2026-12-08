@@ -25,12 +25,10 @@ services:
         sync: false
       - key: JWT_SECRET
         sync: false
-      - key: INTERNAL_API_SECRET
+      - key: INTERNAL_SERVICE_SECRET
         sync: false
-      - key: REQUIRE_PHONE_VERIFICATION
-        value: "true"
-      - key: ALLOW_DEV_OTP
-        value: "false"
+      - key: RESTAURANT_SERVICE_URL
+        value: https://food-delivery-restaurant-service-cdna.onrender.com
       - key: REDIS_URL
         sync: false
       - key: EMAIL_USER
@@ -76,16 +74,16 @@ services:
         sync: false
       - key: MONGO_URI_RESTAURANT
         sync: false
-      - key: JWT_SECRET
-        sync: false
-      - key: INTERNAL_API_SECRET
-        sync: false
-      - key: REQUIRE_PHONE_VERIFICATION
-        value: "true"
       - key: AUTH_SERVICE_URL
         value: https://food-delivery-auth-service-mcmn.onrender.com
       - key: ORDER_SERVICE_URL
         value: https://food-delivery-order-service-4yzg.onrender.com
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_SERVICE_SECRET
+        sync: false
+      - key: RESTAURANT_SERVICE_URL
+        value: https://food-delivery-restaurant-service-cdna.onrender.com
       - key: REDIS_URL
         sync: false
       - key: RABBITMQ_URL
@@ -96,6 +94,10 @@ services:
         sync: false
       - key: CLOUDINARY_API_SECRET
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
 
   # ----------------------------------------------------------------------------
   # 3. Order Service
@@ -117,14 +119,14 @@ services:
         sync: false
       - key: MONGO_URI_ORDER
         sync: false
-      - key: JWT_SECRET
-        sync: false
-      - key: INTERNAL_API_SECRET
-        sync: false
       - key: AUTH_SERVICE_URL
         value: https://food-delivery-auth-service-mcmn.onrender.com
       - key: RESTAURANT_SERVICE_URL
         value: https://food-delivery-restaurant-service-cdna.onrender.com
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_SERVICE_SECRET
+        sync: false
       - key: RABBITMQ_URL
         sync: false
       - key: CLOUDINARY_CLOUD_NAME
@@ -156,12 +158,12 @@ services:
         sync: false
       - key: JWT_SECRET
         sync: false
-      - key: INTERNAL_API_SECRET
+      - key: INTERNAL_SERVICE_SECRET
         sync: false
       - key: ORDER_SERVICE_URL
         value: https://food-delivery-order-service-4yzg.onrender.com
-      - key: FRONTEND_URL
-        sync: false
+      - key: RESTAURANT_SERVICE_URL
+        value: https://food-delivery-restaurant-service-cdna.onrender.com
       - key: RABBITMQ_URL
         sync: false
       - key: CLOUDINARY_CLOUD_NAME
@@ -201,10 +203,18 @@ services:
         sync: false
       - key: JWT_SECRET
         sync: false
-      - key: INTERNAL_API_SECRET
-        sync: false
       - key: RABBITMQ_URL
         sync: false
+      - key: ENABLE_DELIVERY_SIMULATION
+        value: "false"
+      - key: INTERNAL_SERVICE_SECRET
+        sync: false
+      - key: ORDER_SERVICE_URL
+        value: https://food-delivery-order-service-4yzg.onrender.com
+      - key: RESTAURANT_SERVICE_URL
+        value: https://food-delivery-restaurant-service-cdna.onrender.com
+      - key: AUTH_SERVICE_URL
+        value: https://food-delivery-auth-service-mcmn.onrender.com
       - key: CLOUDINARY_CLOUD_NAME
         sync: false
       - key: CLOUDINARY_API_KEY

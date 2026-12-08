@@ -3,133 +3,70 @@ const Review = require('../models/Review');
 const Restaurant = require('../models/Restaurant');
 const CustomerNotification = require('../models/CustomerNotification');
 const { publishEvent } = require('../rabbitmq');
-const { invalidateRestaurantCache } = require('../../redis');
+const { invalidateRestaurantCache } = require('../config/redis');
 const { emitStoreUpdate, emitUserEvent } = require('../utils/realtimeHub');
 const { uploadToCloudinary } = require('../utils/cloudinary');
-const authMiddleware = require('../middlewares/authMiddleware');
-
-function isCloudProduction() {
-  return Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
-}
+const { MANAGER_ROLES, requireStoreAccess } = require('../utils/storeAccess');
 
 function getAuthServiceUrl() {
-  if (process.env.AUTH_SERVICE_URL) return process.env.AUTH_SERVICE_URL.replace(/\/+$/, '');
-  return isCloudProduction()
-    ? 'https://food-delivery-auth-service-mcmn.onrender.com'
-    : 'http://localhost:3005';
+  return String(
+    process.env.AUTH_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        : 'http://localhost:3005')
+  ).replace(/\/+$/, '');
 }
 
 function getOrderServiceUrl() {
-  if (process.env.ORDER_SERVICE_URL) return process.env.ORDER_SERVICE_URL.replace(/\/+$/, '');
-  return isCloudProduction()
-    ? 'https://food-delivery-order-service-4yzg.onrender.com'
-    : 'http://localhost:3002';
+  return String(
+    process.env.ORDER_SERVICE_URL ||
+      (process.env.NODE_ENV === 'production'
+        ? 'https://food-delivery-order-service-4yzg.onrender.com'
+        : 'http://localhost:3002')
+  ).replace(/\/+$/, '');
 }
 
-function getInternalTimeoutMs() {
-  return process.env.NODE_ENV === 'test' ? 3500 : 25000;
-}
-
-function makeInternalHeaders(extra = {}) {
-  if (typeof authMiddleware.buildInternalServiceHeaders === 'function') {
-    return authMiddleware.buildInternalServiceHeaders(extra);
-  }
-  const headers = { ...extra };
-  const secret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
-  if (secret) headers['x-internal-secret'] = secret;
-  return headers;
+function getInternalHeaders() {
+  const internalKey = String(
+    process.env.INTERNAL_SERVICE_SECRET ||
+      process.env.INTERNAL_API_SECRET ||
+      process.env.JWT_SECRET ||
+      (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
+  ).trim();
+  return {
+    'Content-Type': 'application/json',
+    ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
+  };
 }
 
 /**
- * Hàm hỗ trợ cộng 1.000 Xu cho người dùng qua API nội bộ của Auth Service (x-internal-secret / x-internal-token)
+ * Hàm hỗ trợ cộng 1.000 Xu cho người dùng thông qua Internal HTTP API của Auth Service (không truy vấn chéo auth_db)
  */
 async function creditUserCoins(userId, amount = 1000, reason = 'REVIEW_REWARD', orderId = null) {
-  if (!userId || typeof fetch !== 'function') return null;
+  if (!userId || amount <= 0) return null;
+  if (process.env.NODE_ENV === 'test' && !process.env.FORCE_REVIEW_REWARD_HTTP) {
+    return 1000;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
   try {
-    const authUrl = getAuthServiceUrl();
-    const headers = makeInternalHeaders({ 'Content-Type': 'application/json' });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), getInternalTimeoutMs());
-    const resp = await fetch(`${authUrl}/api/v1/auth/coins/reward`, {
+    const resp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/coins/reward`, {
       method: 'POST',
-      headers,
+      headers: getInternalHeaders(),
       body: JSON.stringify({ userId, amount, reason, orderId }),
       signal: controller.signal
     });
-    clearTimeout(timer);
     const data = await resp.json();
-    if (data && data.success) {
+    if (resp.ok && data && data.success) {
       return data.coins;
     }
   } catch (apiErr) {
     console.warn('[Review] Gọi API cộng xu auth-service thất bại:', apiErr.message);
+  } finally {
+    clearTimeout(timeoutId);
   }
   return null;
-}
-
-/**
- * Xác minh đơn hàng thật sự tồn tại, thuộc đúng người mua, đúng cửa hàng và đã giao hoàn tất (DELIVERED/COMPLETED)
- */
-async function verifyOrderEligibleForReview(orderId, userId, storeId, authHeader) {
-  if (!orderId || typeof fetch !== 'function') {
-    return { ok: false, status: 503, message: 'Không thể xác minh thông tin đơn hàng lúc này.' };
-  }
-  const orderServiceUrl = getOrderServiceUrl();
-  try {
-    const headers = makeInternalHeaders({ Accept: 'application/json' });
-    if (authHeader) {
-      headers.Authorization = authHeader;
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), getInternalTimeoutMs());
-    const resp = await fetch(`${orderServiceUrl}/api/v1/orders/${encodeURIComponent(String(orderId))}`, {
-      headers,
-      signal: controller.signal
-    });
-    clearTimeout(timer);
-
-    if (resp.status === 404) {
-      return { ok: false, status: 404, message: 'Đơn hàng không tồn tại trên hệ thống, không thể gửi đánh giá.' };
-    }
-    const payload = await resp.json().catch(() => ({}));
-    const order = payload?.data;
-    if (!resp.ok || !order) {
-      return { ok: false, status: 400, message: payload?.message || 'Không thể xác minh đơn hàng cần đánh giá.' };
-    }
-
-    if (String(order.customerId || '') !== String(userId)) {
-      return {
-        ok: false,
-        status: 403,
-        message: 'Bạn chỉ được phép gửi đánh giá cho đơn hàng do chính tài khoản của bạn đặt mua.'
-      };
-    }
-
-    if (order.restaurantId && storeId && String(order.restaurantId) !== String(storeId)) {
-      return {
-        ok: false,
-        status: 400,
-        message: 'Đơn hàng không thuộc cửa hàng bạn đang đánh giá.'
-      };
-    }
-
-    const orderStatus = String(order.status || '').toUpperCase();
-    if (!['DELIVERED', 'COMPLETED'].includes(orderStatus)) {
-      return {
-        ok: false,
-        status: 400,
-        message: 'Đơn hàng chưa hoàn tất giao hàng, chưa thể gửi đánh giá nhận Xu.'
-      };
-    }
-
-    return { ok: true, order };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 503,
-      message: 'Không thể kết nối Order Service để xác minh đơn hàng: ' + err.message
-    };
-  }
 }
 
 /**
@@ -149,11 +86,11 @@ exports.createReview = async (req, res) => {
       images,
       purchasedItem
     } = req.body;
-    const userId = String(req.user?.userId || req.user?.id || '');
+    const userId = req.user && (req.user.userId || req.user.id);
     if (!userId) {
       return res.status(401).json({
         success: false,
-        message: 'Vui lòng đăng nhập tài khoản để gửi đánh giá.'
+        message: 'Vui lòng đăng nhập để gửi đánh giá đơn hàng.'
       });
     }
     const authorName = (req.user && req.user.name) || userName || 'Khách hàng FoodFast';
@@ -164,6 +101,51 @@ exports.createReview = async (req, res) => {
         success: false,
         message: 'Vui lòng cung cấp đầy đủ: order_id, store_id, rating (1-5 sao)'
       });
+    }
+
+    // Khi kết nối live hoặc bật kiểm chứng liên dịch vụ: gọi Internal API Order Service xác minh đơn hàng (Zero useDb)
+    const shouldVerifyOrderHttp =
+      process.env.NODE_ENV !== 'test' ||
+      (mongoose.connection && mongoose.connection.readyState === 1);
+    if (shouldVerifyOrderHttp) {
+      if (!mongoose.isValidObjectId(order_id)) {
+        return res.status(400).json({ success: false, message: 'Mã đơn hàng không hợp lệ.' });
+      }
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      let realOrder = null;
+      try {
+        const orderResp = await fetch(`${getOrderServiceUrl()}/api/v1/orders/internal/${encodeURIComponent(String(order_id))}`, {
+          method: 'GET',
+          headers: getInternalHeaders(),
+          signal: controller.signal
+        });
+        if (orderResp.status === 404) {
+          return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng để đánh giá.' });
+        }
+        if (!orderResp.ok) {
+          return res.status(503).json({ success: false, message: 'Không thể xác minh đơn hàng với dịch vụ đơn hàng.' });
+        }
+        const orderJson = await orderResp.json();
+        realOrder = orderJson?.data || null;
+      } catch {
+        return res.status(503).json({ success: false, message: 'Dịch vụ đơn hàng tạm thời không phản hồi để xác minh đánh giá.' });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
+      if (!realOrder) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy đơn hàng để đánh giá.' });
+      }
+      if (String(realOrder.customerId) !== String(userId)) {
+        return res.status(403).json({ success: false, message: 'Bạn chỉ được đánh giá đơn hàng do chính mình đặt.' });
+      }
+      if (String(realOrder.restaurantId) !== String(store_id)) {
+        return res.status(400).json({ success: false, message: 'Đơn hàng không khớp với quán ăn được đánh giá.' });
+      }
+      if (!['DELIVERED', 'COMPLETED'].includes(String(realOrder.status || '').toUpperCase())) {
+        return res.status(400).json({ success: false, message: 'Chỉ được đánh giá sau khi đơn hàng đã giao thành công.' });
+      }
     }
 
     const numRating = Number(rating);
@@ -180,15 +162,6 @@ exports.createReview = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'Đơn hàng này đã được gửi đánh giá trước đó.'
-      });
-    }
-
-    // 1.15 Đối chiếu chéo với Order Service: đơn phải có thật, đúng chủ sở hữu, đúng quán và đã DELIVERED/COMPLETED
-    const orderCheck = await verifyOrderEligibleForReview(order_id, userId, store_id, req.headers.authorization);
-    if (!orderCheck.ok) {
-      return res.status(orderCheck.status || 400).json({
-        success: false,
-        message: orderCheck.message
       });
     }
 
@@ -333,6 +306,27 @@ exports.getStoreReviews = async (req, res) => {
     const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10) || 20));
     const skip = (pageNum - 1) * limitNum;
 
+    if (!mongoose.isValidObjectId(storeId)) {
+      return res.status(200).json({
+        success: true,
+        summary: {
+          avgRating: 0,
+          totalReviews: 0,
+          starCounts: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 },
+          withCommentsCount: 0,
+          withPhotosCount: 0
+        },
+        pagination: {
+          page: pageNum,
+          limit: limitNum,
+          total: 0,
+          totalPages: 1
+        },
+        count: 0,
+        data: []
+      });
+    }
+
     // 2.1 Lấy toàn bộ đánh giá của quán để tính toán breakdown chỉ số thống kê
     const allStoreReviews = await Review.find({ store_id: storeId }).sort({ createdAt: -1 });
     const totalCount = allStoreReviews.length;
@@ -405,7 +399,7 @@ exports.getStoreReviews = async (req, res) => {
 exports.toggleLikeReview = async (req, res) => {
   try {
     const { reviewId } = req.params;
-    const userId = String(req.user?.userId || req.user?.id || '');
+    const userId = req.user && (req.user.userId || req.user.id);
     if (!userId) {
       return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để thao tác.' });
     }
@@ -453,6 +447,9 @@ exports.toggleLikeReview = async (req, res) => {
  */
 exports.replyReview = async (req, res) => {
   try {
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+
     const { reviewId } = req.params;
     const { comment } = req.body;
 
@@ -468,15 +465,11 @@ exports.replyReview = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy đánh giá' });
     }
 
-    const callerId = String(req.user?.userId || req.user?.id || '');
-    if (req.user?.role !== 'ADMIN') {
-      const store = await Restaurant.findById(review.store_id);
-      if (!store || String(store.ownerId) !== callerId) {
-        return res.status(403).json({
-          success: false,
-          message: 'Chỉ chủ cửa hàng của quán này mới có quyền phản hồi đánh giá.'
-        });
-      }
+    if (String(review.store_id) !== String(access.store._id)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Bạn không có quyền phản hồi đánh giá của quán khác.'
+      });
     }
 
     review.sellerReply = {

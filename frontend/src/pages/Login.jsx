@@ -5,6 +5,9 @@ import { useAuth } from '../context/AuthContext';
 import { authApi } from '../api/client';
 import FlashlightAuthCard, { InteractiveOwl } from '../components/FlashlightAuthCard';
 
+// Chống React.StrictMode hoặc re-render gọi exchange 2 lần cho cùng 1 one-time oauthCode
+const handledOAuthCodes = new Set();
+
 export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -31,25 +34,45 @@ export default function Login() {
 
   const from = location.state?.from?.pathname || '/';
 
-  // Lắng nghe token hoặc lỗi từ Google OAuth callback
+  // Lắng nghe oauthCode (one-time code) hoặc lỗi từ Google OAuth callback và xóa sạch URL
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    const token = params.get('token');
+    const oauthCode = params.get('oauthCode');
     const authError = params.get('error');
 
     if (authError) {
       setError(decodeURIComponent(authError));
-    } else if (token) {
-      const name = params.get('name') || 'Người dùng Google';
-      const userEmail = params.get('email') || '';
-      const role = params.get('role') || 'CUSTOMER';
-      setSuccessMsg(`Chào mừng ${name}! Đăng nhập Google thành công.`);
-      loginWithToken(token, { name, email: userEmail, role });
-      setTimeout(() => {
-        navigate(from, { replace: true });
-      }, 800);
+      navigate(location.pathname, { replace: true });
+      return;
     }
-  }, [location.search, loginWithToken, navigate, from]);
+
+    if (oauthCode) {
+      if (handledOAuthCodes.has(oauthCode)) return;
+      handledOAuthCodes.add(oauthCode);
+      navigate(location.pathname, { replace: true });
+
+      (async () => {
+        try {
+          setLoading(true);
+          const res = await authApi.exchangeGoogleCode(oauthCode);
+          if (res.data?.success && res.data?.token) {
+            const userObj = res.data.user || { role: 'CUSTOMER' };
+            setSuccessMsg(`Chào mừng ${userObj.name || 'bạn'}! Đăng nhập Google thành công.`);
+            loginWithToken(res.data.token, userObj);
+            setTimeout(() => {
+              navigate(res.data.from || from, { replace: true });
+            }, 600);
+          } else {
+            setError(res.data?.message || 'Không thể hoàn tất đăng nhập Google');
+          }
+        } catch (err) {
+          setError(err.response?.data?.message || 'Mã đăng nhập Google đã hết hạn hoặc không hợp lệ');
+        } finally {
+          setLoading(false);
+        }
+      })();
+    }
+  }, [location.search, location.pathname, loginWithToken, navigate, from]);
 
   const handleGoogleLogin = () => {
     setError(null);
@@ -74,7 +97,7 @@ export default function Login() {
   return (
     <FlashlightAuthCard
       title="Đăng Nhập Tài Khoản"
-      subtitle="Khám phá ẩm thực 9 miền giao nhanh trong 15 phút"
+      subtitle="Khám phá ẩm thực 3 miền giao nhanh trong 15 phút"
       sceneTitle="FOODFAST"
       sceneDesc="Sổ tay ký họa ẩm thực & ngàn món ngon giao tận cửa."
       passwordValue={password}

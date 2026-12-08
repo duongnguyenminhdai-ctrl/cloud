@@ -13,15 +13,31 @@ import {
   Zap,
   ExternalLink,
   Banknote,
-  Phone
+  Phone,
+  UtensilsCrossed,
+  XCircle,
+  X
 } from 'lucide-react';
-import { orderApi, deliveryApi, paymentApi } from '../api/client';
+import { orderApi, deliveryApi, paymentApi, authApi, restaurantApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
-import { getDishImageByName } from '../utils/menuImageSync';
-import { subscribeRealtimeStream } from '../utils/realtimeSync';
+import {
+  getDishImageByName,
+  isMissingOrGenericDishImage,
+  resolveOrderItemImage,
+  syncOrderImagesFromMenu
+} from '../utils/menuImageSync';
+import { formatCartItemOptionsList } from '../utils/dishCustomization';
+import { subscribeRealtimeStream, publishRealtimeSignal } from '../utils/realtimeSync';
+
+const CUSTOMER_CANCEL_REASONS = [
+  'Đặt nhầm món / số lượng',
+  'Đổi địa chỉ hoặc số điện thoại nhận hàng',
+  'Thay đổi ý định, không đặt nữa',
+  'Chờ quán xác nhận quá lâu'
+];
 
 export default function OrderTracking() {
-  const { user } = useAuth();
+  const { user, updateUserProfile } = useAuth();
   const { orderId } = useParams();
   const [searchParams] = useSearchParams();
   const paymentQueryStatus = searchParams.get('payment');
@@ -29,11 +45,16 @@ export default function OrderTracking() {
   const vnpCode = searchParams.get('code');
 
   const [order, setOrder] = useState(null);
+  const [storeMenuItems, setStoreMenuItems] = useState([]);
   const [delivery, setDelivery] = useState(null);
   const [payment, setPayment] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [retryLoading, setRetryLoading] = useState(false);
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [cancelReason, setCancelReason] = useState(CUSTOMER_CANCEL_REASONS[0]);
+  const [customCancelReason, setCustomCancelReason] = useState('');
+  const [cancelling, setCancelling] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(new Date());
 
   const fetchTrackingData = async (showLoading = false) => {
@@ -41,8 +62,24 @@ export default function OrderTracking() {
     try {
       // 1. Lấy thông tin đơn hàng từ Order Service
       const orderRes = await orderApi.getById(orderId);
-      if (orderRes.data?.success) {
-        setOrder(orderRes.data.data);
+      if (orderRes.data?.success && orderRes.data?.data) {
+        let fetchedOrder = orderRes.data.data;
+        const needsMenuImageSync =
+          fetchedOrder.restaurantId &&
+          Array.isArray(fetchedOrder.items) &&
+          fetchedOrder.items.some((it) => isMissingOrGenericDishImage(it));
+
+        if (needsMenuImageSync) {
+          try {
+            const storeRes = await restaurantApi.getById(fetchedOrder.restaurantId);
+            const storeData = storeRes.data?.data;
+            if (storeData && Array.isArray(storeData.menuItems)) {
+              setStoreMenuItems(storeData.menuItems);
+              fetchedOrder = syncOrderImagesFromMenu(fetchedOrder, storeData.menuItems, storeData.image);
+            }
+          } catch {}
+        }
+        setOrder(fetchedOrder);
       }
 
       // 2. Lấy thông tin chuyến giao hàng từ Delivery Service
@@ -111,52 +148,93 @@ export default function OrderTracking() {
   }, [orderId]);
 
   const isCod = order?.paymentMethod === 'COD';
-  const isVnpayPaid = payment?.status === 'SUCCESS' || paymentQueryStatus === 'success';
+  const isVnpayPaid =
+    order?.paymentStatus === 'PAID' ||
+    order?.paymentStatus === 'REFUND_PENDING' ||
+    order?.paymentStatus === 'REFUNDED' ||
+    payment?.status === 'SUCCESS' ||
+    paymentQueryStatus === 'success';
+  const isCancelled = order?.status === 'CANCELLED';
 
-  // Xác định bước tiến trình (Stepper Step 1..5)
-  // 1: PENDING (Chờ thanh toán VNPay)
-  // 2: CONFIRMED / Đã thanh toán VNPay hoặc Đơn COD
-  // 3: FINDING_DRIVER / DRIVER_ASSIGNED
-  // 4: DELIVERING
-  // 5: DELIVERED
+  // Xác định bước tiến trình thực tế 1..6 (Khách -> Thanh toán -> Chờ quán -> Quán nấu -> Tài xế -> Đang giao -> Đã giao)
   const getActiveStep = () => {
     if (!order) return 1;
+    if (order?.status === 'CANCELLED') return 0;
 
     const deliveryStatus = delivery?.status;
     const orderStatus = order?.status;
 
-    if (deliveryStatus === 'DELIVERED' || deliveryStatus === 'COMPLETED' || orderStatus === 'DELIVERED' || orderStatus === 'COMPLETED') return 5;
-    if (deliveryStatus === 'DELIVERING' || deliveryStatus === 'PICKED_UP' || orderStatus === 'DELIVERING') return 4;
-    if (deliveryStatus === 'DRIVER_ASSIGNED' || orderStatus === 'DRIVER_ASSIGNED') return 3;
-    if (deliveryStatus === 'FINDING_DRIVER' || orderStatus === 'FINDING_DRIVER') return 3;
-
-    // Đối với đơn COD: bỏ qua chờ thanh toán, chuyển thẳng sang bước xác nhận đơn
-    if (isCod) return 2;
-
-    // Đối với VNPay: chỉ lên bước 2 khi cổng thanh toán xác nhận SUCCESS
-    if (isVnpayPaid || orderStatus === 'CONFIRMED') return 2;
+    if (deliveryStatus === 'DELIVERED' || deliveryStatus === 'COMPLETED' || orderStatus === 'DELIVERED' || orderStatus === 'COMPLETED') return 6;
+    if (deliveryStatus === 'DELIVERING' || deliveryStatus === 'PICKED_UP' || orderStatus === 'DELIVERING' || orderStatus === 'PICKED_UP') return 5;
+    if (deliveryStatus === 'DRIVER_ASSIGNED' || orderStatus === 'DRIVER_ASSIGNED') return 4;
+    if (deliveryStatus === 'FINDING_DRIVER' || orderStatus === 'FINDING_DRIVER' || orderStatus === 'READY') return 4;
+    if (orderStatus === 'CONFIRMED' || orderStatus === 'PREPARING') return 3;
+    if (isCod || isVnpayPaid) return 2;
     return 1;
   };
 
   const activeStep = getActiveStep();
 
   const steps = [
-    { step: 1, label: 'Đã nhận đơn', desc: 'Order Service', icon: Clock },
     {
-      step: 2,
+      step: 1,
       label: isCod ? 'Thanh toán COD' : 'Thanh toán VNPay',
-      desc: isCod ? 'Khi nhận hàng' : (isVnpayPaid ? 'Đã thanh toán' : 'Chờ thanh toán'),
+      desc: isCod ? 'Trả khi nhận hàng' : (isVnpayPaid ? 'Đã thanh toán' : 'Chờ thanh toán'),
       icon: isCod ? Banknote : CreditCard
     },
     {
+      step: 2,
+      label: 'Chờ quán nhận',
+      desc: order?.status === 'PENDING' ? 'Đợi chủ quán duyệt' : 'Quán đã tiếp nhận',
+      icon: Clock
+    },
+    {
       step: 3,
+      label: 'Quán làm món',
+      desc: ['CONFIRMED', 'PREPARING'].includes(order?.status) ? 'Đang chế biến' : (activeStep > 3 ? 'Đã nấu xong' : 'Chờ chế biến'),
+      icon: UtensilsCrossed
+    },
+    {
+      step: 4,
       label: (delivery?.status === 'DRIVER_ASSIGNED' || order?.status === 'DRIVER_ASSIGNED') ? 'Đã có tài xế' : 'Tìm tài xế',
-      desc: 'Điều phối tự động',
+      desc: 'Điều phối giao vận',
       icon: Bike
     },
-    { step: 4, label: 'Đang giao hàng', desc: 'Lộ trình đường bộ', icon: Bike },
-    { step: 5, label: 'Đã giao', desc: 'Hoàn tất', icon: PackageCheck },
+    { step: 5, label: 'Đang giao hàng', desc: 'Lộ trình đường bộ', icon: Bike },
+    { step: 6, label: 'Đã giao', desc: 'Hoàn tất', icon: PackageCheck },
   ];
+
+  const handleCustomerCancelOrder = async () => {
+    if (!order || order.status !== 'PENDING') return;
+    const finalReason = customCancelReason.trim() || cancelReason || 'Khách hàng hủy đơn';
+    setCancelling(true);
+    try {
+      const res = await orderApi.updateStatus(order._id || orderId, {
+        status: 'CANCELLED',
+        cancelReason: finalReason
+      });
+      if (res.data?.success) {
+        const updatedOrder = res.data.data || { ...order, status: 'CANCELLED', cancelReason: finalReason, cancelledBy: 'CUSTOMER' };
+        setOrder(updatedOrder);
+        setShowCancelModal(false);
+        publishRealtimeSignal('order', { type: 'order.updated', orderId: order._id || orderId, status: 'CANCELLED' });
+
+        // Đồng bộ lại số dư Xu nếu đơn có dùng Xu
+        if (Number(order.coinDiscount) > 0 && typeof updateUserProfile === 'function') {
+          try {
+            const meRes = await authApi.getMe();
+            if (meRes.data?.success && meRes.data?.data?.coins !== undefined) {
+              updateUserProfile({ coins: meRes.data.data.coins });
+            }
+          } catch {}
+        }
+      }
+    } catch (e) {
+      alert('Không thể hủy đơn hàng: ' + (e.response?.data?.message || e.message));
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   const handleRetryVNPay = async () => {
     if (!order) return;
@@ -232,8 +310,39 @@ export default function OrderTracking() {
         </div>
       )}
 
-      {/* VNPay Payment Failed Alert */}
-      {(paymentQueryStatus === 'failed' || payment?.status === 'FAILED') && (
+      {/* Cancelled Order Alert */}
+      {isCancelled && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 flex items-start gap-3 shadow-sm">
+          <XCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="space-y-1 text-xs">
+            <p className="font-extrabold text-sm text-rose-900">
+              {order.cancelledBy === 'MERCHANT'
+                ? 'Đơn hàng đã bị Quán từ chối / hủy'
+                : order.cancelledBy === 'ADMIN'
+                ? 'Đơn hàng đã được Quản trị viên hủy'
+                : 'Đơn hàng đã được hủy'}
+            </p>
+            {order.cancelReason && (
+              <p className="text-rose-800">
+                Lý do: <span className="font-semibold">{order.cancelReason}</span>
+              </p>
+            )}
+            {Number(order.coinDiscount) > 0 && order.coinsRefunded && (
+              <p className="text-emerald-700 font-semibold">
+                • Đã hoàn lại {Number(order.coinDiscount).toLocaleString('vi-VN')} Xu FoodFast vào ví của bạn.
+              </p>
+            )}
+            {order.paymentStatus === 'REFUND_PENDING' && (
+              <p className="text-amber-700 font-semibold">
+                • Khoản thanh toán VNPay đang được xử lý hoàn trả cho bạn.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* VNPay Payment Failed / Unpaid Alert */}
+      {!isCancelled && ((order?.paymentMethod === 'VNPAY' && !isVnpayPaid && order?.paymentStatus === 'UNPAID') || paymentQueryStatus === 'failed' || payment?.status === 'FAILED') && (
         <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
           <div className="flex items-start gap-3">
             <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
@@ -242,14 +351,14 @@ export default function OrderTracking() {
                 Giao dịch VNPay chưa hoàn tất {vnpCode ? `(Mã phản hồi: ${vnpCode})` : ''}
               </p>
               <p className="text-xs text-amber-700 leading-relaxed">
-                Đơn hàng vẫn đang ở trạng thái chờ thanh toán. Bạn có thể bấm nút bên cạnh để thanh toán lại qua VNPay.
+                Đơn hàng đang ở trạng thái chờ thanh toán (chưa gửi vào bếp của quán). Bạn có thể thanh toán qua VNPay hoặc hủy đơn bên dưới.
               </p>
             </div>
           </div>
           <button
             onClick={handleRetryVNPay}
             disabled={retryLoading}
-            className="px-4 py-2 text-xs font-bold bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 text-white rounded-xl shadow-md transition-all shrink-0 flex items-center justify-center gap-1.5"
+            className="px-4 py-2 text-xs font-bold bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 text-white rounded-xl shadow-md transition-all shrink-0 flex items-center justify-center gap-1.5 cursor-pointer"
           >
             {retryLoading ? 'Đang tạo link...' : 'Thanh toán lại qua VNPay'} <ExternalLink className="w-3.5 h-3.5" />
           </button>
@@ -271,21 +380,36 @@ export default function OrderTracking() {
             </p>
           </div>
 
-          <div className="text-left sm:text-right shrink-0">
-            <p className="text-xs text-gray-400 font-medium">Tổng thanh toán</p>
-            <p className="text-2xl font-black text-orange-600">
-              {Number(order.totalPrice || 0).toLocaleString('vi-VN')} đ
-            </p>
+          <div className="text-left sm:text-right shrink-0 space-y-2">
+            <div>
+              <p className="text-xs text-gray-400 font-medium">Tổng thanh toán</p>
+              <p className="text-2xl font-black text-orange-600">
+                {Number(order.totalPrice || 0).toLocaleString('vi-VN')} đ
+              </p>
+            </div>
+            {order?.status === 'PENDING' && (
+              <button
+                onClick={() => setShowCancelModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <XCircle className="w-3.5 h-3.5" /> Hủy đơn hàng
+              </button>
+            )}
+            {['CONFIRMED', 'PREPARING'].includes(order?.status) && (
+              <span className="inline-block text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200">
+                Quán đang làm món — không thể tự hủy
+              </span>
+            )}
           </div>
         </div>
 
         {/* Visual Stepper */}
         <div className="py-2">
-          <div className="grid grid-cols-5 gap-2 relative">
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 relative">
             {steps.map((s) => {
               const Icon = s.icon;
-              const isPassed = activeStep >= s.step;
-              const isCurrent = activeStep === s.step;
+              const isPassed = !isCancelled && activeStep >= s.step;
+              const isCurrent = !isCancelled && activeStep === s.step;
 
               return (
                 <div key={s.step} className="flex flex-col items-center text-center space-y-2">
@@ -319,32 +443,42 @@ export default function OrderTracking() {
       <div className="bg-white rounded-3xl p-6 border border-gray-100 shadow-sm space-y-4">
         <h2 className="font-bold text-gray-900 text-base flex items-center gap-2">
           <Bike className="w-5 h-5 text-orange-600" />
-          Thông tin Vận chuyển & Tài xế (Điều phối tự động)
+          Thông tin Chế biến & Vận chuyển
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
           {/* Cột 1: Thông tin tài xế */}
           <div className="p-4 rounded-2xl bg-gray-50 space-y-1.5">
             <div className="flex items-center justify-between">
-              <p className="text-xs text-gray-400 font-medium">Tài xế giao hàng</p>
+              <p className="text-xs text-gray-400 font-medium">Trạng thái tài xế</p>
               <span
                 className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                  delivery?.status === 'DELIVERED' || delivery?.status === 'COMPLETED' || order?.status === 'DELIVERED' || order?.status === 'COMPLETED'
+                  isCancelled
+                    ? 'bg-rose-100 text-rose-700'
+                    : delivery?.status === 'DELIVERED' || delivery?.status === 'COMPLETED' || order?.status === 'DELIVERED' || order?.status === 'COMPLETED'
                     ? 'bg-emerald-100 text-emerald-700'
                     : delivery?.status === 'DELIVERING' || delivery?.status === 'PICKED_UP' || order?.status === 'DELIVERING'
                     ? 'bg-blue-100 text-blue-700'
                     : delivery?.status === 'DRIVER_ASSIGNED' || order?.status === 'DRIVER_ASSIGNED'
                     ? 'bg-amber-100 text-amber-700'
+                    : activeStep >= 4
+                    ? 'bg-orange-100 text-orange-700'
                     : 'bg-gray-200 text-gray-700'
                 }`}
               >
-                {delivery?.status === 'DELIVERED' || delivery?.status === 'COMPLETED' || order?.status === 'DELIVERED' || order?.status === 'COMPLETED'
+                {isCancelled
+                  ? 'Đã hủy đơn'
+                  : delivery?.status === 'DELIVERED' || delivery?.status === 'COMPLETED' || order?.status === 'DELIVERED' || order?.status === 'COMPLETED'
                   ? 'Đã giao thành công'
                   : delivery?.status === 'DELIVERING' || delivery?.status === 'PICKED_UP' || order?.status === 'DELIVERING'
                   ? 'Đang giao hàng'
                   : delivery?.status === 'DRIVER_ASSIGNED' || order?.status === 'DRIVER_ASSIGNED'
                   ? 'Đã gán tài xế'
-                  : 'Đang tìm tài xế...'}
+                  : activeStep >= 4
+                  ? 'Đang tìm tài xế...'
+                  : order?.status === 'PREPARING' || order?.status === 'CONFIRMED'
+                  ? 'Quán đang làm món'
+                  : 'Chờ quán nhận đơn'}
               </span>
             </div>
 
@@ -352,12 +486,16 @@ export default function OrderTracking() {
               {order?.driver_info?.name ||
                 delivery?.driverInfo?.name ||
                 delivery?.driverName ||
-                (activeStep >= 3 ? 'Trần Văn Vận Chuyển (Đối tác Cloud)' : 'Đang điều phối tài xế...')}
+                (isCancelled
+                  ? 'Đơn đã hủy'
+                  : activeStep >= 4
+                  ? 'Đang tìm tài xế nhận đơn...'
+                  : 'Chưa gọi tài xế (chờ quán nấu xong)')}
             </p>
             <p className="text-xs text-emerald-600 font-medium">
               {order?.driver_info?.vehicle ||
                 delivery?.driverInfo?.vehicle ||
-                (activeStep >= 3 ? 'Honda Wave Alpha • 59-X1 888.88' : 'Phương tiện giao hàng')}
+                (activeStep >= 4 ? 'Thông tin xe sẽ hiển thị khi tài xế nhận cuốc' : 'Tài xế sẽ được điều phối ngay sau khi quán báo hoàn tất món')}
             </p>
             <p className="text-xs text-gray-500 flex items-center gap-1">
               <Phone className="w-3.5 h-3.5 text-gray-400" />
@@ -435,21 +573,18 @@ export default function OrderTracking() {
         <h2 className="font-bold text-gray-900 text-base">Chi tiết các món ăn</h2>
         <div className="divide-y divide-gray-100">
           {order.items?.map((item, idx) => {
-            const optionTexts = [
-              item.selectedSize?.name,
-              item.options?.sugar,
-              item.options?.ice,
-              item.options?.spice,
-              item.options?.sauce,
-              item.selectedToppings?.map((t) => t.name).join(', ')
-            ].filter(Boolean);
+            const optionTexts = formatCartItemOptionsList(item);
 
             return (
               <div key={idx} className="py-3 flex items-start justify-between text-sm">
                 <div className="flex items-start gap-3 min-w-0">
                   <img
-                    src={item.image || item.imageUrl || getDishImageByName(item.name)}
+                    src={resolveOrderItemImage(item, storeMenuItems)}
                     alt={item.name}
+                    onError={(e) => {
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = getDishImageByName(item.name);
+                    }}
                     className="w-12 h-12 rounded-xl object-cover shrink-0 border border-gray-100 shadow-xs mt-0.5"
                   />
                   <div className="space-y-0.5 min-w-0">
@@ -485,11 +620,71 @@ export default function OrderTracking() {
           <span>Kiến trúc Event-Driven Microservices hoạt động ngầm:</span>
         </div>
         <ul className="list-disc pl-5 space-y-1 text-amber-800">
-          <li><strong>Order Service</strong>: Lưu trạng thái PENDING ➔ phát <code className="bg-white/80 px-1 rounded font-mono">order.created</code>.</li>
-          <li><strong>Payment Service</strong>: Bắt event ➔ trừ tiền SUCCESS ➔ phát <code className="bg-white/80 px-1 rounded font-mono">payment.success</code>.</li>
-          <li><strong>Delivery Service</strong>: Bắt event ➔ tự động tạo chuyến giao hàng trạng thái FINDING_DRIVER.</li>
+          <li><strong>Order & Payment</strong>: Đơn COD hoặc VNPay đã thanh toán được đưa vào hàng đợi <code className="bg-white/80 px-1 rounded font-mono">Đơn mới</code> của Quán.</li>
+          <li><strong>Merchant Kitchen</strong>: Quán xác nhận làm món (<code className="bg-white/80 px-1 rounded font-mono">PREPARING</code>) → báo nấu xong sẽ phát <code className="bg-white/80 px-1 rounded font-mono">order.ready</code>.</li>
+          <li><strong>Delivery Service</strong>: Nhận <code className="bg-white/80 px-1 rounded font-mono">order.ready</code> mới mở tìm tài xế (<code className="bg-white/80 px-1 rounded font-mono">FINDING_DRIVER</code>) để giao hàng & quyết toán ví.</li>
         </ul>
       </div>
+
+      {/* Modal chọn lý do hủy đơn cho Khách hàng */}
+      {showCancelModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-gray-100">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <h3 className="font-extrabold text-gray-900 text-base">Xác nhận hủy đơn hàng</h3>
+              <button onClick={() => setShowCancelModal(false)} className="text-gray-400 hover:text-gray-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-gray-600">
+              Quán chưa tiếp nhận làm món cho đơn này. Vui lòng chọn lý do hủy:
+            </p>
+            <div className="space-y-2">
+              {CUSTOMER_CANCEL_REASONS.map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => {
+                    setCancelReason(r);
+                    setCustomCancelReason('');
+                  }}
+                  className={`w-full text-left px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                    cancelReason === r && !customCancelReason.trim()
+                      ? 'bg-rose-50 border-rose-500 text-rose-700'
+                      : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+              <input
+                type="text"
+                value={customCancelReason}
+                onChange={(e) => setCustomCancelReason(e.target.value)}
+                placeholder="Hoặc nhập lý do khác..."
+                className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-xs focus:outline-none focus:border-rose-500"
+              />
+            </div>
+            <div className="flex items-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCancelModal(false)}
+                className="flex-1 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold cursor-pointer"
+              >
+                Quay lại
+              </button>
+              <button
+                type="button"
+                disabled={cancelling}
+                onClick={handleCustomerCancelOrder}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md disabled:opacity-50 cursor-pointer"
+              >
+                {cancelling ? 'Đang hủy...' : 'Xác nhận hủy đơn'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,10 +1,13 @@
 const mongoose = require('mongoose');
 const Voucher = require('../models/Voucher');
-const Restaurant = require('../models/Restaurant');
-const { client, decrQuota, incrQuota, setQuota } = require('../../redis');
+const {
+  ALL_STORE_ROLES,
+  MANAGER_ROLES,
+  requireStoreAccess
+} = require('../utils/storeAccess');
+const { client, decrQuota, incrQuota, setQuota } = require('../config/redis');
 const { broadcastAdminEvent, emitStoreUpdate } = require('../utils/realtimeHub');
 const { uploadToCloudinary } = require('../utils/cloudinary');
-const authMiddleware = require('../middlewares/authMiddleware');
 
 function emitVoucherUpdate(action, voucher, store = null) {
   const storeId = voucher?.store_id ? String(voucher.store_id) : (store?._id ? String(store._id) : null);
@@ -120,37 +123,53 @@ async function seedDefaultVouchers() {
   }
 }
 
-seedDefaultVouchers().catch(() => {});
+if (mongoose.connection && mongoose.connection.readyState === 1) {
+  seedDefaultVouchers().catch(() => {});
+} else if (mongoose.connection && typeof mongoose.connection.once === 'function') {
+  mongoose.connection.once('connected', () => {
+    seedDefaultVouchers().catch(() => {});
+  });
+}
 
 /**
- * Helper kiểm tra điều kiện áp dụng & tính số tiền chiết khấu Voucher (Dùng chung cho Preview & Redeem)
+ * Helper dùng chung kiểm tra điều kiện hợp lệ & tính mức giảm giá Voucher (không trừ lượt)
  */
-async function evaluateVoucherEligibility(voucher, { total, store_id, currentUserId, authHeader }) {
+async function validateVoucherForCheckout({ voucher_code, cart_total, store_id, currentUserId, authHeader }) {
+  if (!voucher_code) {
+    return { ok: false, status: 400, message: 'Vui lòng cung cấp mã voucher (voucher_code)' };
+  }
+
+  const total = Math.max(0, Number(cart_total) || 0);
+  const cleanCode = String(voucher_code).trim().toUpperCase();
+
+  const voucher = await Voucher.findOne({ code: cleanCode });
+  if (!voucher) {
+    return {
+      ok: false,
+      status: 404,
+      message: `Mã giảm giá "${cleanCode}" không tồn tại trên hệ thống.`
+    };
+  }
+
   if (!voucher.is_active) {
-    return { status: 400, message: 'Mã giảm giá này hiện đang tạm khóa hoặc đã ngưng hoạt động.' };
+    return {
+      ok: false,
+      status: 400,
+      message: 'Mã giảm giá này hiện đang tạm khóa hoặc đã ngưng hoạt động.'
+    };
   }
 
   const now = new Date();
   if (voucher.start_date && now < new Date(voucher.start_date)) {
-    return { status: 400, message: 'Mã giảm giá này chưa đến ngày kích hoạt.' };
+    return { ok: false, status: 400, message: 'Mã giảm giá này chưa đến ngày kích hoạt.' };
   }
-
   if (voucher.end_date && now > new Date(voucher.end_date)) {
-    return { status: 400, message: 'Mã giảm giá này đã hết hạn sử dụng.' };
-  }
-
-  // Kiểm tra quyền sở hữu đối với voucher cá nhân đích danh (SORRY- / THANKYOU-)
-  if (voucher.user_id) {
-    if (!currentUserId || String(voucher.user_id) !== String(currentUserId)) {
-      return {
-        status: 403,
-        message: 'Mã giảm giá này được tặng riêng cho tài khoản khác, bạn không có quyền sử dụng.'
-      };
-    }
+    return { ok: false, status: 400, message: 'Mã giảm giá này đã hết hạn sử dụng.' };
   }
 
   if (voucher.min_order_value && total < voucher.min_order_value) {
     return {
+      ok: false,
       status: 400,
       message: `Đơn hàng tối thiểu phải từ ${voucher.min_order_value.toLocaleString('vi-VN')} đ để áp dụng mã này.`
     };
@@ -158,42 +177,53 @@ async function evaluateVoucherEligibility(voucher, { total, store_id, currentUse
 
   if (voucher.issuer_type === 'STORE' && voucher.store_id) {
     if (!store_id || voucher.store_id.toString() !== store_id.toString()) {
-      return { status: 400, message: 'Mã giảm giá này chỉ áp dụng cho quán ăn phát hành.' };
+      return { ok: false, status: 400, message: 'Mã giảm giá này chỉ áp dụng cho quán ăn phát hành.' };
+    }
+  }
+
+  if (voucher.user_id) {
+    if (!currentUserId || String(voucher.user_id) !== String(currentUserId)) {
+      return {
+        ok: false,
+        status: currentUserId ? 403 : 401,
+        message: currentUserId
+          ? 'Mã giảm giá này chỉ áp dụng riêng cho tài khoản được cấp.'
+          : 'Vui lòng đăng nhập để sử dụng mã giảm giá cá nhân.'
+      };
     }
   }
 
   if (voucher.code === 'GIAM30K') {
+    if (!currentUserId) {
+      return {
+        ok: false,
+        status: 401,
+        message: 'Vui lòng đăng nhập để kiểm tra điều kiện áp dụng mã GIAM30K.'
+      };
+    }
     let isEligible = false;
-    if (currentUserId && typeof fetch === 'function') {
-      try {
-        const isCloudProd = Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
-        const authUrl = (process.env.AUTH_SERVICE_URL || (isCloudProd ? 'https://food-delivery-auth-service-mcmn.onrender.com' : 'http://localhost:3005')).replace(/\/+$/, '');
-        const headers = typeof authMiddleware.buildInternalServiceHeaders === 'function'
-          ? authMiddleware.buildInternalServiceHeaders({ Accept: 'application/json' })
-          : { Accept: 'application/json' };
-        const secret = String(process.env.INTERNAL_API_SECRET || process.env.INTERNAL_SERVICE_SECRET || '').trim();
-        if (secret) headers['x-internal-secret'] = secret;
-        if (authHeader) {
-          headers.Authorization = authHeader;
+    try {
+      const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
+      const internalKey = process.env.INTERNAL_SERVICE_SECRET || process.env.JWT_SECRET || '';
+      const axios = require('axios');
+      const verifyRes = await axios.get(
+        `${authUrl}/api/v1/auth/checkin/verify-giam30k-eligibility?userId=${encodeURIComponent(currentUserId)}`,
+        {
+          headers: {
+            ...(authHeader ? { Authorization: authHeader } : {}),
+            ...(internalKey ? { 'x-internal-service-key': internalKey } : {})
+          },
+          timeout: 4000
         }
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), process.env.NODE_ENV === 'test' ? 3500 : 25000);
-        const verifyRes = await fetch(
-          `${authUrl}/api/v1/auth/checkin/verify-giam30k-eligibility?userId=${encodeURIComponent(String(currentUserId))}`,
-          { headers, signal: controller.signal }
-        );
-        clearTimeout(timer);
-        if (verifyRes.ok) {
-          const payload = await verifyRes.json();
-          isEligible = Boolean(payload?.eligible);
-        }
-      } catch (authErr) {
-        console.warn('[Voucher] Lỗi xác thực GIAM30K qua auth-service:', authErr.message);
-      }
+      );
+      isEligible = Boolean(verifyRes.data?.eligible);
+    } catch (authErr) {
+      console.warn('[Voucher] Lỗi xác thực GIAM30K qua auth-service:', authErr.message);
     }
 
     if (!isEligible) {
       return {
+        ok: false,
         status: 403,
         message: 'Mã giảm giá GIAM30K là phần thưởng độc quyền từ tính năng Điểm Danh 25 Ngày. Bạn cần điểm danh đủ 25 ngày trong tháng để mở khóa mã này!'
       };
@@ -213,49 +243,38 @@ async function evaluateVoucherEligibility(voucher, { total, store_id, currentUse
   discountAmount = Math.min(discountAmount, total);
   const finalTotal = Math.max(0, total - discountAmount);
 
-  return {
-    ok: true,
-    discountAmount,
-    finalTotal
-  };
+  return { ok: true, voucher, cleanCode, total, discountAmount, finalTotal };
 }
 
 /**
  * 2.0 POST /api/v1/vouchers/preview
- * Kiểm tra điều kiện & tính nhẩm số tiền giảm tại màn Checkout mà KHÔNG làm mất lượt dùng
+ * Xem trước mức giảm giá tại màn Checkout mà KHÔNG trừ lượt sử dụng
  */
 exports.previewVoucher = async (req, res) => {
   try {
-    const { voucher_code, cart_total, store_id } = req.body;
-    if (!voucher_code) {
-      return res.status(400).json({ success: false, message: 'Vui lòng cung cấp mã voucher (voucher_code)' });
-    }
+    const { voucher_code, cart_total, store_id } = req.body || {};
+    const currentUserId = req.user?.userId || req.user?.id || null;
+    const validation = await validateVoucherForCheckout({
+      voucher_code,
+      cart_total,
+      store_id,
+      currentUserId,
+      authHeader: req.headers?.authorization
+    });
 
-    const total = Math.max(0, Number(cart_total) || 0);
-    const cleanCode = voucher_code.trim().toUpperCase();
-    const voucher = await Voucher.findOne({ code: cleanCode });
-    if (!voucher) {
-      return res.status(404).json({
+    if (!validation.ok) {
+      return res.status(validation.status).json({
         success: false,
-        message: `Mã giảm giá "${cleanCode}" không tồn tại trên hệ thống.`
+        message: validation.message
       });
     }
 
-    const currentUserId = req.isInternal
-      ? (req.body?.user_id || req.user?.userId || req.user?.id)
-      : (req.user?.userId || req.user?.id);
-
-    const check = await evaluateVoucherEligibility(voucher, {
-      total,
-      store_id,
-      currentUserId,
-      authHeader: req.headers.authorization
-    });
-    if (!check.ok) {
-      return res.status(check.status).json({ success: false, message: check.message });
-    }
-
-    if ((voucher.used_count || 0) >= (voucher.usage_limit || 0)) {
+    const { voucher, cleanCode, total, discountAmount, finalTotal } = validation;
+    if (
+      voucher.usage_limit !== undefined &&
+      voucher.usage_limit !== null &&
+      (Number(voucher.used_count) || 0) >= Number(voucher.usage_limit)
+    ) {
       return res.status(400).json({
         success: false,
         message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
@@ -265,7 +284,7 @@ exports.previewVoucher = async (req, res) => {
     return res.status(200).json({
       success: true,
       preview: true,
-      message: `Mã [${voucher.code}] hợp lệ! Giảm dự kiến ${check.discountAmount.toLocaleString('vi-VN')} đ.`,
+      message: `Mã [${voucher.code}] hợp lệ! Dự kiến giảm ${discountAmount.toLocaleString('vi-VN')} đ.`,
       data: {
         voucher_code: voucher.code,
         title: voucher.title,
@@ -275,12 +294,13 @@ exports.previewVoucher = async (req, res) => {
         discount_value: voucher.discount_value,
         max_discount_amount: voucher.max_discount_amount || null,
         min_order_value: voucher.min_order_value || 0,
-        discount_amount: check.discountAmount,
+        discount_amount: discountAmount,
         original_total: total,
-        final_total: check.finalTotal
+        final_total: finalTotal
       }
     });
   } catch (error) {
+    console.error('[Voucher] ❌ Lỗi xem trước voucher:', error.message);
     return res.status(500).json({
       success: false,
       message: 'Lỗi máy chủ khi kiểm tra mã giảm giá: ' + error.message
@@ -289,58 +309,42 @@ exports.previewVoucher = async (req, res) => {
 };
 
 /**
- * 2. POST /api/v1/vouchers/apply & /api/v1/vouchers/internal/redeem
- * Áp dụng & trừ lượt mã giảm giá kèm Concurrency Control nguyên tử qua Redis DECR/INCR & MongoDB
+ * 2. POST /api/v1/vouchers/apply
+ * Áp dụng mã giảm giá kèm Concurrency Control qua Redis DECR/INCR
  */
 exports.applyVoucher = async (req, res) => {
   try {
-    const { voucher_code, cart_total, store_id, preview, dry_run } = req.body;
+    const { voucher_code, cart_total, store_id, preview, dry_run, userId } = req.body || {};
     if (preview === true || dry_run === true) {
       return exports.previewVoucher(req, res);
     }
 
-    if (!voucher_code) {
-      return res.status(400).json({
-        success: false,
-        message: 'Vui lòng cung cấp mã voucher (voucher_code)'
-      });
-    }
+    const currentUserId =
+      (req.isInternalService && userId) || req.user?.userId || req.user?.id || null;
 
-    const total = Math.max(0, Number(cart_total) || 0);
-    const cleanCode = voucher_code.trim().toUpperCase();
-
-    const voucher = await Voucher.findOne({ code: cleanCode });
-    if (!voucher) {
-      return res.status(404).json({
-        success: false,
-        message: `Mã giảm giá "${cleanCode}" không tồn tại trên hệ thống.`
-      });
-    }
-
-    // Chống giả mạo user_id từ bên ngoài: chỉ tin req.body.user_id khi gọi nội bộ x-internal-secret
-    const currentUserId = req.isInternal
-      ? (req.body?.user_id || req.user?.userId || req.user?.id)
-      : (req.user?.userId || req.user?.id);
-
-    const check = await evaluateVoucherEligibility(voucher, {
-      total,
+    const validation = await validateVoucherForCheckout({
+      voucher_code,
+      cart_total,
       store_id,
       currentUserId,
-      authHeader: req.headers.authorization
+      authHeader: req.headers?.authorization
     });
-    if (!check.ok) {
-      return res.status(check.status).json({
+
+    if (!validation.ok) {
+      return res.status(validation.status).json({
         success: false,
-        message: check.message
+        message: validation.message
       });
     }
 
-    // Kiểm tra số lượng còn lại bằng Redis (Concurrency Control / Race Condition Prevention)
-    const redisQuotaKey = `voucher:quota:${voucher.code}`;
-    let decrementedRedis = false;
+    const { voucher, cleanCode, total, discountAmount, finalTotal } = validation;
 
-    if (client && client.isOpen) {
-      const exists = typeof client.exists === 'function' ? await client.exists(redisQuotaKey) : 1;
+    // 2.5 Kiểm tra số lượng còn lại bằng Redis (Concurrency Control / Race Condition Prevention)
+    const redisQuotaKey = `voucher:quota:${voucher.code}`;
+    let decrementedAtomicallyInMongo = false;
+
+    if (client && (client.isReady !== undefined ? client.isReady : client.isOpen)) {
+      const exists = await client.exists(redisQuotaKey);
       if (!exists) {
         const initialQuota = Math.max(0, voucher.usage_limit - voucher.used_count);
         await setQuota(redisQuotaKey, initialQuota);
@@ -354,34 +358,57 @@ exports.applyVoucher = async (req, res) => {
           message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
         });
       }
-      decrementedRedis = remaining !== null;
-    } else if (voucher.used_count >= voucher.usage_limit) {
-      return res.status(400).json({
-        success: false,
-        message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
-      });
-    }
-
-    // Cập nhật nguyên tử số lượt dùng trong MongoDB (chặn vượt usage_limit khi đua song song)
-    const updRes = await Voucher.updateOne(
-      { _id: voucher._id, used_count: { $lt: voucher.usage_limit } },
-      { $inc: { used_count: 1 } }
-    );
-    if (updRes && updRes.modifiedCount === 0) {
-      if (decrementedRedis) {
-        await incrQuota(redisQuotaKey);
+      if (remaining === null) {
+        if (typeof Voucher.findOneAndUpdate === 'function') {
+          const updated = await Voucher.findOneAndUpdate(
+            { _id: voucher._id, $expr: { $lt: ['$used_count', '$usage_limit'] } },
+            { $inc: { used_count: 1 } },
+            { new: true }
+          );
+          if (!updated) {
+            return res.status(400).json({
+              success: false,
+              message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
+            });
+          }
+          decrementedAtomicallyInMongo = true;
+        } else if (voucher.used_count >= voucher.usage_limit) {
+          return res.status(400).json({
+            success: false,
+            message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
+          });
+        }
       }
-      return res.status(400).json({
-        success: false,
-        message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
-      });
+    } else {
+      if (typeof Voucher.findOneAndUpdate === 'function') {
+        const updated = await Voucher.findOneAndUpdate(
+          { _id: voucher._id, $expr: { $lt: ['$used_count', '$usage_limit'] } },
+          { $inc: { used_count: 1 } },
+          { new: true }
+        );
+        if (!updated) {
+          return res.status(400).json({
+            success: false,
+            message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
+          });
+        }
+        decrementedAtomicallyInMongo = true;
+      } else if (voucher.used_count >= voucher.usage_limit) {
+        return res.status(400).json({
+          success: false,
+          message: `Mã giảm giá "${cleanCode}" đã hết lượt sử dụng!`
+        });
+      }
     }
 
+    if (!decrementedAtomicallyInMongo) {
+      await Voucher.updateOne({ _id: voucher._id }, { $inc: { used_count: 1 } });
+    }
     emitVoucherUpdate('applied', voucher);
 
     return res.status(200).json({
       success: true,
-      message: `Áp dụng mã [${voucher.code}] thành công! Bạn được giảm ${check.discountAmount.toLocaleString('vi-VN')} đ.`,
+      message: `Áp dụng mã [${voucher.code}] thành công! Bạn được giảm ${discountAmount.toLocaleString('vi-VN')} đ.`,
       data: {
         voucher_code: voucher.code,
         title: voucher.title,
@@ -389,9 +416,11 @@ exports.applyVoucher = async (req, res) => {
         store_id: voucher.store_id || null,
         discount_type: voucher.discount_type,
         discount_value: voucher.discount_value,
-        discount_amount: check.discountAmount,
+        max_discount_amount: voucher.max_discount_amount || null,
+        min_order_value: voucher.min_order_value || 0,
+        discount_amount: discountAmount,
         original_total: total,
-        final_total: check.finalTotal
+        final_total: finalTotal
       }
     });
   } catch (error) {
@@ -426,7 +455,7 @@ exports.internalReleaseVoucher = async (req, res) => {
       { $inc: { used_count: -1 } }
     );
 
-    if ((!upd || upd.modifiedCount > 0) && client && client.isOpen) {
+    if ((!upd || upd.modifiedCount > 0) && client && (client.isReady !== undefined ? client.isReady : client.isOpen)) {
       const redisKey = `voucher:quota:${cleanCode}`;
       const hasQuotaKey = typeof client.exists === 'function' ? await client.exists(redisKey) : 1;
       if (hasQuotaKey) {
@@ -442,7 +471,7 @@ exports.internalReleaseVoucher = async (req, res) => {
   } catch (error) {
     return res.status(500).json({
       success: false,
-      message: 'Lỗi hoàn trả lượt voucher: ' + error.message
+      message: 'Lỗi hoàn trả lượt sử dụng voucher: ' + error.message
     });
   }
 };
@@ -492,19 +521,21 @@ exports.getVouchers = async (req, res) => {
       issuerCondition = { $or: [{ issuer_type: 'PLATFORM' }, { issuer_type: 'STORE', store_id: validStoreObjectId }] };
     }
 
+    const currentUserId = req.user?.userId || req.user?.id || null;
+    const ownerVisibilityFilter = currentUserId
+      ? { $or: [{ user_id: null }, { user_id: { $exists: false } }, { user_id: String(currentUserId) }] }
+      : { $or: [{ user_id: null }, { user_id: { $exists: false } }] };
+
     const query = {
       is_active: true,
       $and: [
         { $or: [{ end_date: null }, { end_date: { $gte: now } }] },
-        issuerCondition
+        issuerCondition,
+        ownerVisibilityFilter
       ]
     };
 
-    const rawVouchers = await Voucher.find(query).sort({ issuer_type: -1, discount_value: -1, createdAt: -1 });
-    const callerId = req.user?.userId || req.user?.id || null;
-    const vouchers = (Array.isArray(rawVouchers) ? rawVouchers : []).filter(
-      (v) => !v.user_id || (callerId && String(v.user_id) === String(callerId))
-    );
+    const vouchers = await Voucher.find(query).sort({ issuer_type: -1, discount_value: -1, createdAt: -1 });
 
     return res.status(200).json({
       success: true,
@@ -544,29 +575,6 @@ exports.createVoucher = async (req, res) => {
       });
     }
 
-    const isAdmin = req.user && req.user.role === 'ADMIN';
-    let resolvedIssuerType = issuer_type || 'PLATFORM';
-    let resolvedStoreId = store_id || null;
-
-    if (!isAdmin) {
-      if (!store_id) {
-        return res.status(403).json({
-          success: false,
-          message: 'Chỉ Quản trị viên (ADMIN) mới được phép tạo Voucher toàn sàn (PLATFORM).'
-        });
-      }
-      const targetStore = await Restaurant.findById(store_id);
-      const callerId = String(req.user?.userId || req.user?.id || '');
-      if (!targetStore || String(targetStore.ownerId) !== callerId) {
-        return res.status(403).json({
-          success: false,
-          message: 'Bạn không có quyền tạo mã giảm giá cho cửa hàng này.'
-        });
-      }
-      resolvedIssuerType = 'STORE';
-      resolvedStoreId = targetStore._id;
-    }
-
     const cleanCode = code.trim().toUpperCase();
     const existing = await Voucher.findOne({ code: cleanCode });
     if (existing) {
@@ -579,8 +587,8 @@ exports.createVoucher = async (req, res) => {
     const newVoucher = new Voucher({
       code: cleanCode,
       title: title || `Giảm ${discount_value}${discount_type === 'PERCENTAGE' ? '%' : 'đ'}`,
-      issuer_type: resolvedIssuerType,
-      store_id: resolvedStoreId,
+      issuer_type: issuer_type || 'PLATFORM',
+      store_id: store_id || null,
       city_code: (req.body.city_code || 'ALL').toLowerCase().trim(),
       discount_type,
       discount_value: Number(discount_value),
@@ -638,11 +646,11 @@ exports.adminGetVouchers = async (req, res) => {
 
     const query = {};
 
-    if (search && search.trim()) {
-      const cleanSearch = search.trim();
+    if (typeof search === 'string' && search.trim()) {
+      const escapedSearch = search.trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       query.$or = [
-        { code: { $regex: cleanSearch, $options: 'i' } },
-        { title: { $regex: cleanSearch, $options: 'i' } }
+        { code: { $regex: escapedSearch, $options: 'i' } },
+        { title: { $regex: escapedSearch, $options: 'i' } }
       ];
     }
 
@@ -661,11 +669,13 @@ exports.adminGetVouchers = async (req, res) => {
     }
 
     if (city_code && city_code !== 'ALL') {
-      query.$or = [{ city_code: city_code.toLowerCase().trim() }, { city_code: 'ALL' }];
+      query.$or = [{ city_code: String(city_code).toLowerCase().trim() }, { city_code: 'ALL' }];
     }
 
+    const ALLOWED_VOUCHER_SORT = new Set(['createdAt', 'code', 'discount_value', 'used_count', 'usage_limit', 'end_date', 'is_active']);
+    const safeSortBy = ALLOWED_VOUCHER_SORT.has(sortBy) ? sortBy : 'createdAt';
     const sort = {};
-    sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
+    sort[safeSortBy] = sortOrder === 'asc' ? 1 : -1;
 
     const [vouchers, total] = await Promise.all([
       Voucher.find(query)
@@ -936,7 +946,7 @@ exports.adminDeleteVoucher = async (req, res) => {
     emitVoucherUpdate('deleted', voucher);
 
     // Dọn sạch key trong Redis Cache
-    if (client && client.isOpen) {
+    if (client && (client.isReady !== undefined ? client.isReady : client.isOpen)) {
       try {
         await client.del(`voucher:quota:${code}`);
         console.log(`[voucherController] 🧹 Đã dọn dẹp Redis key [voucher:quota:${code}]`);
@@ -967,11 +977,9 @@ exports.adminDeleteVoucher = async (req, res) => {
 // 10. GET /api/v1/stores/my-store/vouchers - Lấy danh sách voucher riêng của Quán
 exports.merchantGetVouchers = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng của bạn.' });
-    }
+    const access = await requireStoreAccess(req, res, ALL_STORE_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const vouchers = await Voucher.find({
       store_id: store._id,
@@ -1000,11 +1008,9 @@ exports.merchantGetVouchers = async (req, res) => {
 // 11. POST /api/v1/stores/my-store/vouchers - Chủ quán tự tạo Voucher khuyến mãi (0đ phí khởi tạo)
 exports.merchantCreateVoucher = async (req, res) => {
   try {
-    const userId = req.user.userId;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng của bạn.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const {
       code,
@@ -1095,12 +1101,10 @@ exports.merchantCreateVoucher = async (req, res) => {
 // 12. PUT /api/v1/stores/my-store/vouchers/:voucherId - Chủ quán cập nhật Voucher của mình
 exports.merchantUpdateVoucher = async (req, res) => {
   try {
-    const userId = req.user.userId;
     const { voucherId } = req.params;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const voucher = await Voucher.findOne({
       _id: voucherId,
@@ -1192,12 +1196,10 @@ exports.merchantUpdateVoucher = async (req, res) => {
 // 13. PATCH /api/v1/stores/my-store/vouchers/:voucherId/toggle - Bật/tắt voucher của quán
 exports.merchantToggleVoucher = async (req, res) => {
   try {
-    const userId = req.user.userId;
     const { voucherId } = req.params;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const voucher = await Voucher.findOne({
       _id: voucherId,
@@ -1225,12 +1227,10 @@ exports.merchantToggleVoucher = async (req, res) => {
 // 14. DELETE /api/v1/stores/my-store/vouchers/:voucherId - Xóa voucher của quán
 exports.merchantDeleteVoucher = async (req, res) => {
   try {
-    const userId = req.user.userId;
     const { voucherId } = req.params;
-    const store = await Restaurant.findOne({ ownerId: userId });
-    if (!store) {
-      return res.status(404).json({ success: false, message: 'Không tìm thấy cửa hàng.' });
-    }
+    const access = await requireStoreAccess(req, res, MANAGER_ROLES);
+    if (!access) return;
+    const { store } = access;
 
     const voucher = await Voucher.findOne({
       _id: voucherId,
@@ -1245,7 +1245,7 @@ exports.merchantDeleteVoucher = async (req, res) => {
     await Voucher.findByIdAndDelete(voucher._id);
     emitVoucherUpdate('deleted', voucher, store);
 
-    if (client && client.isOpen) {
+    if (client && (client.isReady !== undefined ? client.isReady : client.isOpen)) {
       try {
         await client.del(`voucher:quota:${code}`);
       } catch {}

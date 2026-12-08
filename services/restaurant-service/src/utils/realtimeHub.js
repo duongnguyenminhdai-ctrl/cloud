@@ -126,7 +126,12 @@ function emitStoreUpdate({ store, ownerId, storeId, event = 'store.updated', not
 
   const channels = ['admin'];
   if (resolvedOwnerId) channels.push(`merchant:${resolvedOwnerId}`);
-  if (resolvedStoreId) channels.push(`store:${resolvedStoreId}`);
+  if (resolvedStoreId) {
+    channels.push(`store:${resolvedStoreId}`);
+    if (includePublic) {
+      channels.push(`store_public:${resolvedStoreId}`);
+    }
+  }
   if (includePublic) channels.push('public');
 
   const payload = {
@@ -151,7 +156,7 @@ function broadcastPublicEvent(event = 'public.updated', payload = {}) {
 
 function emitUserEvent(userId, event = 'notification.created', payload = {}) {
   if (!userId) return 0;
-  return broadcast([`user:${userId}`, 'public'], event, { type: event, ...payload });
+  return broadcast([`user:${userId}`], event, { type: event, ...payload });
 }
 
 function getActiveClientCount() {

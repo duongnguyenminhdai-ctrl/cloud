@@ -9,6 +9,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { storeApi } from '../api/client';
 import { VIETNAM_CITIES, TOP_CITIES, OTHER_CITIES } from '../constants/vietnamLocations';
+import { VIETNAM_VNPAY_BANKS } from '../constants/vietnamBanks';
 import PhoneVerificationBox from '../components/PhoneVerificationBox';
 import { isFirebasePhoneConfigured, normalizeVNPhone, isValidVNPhone } from '../utils/firebase';
 
@@ -58,6 +59,39 @@ const compressImageFile = (file, maxWidth = 1200, quality = 0.85) => {
  * Cho phép người dùng tự tải ảnh từ máy tính (hoặc dán link),
  * xem trước hình ảnh, đổi ảnh hoặc xóa ảnh linh hoạt.
  */
+const PRESET_CUISINE_TYPES = [
+  'Món Việt',
+  'Cơm tấm',
+  'Bún / Phở',
+  'Trà sữa',
+  'Đồ uống',
+  'Ăn vặt',
+  'Burger / Pizza',
+  'Món Âu',
+  'Món Nhật',
+  'Món Hàn',
+  'Lẩu / Nướng',
+  'Đồ chay',
+  'Bánh ngọt'
+];
+
+const parseCuisineTypesInput = (text) => {
+  const seen = new Set();
+  return String(text || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => {
+      if (!item) return false;
+      const key = item.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+};
+
+const inputClass =
+  'w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-[rgba(240,234,224,0.16)] bg-white dark:bg-[#1f1b17] text-gray-900 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-[#ede6d8]/40 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 dark:focus:border-[#b5814c] text-sm transition-colors';
+
 function FileUploadBox({
   label,
   sublabel,
@@ -106,11 +140,11 @@ function FileUploadBox({
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between">
-        <label className="text-xs sm:text-sm font-semibold text-gray-700 flex items-center gap-1">
+        <label className="text-xs sm:text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 flex items-center gap-1">
           {required && <span className="text-red-500">*</span>}
           <span>{label}</span>
         </label>
-        {sublabel && <span className="text-[11px] text-gray-400">{sublabel}</span>}
+        {sublabel && <span className="text-[11px] text-gray-400 dark:text-[#ede6d8]/50">{sublabel}</span>}
       </div>
 
       <input
@@ -122,7 +156,7 @@ function FileUploadBox({
       />
 
       {value ? (
-        <div className={`relative ${aspectRatio} w-full rounded-2xl overflow-hidden border border-gray-200 bg-gray-50 group shadow-xs`}>
+        <div className={`relative ${aspectRatio} w-full rounded-2xl overflow-hidden border border-gray-200 dark:border-[rgba(240,234,224,0.16)] bg-gray-50 dark:bg-[#1f1b17] group shadow-xs`}>
           <img
             src={value}
             alt={label}
@@ -133,7 +167,7 @@ function FileUploadBox({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="px-3 py-1.5 rounded-xl bg-white text-gray-800 text-xs font-bold hover:bg-orange-50 hover:text-orange-600 transition shadow-sm flex items-center gap-1 cursor-pointer"
+              className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#2a241e] text-gray-800 dark:text-[#ede6d8] text-xs font-bold hover:bg-orange-50 dark:hover:bg-orange-950/50 hover:text-orange-600 dark:hover:text-orange-400 transition shadow-sm flex items-center gap-1 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" /> Đổi ảnh
             </button>
@@ -152,22 +186,22 @@ function FileUploadBox({
       ) : (
         <div
           onClick={() => fileInputRef.current?.click()}
-          className={`border-2 border-dashed border-gray-300 hover:border-orange-500 hover:bg-orange-50/20 rounded-2xl p-4 text-center cursor-pointer transition-all flex flex-col items-center justify-center ${aspectRatio} min-h-[140px] bg-gray-50/50 group`}
+          className={`border-2 border-dashed border-gray-300 dark:border-[rgba(240,234,224,0.2)] hover:border-orange-500 dark:hover:border-orange-400 hover:bg-orange-50/20 dark:hover:bg-orange-950/20 rounded-2xl p-4 text-center cursor-pointer transition-all flex flex-col items-center justify-center ${aspectRatio} min-h-[140px] bg-gray-50/50 dark:bg-[#1f1b17]/60 group`}
         >
           {loading ? (
-            <div className="flex flex-col items-center gap-2 text-orange-600">
+            <div className="flex flex-col items-center gap-2 text-orange-600 dark:text-orange-400">
               <div className="w-6 h-6 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
               <span className="text-xs font-bold">Đang tải và nén ảnh...</span>
             </div>
           ) : (
             <>
-              <div className="w-10 h-10 rounded-full bg-white text-gray-400 group-hover:text-orange-600 group-hover:scale-110 shadow-xs flex items-center justify-center mb-2 transition-all border border-gray-200">
+              <div className="w-10 h-10 rounded-full bg-white dark:bg-[#2a241e] text-gray-400 dark:text-[#ede6d8]/55 group-hover:text-orange-600 dark:group-hover:text-orange-400 group-hover:scale-110 shadow-xs flex items-center justify-center mb-2 transition-all border border-gray-200 dark:border-[rgba(240,234,224,0.14)]">
                 <IconComponent className="w-5 h-5 stroke-[2]" />
               </div>
-              <p className="text-xs font-bold text-gray-700 group-hover:text-orange-600">
+              <p className="text-xs font-bold text-gray-700 dark:text-[#ede6d8] group-hover:text-orange-600 dark:group-hover:text-orange-400">
                 Bấm để tải ảnh từ máy tính
               </p>
-              <p className="text-[11px] text-gray-400 mt-0.5">{hint}</p>
+              <p className="text-[11px] text-gray-400 dark:text-[#ede6d8]/50 mt-0.5">{hint}</p>
             </>
           )}
         </div>
@@ -179,7 +213,7 @@ function FileUploadBox({
           <button
             type="button"
             onClick={() => setShowUrlInput(true)}
-            className="text-[11px] text-gray-400 hover:text-orange-600 transition cursor-pointer"
+            className="text-[11px] text-gray-400 dark:text-[#ede6d8]/55 hover:text-orange-600 dark:hover:text-orange-400 transition cursor-pointer"
           >
             Hoặc dán URL ảnh trực tiếp
           </button>
@@ -190,7 +224,7 @@ function FileUploadBox({
               value={urlVal}
               onChange={(e) => setUrlVal(e.target.value)}
               placeholder="Dán đường dẫn ảnh (https://...)"
-              className="flex-1 px-3 py-1.5 text-xs border rounded-xl focus:outline-none focus:border-orange-500 bg-white"
+              className="flex-1 px-3 py-1.5 text-xs border border-gray-200 dark:border-[rgba(240,234,224,0.16)] rounded-xl focus:outline-none focus:border-orange-500 bg-white dark:bg-[#1f1b17] text-gray-900 dark:text-[#ede6d8] placeholder-gray-400 dark:placeholder-[#ede6d8]/40"
             />
             <button
               type="button"
@@ -202,7 +236,7 @@ function FileUploadBox({
             <button
               type="button"
               onClick={() => setShowUrlInput(false)}
-              className="px-2.5 py-1.5 text-xs text-gray-500 hover:text-gray-700 cursor-pointer"
+              className="px-2.5 py-1.5 text-xs text-gray-500 dark:text-[#ede6d8]/65 hover:text-gray-700 dark:hover:text-[#ede6d8] cursor-pointer"
             >
               Hủy
             </button>
@@ -293,11 +327,18 @@ export default function MerchantRegister() {
     featuredDishes: ['Cơm tấm', 'Trà sữa'],
     parkingFee: 'Miễn phí',
     menuImages: [], // Ảnh thực đơn (trống mặc định)
-
-    // Bước 5: Gói tăng trưởng
-    growthPackage: 'FREE', // FREE | GROWTH_1 | GROWTH_3
-    packagePrice: 0,
   });
+  const [cuisineInput, setCuisineInput] = useState('Món Việt');
+
+  const togglePresetCuisine = (tag) => {
+    const currentList = parseCuisineTypesInput(cuisineInput);
+    const exists = currentList.some((c) => c.toLowerCase() === tag.toLowerCase());
+    const nextList = exists
+      ? currentList.filter((c) => c.toLowerCase() !== tag.toLowerCase())
+      : [...currentList, tag];
+    setCuisineInput(nextList.join(', '));
+    setFormData((prev) => ({ ...prev, cuisineTypes: nextList }));
+  };
 
   // Kiểm tra nếu chưa đăng nhập thì chuyển hướng sang login; nếu là ADMIN thì chuyển về trang quản trị
   useEffect(() => {
@@ -465,22 +506,30 @@ export default function MerchantRegister() {
         setErrorMsg('Vui lòng tải lên Ảnh bìa quán (Cover photo).');
         return;
       }
+      if (parseCuisineTypesInput(cuisineInput).length === 0) {
+        setErrorMsg('Vui lòng nhập hoặc chọn ít nhất 1 loại Ẩm thực chính của quán.');
+        return;
+      }
     }
 
-    setCurrentStep((prev) => Math.min(prev + 1, 6));
+    setCurrentStep((prev) => Math.min(prev + 1, 5));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleBack = () => {
     setErrorMsg('');
     setCurrentStep((prev) => Math.max(prev - 1, 1));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSubmit = async () => {
     setSubmitting(true);
     setErrorMsg('');
     try {
+      const parsedCuisines = parseCuisineTypesInput(cuisineInput);
       const payload = {
         ...formData,
+        cuisineTypes: parsedCuisines.length > 0 ? parsedCuisines : ['Món Việt'],
         city_code: formData.city_code || 'hcm',
         city_name: formData.city_name || formData.city || 'TP. Hồ Chí Minh',
         address_detail: formData.streetAddress || '',
@@ -488,6 +537,9 @@ export default function MerchantRegister() {
         address: fullAddress || `${formData.streetAddress}, ${formData.city}`,
         phone: normalizeVNPhone(formData.phone || formData.repPhone) || formData.phone || formData.repPhone,
         storePhoneProofToken: storePhoneProofToken || undefined,
+        // Nền tảng đăng ký miễn phí 100%
+        growthPackage: 'FREE',
+        packagePrice: 0,
         // Đảm bảo có ảnh hợp lệ gửi lên backend
         image: formData.image || formData.citizenIdFront || '',
         coverImage: formData.coverImage || formData.image || ''
@@ -516,14 +568,13 @@ export default function MerchantRegister() {
     { num: 2, title: 'Người đại diện', desc: 'CCCD & Pháp lý' },
     { num: 3, title: 'Ngân hàng', desc: 'Tài khoản nhận tiền' },
     { num: 4, title: 'Chi tiết quán', desc: 'Ảnh & Thời gian mở' },
-    { num: 5, title: 'Gói tăng trưởng', desc: 'Ưu đãi quán mới' },
-    { num: 6, title: 'Xác nhận', desc: 'Kiểm tra & Gửi duyệt' },
+    { num: 5, title: 'Xác nhận', desc: 'Kiểm tra & Gửi duyệt' },
   ];
 
   return (
     <div className="min-h-screen pb-16 text-[#2b2721] dark:text-[#ede6d8] transition-colors">
       {/* Top Header Minimalist */}
-      <div className="bg-[#f7f4ee]/95 dark:bg-[#1c1916]/95 backdrop-blur-md border-b border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] sticky top-16 z-40 transition-colors">
+      <div className="bg-[#f7f4ee]/95 dark:bg-[#1c1916]/95 backdrop-blur-md border-b border-[rgba(43,39,33,0.14)] dark:border-[rgba(240,234,224,0.12)] transition-colors">
         <div className="max-w-5xl mx-auto px-4 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-full overflow-hidden flex items-center justify-center shrink-0 drop-shadow-xs">
@@ -550,24 +601,24 @@ export default function MerchantRegister() {
       <div className="max-w-4xl mx-auto px-4 mt-6">
         {/* Stepper Progress Bar */}
         <div className="sketch-panel rounded-3xl p-4 sm:p-6 mb-6">
-          <div className="flex items-center justify-between overflow-x-auto pb-2 sm:pb-0 gap-2">
+          <div className="flex items-center justify-between overflow-x-auto py-2 gap-2">
             {steps.map((st, idx) => (
               <React.Fragment key={st.num}>
                 <div className="flex flex-col items-center min-w-[70px] text-center">
                   <div
                     className={`w-9 h-9 rounded-full flex items-center justify-center font-bold text-sm transition-all ${
                       currentStep === st.num
-                        ? 'bg-[#9a6a3e] text-white shadow-md shadow-[#9a6a3e]/30 ring-4 ring-[#f2ece1]'
+                        ? 'bg-[#9a6a3e] text-white shadow-md shadow-[#9a6a3e]/30 ring-4 ring-[#f2ece1] dark:ring-[#3a2f24]'
                         : currentStep > st.num
                         ? 'bg-emerald-500 text-white'
-                        : 'bg-gray-100 text-gray-400'
+                        : 'bg-gray-100 dark:bg-[#2b2520] text-gray-400 dark:text-[#ede6d8]/50'
                     }`}
                   >
                     {currentStep > st.num ? <Check className="w-4 h-4 stroke-[3]" /> : st.num}
                   </div>
                   <span
                     className={`text-xs mt-2 font-medium whitespace-nowrap ${
-                      currentStep === st.num ? 'text-orange-600 font-bold' : 'text-gray-500'
+                      currentStep === st.num ? 'text-orange-600 dark:text-orange-400 font-bold' : 'text-gray-500 dark:text-[#ede6d8]/60'
                     }`}
                   >
                     {st.title}
@@ -576,7 +627,7 @@ export default function MerchantRegister() {
                 {idx < steps.length - 1 && (
                   <div
                     className={`flex-1 h-0.5 min-w-[20px] transition-colors ${
-                      currentStep > st.num ? 'bg-emerald-500' : 'bg-gray-200'
+                      currentStep > st.num ? 'bg-emerald-500' : 'bg-gray-200 dark:bg-[rgba(240,234,224,0.14)]'
                     }`}
                   />
                 )}
@@ -587,26 +638,26 @@ export default function MerchantRegister() {
 
         {/* Error Alert */}
         {errorMsg && (
-          <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
-            <AlertCircle className="w-5 h-5 flex-shrink-0 text-red-500" />
+          <div className="mb-6 p-4 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-200 text-sm flex items-center gap-2">
+            <AlertCircle className="w-5 h-5 flex-shrink-0 text-red-500 dark:text-red-400" />
             <span>{errorMsg}</span>
           </div>
         )}
 
         {/* Step Content Cards */}
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6 sm:p-8">
+        <div className="bg-white dark:bg-[#1e1a16] rounded-2xl border border-gray-100 dark:border-[rgba(240,234,224,0.12)] shadow-sm p-6 sm:p-8 transition-colors">
           {/* ================================================================= */}
           {/* BƯỚC 1: THÔNG TIN QUÁN CƠ BẢN */}
           {/* ================================================================= */}
           {currentStep === 1 && (
             <div className="space-y-6">
-              <div className="border-b border-gray-100 pb-4">
-                <h2 className="text-xl font-bold text-gray-800">Thông tin quán cơ bản</h2>
-                <p className="text-sm text-gray-500 mt-1">Cung cấp tên và địa chỉ thực tế của cửa hàng</p>
+              <div className="border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)] pb-4">
+                <h2 className="text-xl font-bold text-gray-800 dark:text-[#ede6d8]">Thông tin quán cơ bản</h2>
+                <p className="text-sm text-gray-500 dark:text-[#ede6d8]/60 mt-1">Cung cấp tên và địa chỉ thực tế của cửa hàng</p>
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                   <span className="text-red-500">*</span> Tên quán
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -616,7 +667,7 @@ export default function MerchantRegister() {
                     value={formData.brandName}
                     onChange={handleChange}
                     placeholder="Tên thương hiệu (vd: Vnet Food)"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                    className={inputClass}
                   />
                   <input
                     type="text"
@@ -624,7 +675,7 @@ export default function MerchantRegister() {
                     value={formData.specialtyDish}
                     onChange={handleChange}
                     placeholder="Món đặc trưng (vd: Chè thái)"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                    className={inputClass}
                   />
                   <input
                     type="text"
@@ -632,10 +683,10 @@ export default function MerchantRegister() {
                     value={formData.areaStreet}
                     onChange={handleChange}
                     placeholder="Khu vực/Đường (vd: Thủ Đức)"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                    className={inputClass}
                   />
                 </div>
-                <div className="mt-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200/60 text-xs text-amber-800 flex items-start gap-2">
+                <div className="mt-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200/60 dark:border-amber-700/40 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
                   <span className="font-bold">💡 Gợi ý:</span>
                   <span>Tên quán nên đặt theo thứ tự: Tên quán, món đặc trưng và tên đường/khu vực. Tên hiển thị: <strong>{fullStoreName || '(Chưa nhập đủ)'}</strong></span>
                 </div>
@@ -674,21 +725,21 @@ export default function MerchantRegister() {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                     <span className="text-red-500">*</span> Thành phố
                   </label>
                   <select
                     name="city"
                     value={formData.city}
                     onChange={handleCityChange}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm bg-white"
+                    className={inputClass}
                   >
-                    <optgroup label="Thành phố trọng điểm">
+                    <optgroup label="Thành phố trọng điểm" className="bg-white dark:bg-[#1f1b17]">
                       {TOP_CITIES.map((c) => (
                         <option key={c.code} value={c.name}>{c.name}</option>
                       ))}
                     </optgroup>
-                    <optgroup label="Tất cả 63 Tỉnh/Thành phố">
+                    <optgroup label="Tất cả 63 Tỉnh/Thành phố" className="bg-white dark:bg-[#1f1b17]">
                       {OTHER_CITIES.map((c) => (
                         <option key={c.code} value={c.name}>{c.name}</option>
                       ))}
@@ -696,7 +747,7 @@ export default function MerchantRegister() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                     <span className="text-red-500">*</span> Quận/Huyện
                   </label>
                   <input
@@ -705,11 +756,11 @@ export default function MerchantRegister() {
                     value={formData.district}
                     onChange={handleChange}
                     placeholder="Thành Phố Thủ Đức"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                    className={inputClass}
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                     <span className="text-red-500">*</span> Phường/Xã
                   </label>
                   <input
@@ -718,13 +769,13 @@ export default function MerchantRegister() {
                     value={formData.ward}
                     onChange={handleChange}
                     placeholder="Phường Phú Hữu"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                    className={inputClass}
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                   <span className="text-red-500">*</span> Số nhà và Đường/Phố
                 </label>
                 <input
@@ -733,9 +784,9 @@ export default function MerchantRegister() {
                   value={formData.streetAddress}
                   onChange={handleChange}
                   placeholder="Số 2 đường Võ Văn Ngân"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                  className={inputClass}
                 />
-                <p className="text-xs text-gray-400 mt-1.5">Địa chỉ này phải là địa điểm kinh doanh thực tế để shipper tới lấy món.</p>
+                <p className="text-xs text-gray-400 dark:text-[#ede6d8]/50 mt-1.5">Địa chỉ này phải là địa điểm kinh doanh thực tế để shipper tới lấy món.</p>
               </div>
             </div>
           )}
@@ -745,16 +796,16 @@ export default function MerchantRegister() {
           {/* ================================================================= */}
           {currentStep === 2 && (
             <div className="space-y-6">
-              <div className="border-b border-gray-100 pb-4">
-                <h2 className="text-xl font-bold text-gray-800">Thông tin người đại diện & Pháp lý</h2>
-                <p className="text-sm text-gray-500 mt-1">
+              <div className="border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)] pb-4">
+                <h2 className="text-xl font-bold text-gray-800 dark:text-[#ede6d8]">Thông tin người đại diện & Pháp lý</h2>
+                <p className="text-sm text-gray-500 dark:text-[#ede6d8]/60 mt-1">
                   Đăng ký dưới danh nghĩa Cá nhân, Hộ kinh doanh hoặc Doanh nghiệp
                 </p>
               </div>
 
               {/* Lựa chọn danh nghĩa: Cá nhân | Hộ kinh doanh | Doanh nghiệp */}
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                   <span className="text-red-500">*</span> Đăng ký dưới danh nghĩa
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -769,21 +820,21 @@ export default function MerchantRegister() {
                       onClick={() => setFormData({ ...formData, merchantType: tab.id })}
                       className={`p-3.5 rounded-2xl text-left border-2 transition-all cursor-pointer ${
                         formData.merchantType === tab.id
-                          ? 'border-orange-600 bg-orange-50/60 shadow-sm ring-2 ring-orange-500/10'
-                          : 'border-gray-200 bg-white hover:border-gray-300'
+                          ? 'border-orange-600 bg-orange-50/60 dark:bg-orange-950/35 shadow-sm ring-2 ring-orange-500/10'
+                          : 'border-gray-200 dark:border-[rgba(240,234,224,0.14)] bg-white dark:bg-[#24201b] hover:border-gray-300 dark:hover:border-[rgba(240,234,224,0.28)]'
                       }`}
                     >
                       <div className="flex items-center justify-between mb-1">
-                        <span className={`text-sm font-bold ${formData.merchantType === tab.id ? 'text-orange-600' : 'text-gray-900'}`}>
+                        <span className={`text-sm font-bold ${formData.merchantType === tab.id ? 'text-orange-600 dark:text-orange-400' : 'text-gray-900 dark:text-[#ede6d8]'}`}>
                           {tab.label}
                         </span>
                         <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                          formData.merchantType === tab.id ? 'border-orange-600 bg-orange-600' : 'border-gray-300'
+                          formData.merchantType === tab.id ? 'border-orange-600 bg-orange-600' : 'border-gray-300 dark:border-[rgba(240,234,224,0.3)]'
                         }`}>
                           {formData.merchantType === tab.id && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
                         </div>
                       </div>
-                      <p className="text-[11px] text-gray-500 leading-snug">{tab.desc}</p>
+                      <p className="text-[11px] text-gray-500 dark:text-[#ede6d8]/60 leading-snug">{tab.desc}</p>
                     </button>
                   ))}
                 </div>
@@ -793,18 +844,18 @@ export default function MerchantRegister() {
               {/* TRƯỜNG BỔ SUNG NẾU LÀ HỘ KINH DOANH */}
               {/* ========================================================================= */}
               {formData.merchantType === 'HOUSEHOLD' && (
-                <div className="p-4 sm:p-5 rounded-2xl bg-amber-50/60 border border-amber-200/80 space-y-4">
-                  <div className="flex items-center gap-2 border-b border-amber-200/60 pb-2.5">
-                    <Briefcase className="w-5 h-5 text-amber-700" />
+                <div className="p-4 sm:p-5 rounded-2xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-700/40 space-y-4">
+                  <div className="flex items-center gap-2 border-b border-amber-200/60 dark:border-amber-700/40 pb-2.5">
+                    <Briefcase className="w-5 h-5 text-amber-700 dark:text-amber-400" />
                     <div>
-                      <h3 className="text-sm font-bold text-amber-950">Thông tin Hộ kinh doanh cá thể</h3>
-                      <p className="text-xs text-amber-800">Cung cấp giấy tờ bổ sung theo quy định đăng ký Hộ kinh doanh</p>
+                      <h3 className="text-sm font-bold text-amber-950 dark:text-amber-200">Thông tin Hộ kinh doanh cá thể</h3>
+                      <p className="text-xs text-amber-800 dark:text-amber-300/80">Cung cấp giấy tờ bổ sung theo quy định đăng ký Hộ kinh doanh</p>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs sm:text-sm font-semibold text-gray-700 mb-1">
+                      <label className="block text-xs sm:text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1">
                         <span className="text-red-500">*</span> Tên Hộ kinh doanh cá thể
                       </label>
                       <input
@@ -813,11 +864,11 @@ export default function MerchantRegister() {
                         value={formData.householdName}
                         onChange={handleChange}
                         placeholder="vd: Hộ kinh doanh Quán Ăn Ngon Sài Gòn"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-orange-500 text-sm bg-white"
+                        className={inputClass}
                       />
                     </div>
                     <div>
-                      <label className="block text-xs sm:text-sm font-semibold text-gray-700 mb-1">
+                      <label className="block text-xs sm:text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1">
                         Mã số thuế / Mã số ĐKKD Hộ kinh doanh
                       </label>
                       <input
@@ -826,7 +877,7 @@ export default function MerchantRegister() {
                         value={formData.householdTaxCode}
                         onChange={handleChange}
                         placeholder="vd: 0314567890-001"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-orange-500 text-sm bg-white"
+                        className={inputClass}
                       />
                     </div>
                   </div>
@@ -850,18 +901,18 @@ export default function MerchantRegister() {
               {/* TRƯỜNG BỔ SUNG NẾU LÀ DOANH NGHIỆP */}
               {/* ========================================================================= */}
               {formData.merchantType === 'ENTERPRISE' && (
-                <div className="p-4 sm:p-5 rounded-2xl bg-blue-50/60 border border-blue-200/80 space-y-4">
-                  <div className="flex items-center gap-2 border-b border-blue-200/60 pb-2.5">
-                    <Building className="w-5 h-5 text-blue-700" />
+                <div className="p-4 sm:p-5 rounded-2xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-700/40 space-y-4">
+                  <div className="flex items-center gap-2 border-b border-blue-200/60 dark:border-blue-700/40 pb-2.5">
+                    <Building className="w-5 h-5 text-blue-700 dark:text-blue-400" />
                     <div>
-                      <h3 className="text-sm font-bold text-blue-950">Thông tin Doanh nghiệp & Pháp lý</h3>
-                      <p className="text-xs text-blue-800">Cung cấp giấy phép ĐKKD công ty và giấy ủy quyền (nếu có)</p>
+                      <h3 className="text-sm font-bold text-blue-950 dark:text-blue-200">Thông tin Doanh nghiệp & Pháp lý</h3>
+                      <p className="text-xs text-blue-800 dark:text-blue-300/80">Cung cấp giấy phép ĐKKD công ty và giấy ủy quyền (nếu có)</p>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-xs sm:text-sm font-semibold text-gray-700 mb-1">
+                      <label className="block text-xs sm:text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1">
                         <span className="text-red-500">*</span> Tên Doanh nghiệp / Công ty (hoặc chi nhánh)
                       </label>
                       <input
@@ -870,11 +921,11 @@ export default function MerchantRegister() {
                         value={formData.companyName}
                         onChange={handleChange}
                         placeholder="vd: CÔNG TY TNHH THỰC PHẨM & DỊCH VỤ ABC"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-orange-500 text-sm bg-white uppercase"
+                        className={`${inputClass} uppercase`}
                       />
                     </div>
                     <div>
-                      <label className="block text-xs sm:text-sm font-semibold text-gray-700 mb-1">
+                      <label className="block text-xs sm:text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1">
                         <span className="text-red-500">*</span> Mã số thuế Doanh nghiệp
                       </label>
                       <input
@@ -883,7 +934,7 @@ export default function MerchantRegister() {
                         value={formData.companyTaxCode}
                         onChange={handleChange}
                         placeholder="vd: 0312345678"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:border-orange-500 text-sm bg-white"
+                        className={inputClass}
                       />
                     </div>
                   </div>
@@ -902,8 +953,8 @@ export default function MerchantRegister() {
                   </div>
 
                   {/* 2. Giấy ủy quyền (nếu người ký không phải đại diện pháp luật) */}
-                  <div className="pt-2 border-t border-blue-200/60 space-y-3">
-                    <label className="flex items-center gap-2 cursor-pointer text-xs sm:text-sm text-gray-800 font-semibold">
+                  <div className="pt-2 border-t border-blue-200/60 dark:border-blue-700/40 space-y-3">
+                    <label className="flex items-center gap-2 cursor-pointer text-xs sm:text-sm text-gray-800 dark:text-[#ede6d8] font-semibold">
                       <input
                         type="checkbox"
                         checked={formData.isLegalRepresentative}
@@ -934,12 +985,12 @@ export default function MerchantRegister() {
               {/* THÔNG TIN NGƯỜI ĐẠI DIỆN KÝ KẾT */}
               {/* ========================================================================= */}
               <div className="space-y-4 pt-2">
-                <h3 className="text-sm font-bold text-gray-800 border-b border-gray-100 pb-2">
+                <h3 className="text-sm font-bold text-gray-800 dark:text-[#ede6d8] border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)] pb-2">
                   Thông tin cá nhân người đại diện
                 </h3>
 
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+                  <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1.5">
                     <span className="text-red-500">*</span> Tên đầy đủ người đại diện
                   </label>
                   <input
@@ -948,14 +999,14 @@ export default function MerchantRegister() {
                     value={formData.representativeName}
                     onChange={handleChange}
                     placeholder="Nguyễn Ngọc Định"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                    className={inputClass}
                   />
-                  <p className="text-xs text-gray-400 mt-1">Tên của người đăng ký phải trùng với tên chủ TK ngân hàng nhận thanh toán doanh thu.</p>
+                  <p className="text-xs text-gray-400 dark:text-[#ede6d8]/50 mt-1">Tên của người đăng ký phải trùng với tên chủ TK ngân hàng nhận thanh toán doanh thu.</p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+                    <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1.5">
                       <span className="text-red-500">*</span> Email nhận báo cáo doanh thu
                     </label>
                     <input
@@ -964,11 +1015,11 @@ export default function MerchantRegister() {
                       value={formData.repEmail}
                       onChange={handleChange}
                       placeholder="merchant@gmail.com"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                      className={inputClass}
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+                    <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1.5">
                       <span className="text-red-500">*</span> Số điện thoại đăng ký thanh toán tự động
                     </label>
                     <input
@@ -977,14 +1028,14 @@ export default function MerchantRegister() {
                       value={formData.repPhone}
                       onChange={handleChange}
                       placeholder="0969535231"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                      className={inputClass}
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+                    <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1.5">
                       <span className="text-red-500">*</span> Số CMND/CCCD/Hộ chiếu
                     </label>
                     <input
@@ -993,11 +1044,11 @@ export default function MerchantRegister() {
                       value={formData.citizenId}
                       onChange={handleChange}
                       placeholder="082096010945"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                      className={inputClass}
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+                    <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1.5">
                       Ngày cấp
                     </label>
                     <input
@@ -1005,11 +1056,11 @@ export default function MerchantRegister() {
                       name="citizenIdDate"
                       value={formData.citizenIdDate}
                       onChange={handleChange}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                      className={`${inputClass} dark:[color-scheme:dark]`}
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+                    <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1.5">
                       Nơi cấp
                     </label>
                     <input
@@ -1018,7 +1069,7 @@ export default function MerchantRegister() {
                       value={formData.citizenIdPlace}
                       onChange={handleChange}
                       placeholder="Cục CS QLHC về TTXH"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                      className={inputClass}
                     />
                   </div>
                 </div>
@@ -1026,10 +1077,10 @@ export default function MerchantRegister() {
                 {/* Upload CMND/CCCD (Mặt trước & Mặt sau) - NGƯỜI DÙNG TỰ TẢI ẢNH LÊN */}
                 <div>
                   <div className="mb-2">
-                    <label className="block text-sm font-semibold text-gray-700">
+                    <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85">
                       <span className="text-red-500">*</span> Ảnh chụp CMND/CCCD/Hộ chiếu (Mặt trước & Mặt sau)
                     </label>
-                    <p className="text-xs text-gray-400">Chụp rõ các thông tin, không bị mờ nhòe hoặc lóa ánh sáng</p>
+                    <p className="text-xs text-gray-400 dark:text-[#ede6d8]/50">Chụp rõ các thông tin, không bị mờ nhòe hoặc lóa ánh sáng</p>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1056,7 +1107,7 @@ export default function MerchantRegister() {
                 {/* Mã số thuế cá nhân / giấy tờ liên quan nếu có */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                   <div>
-                    <label className="block text-sm font-semibold text-gray-700 mb-1.5">
+                    <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-1.5">
                       Mã số thuế cá nhân (nếu có)
                     </label>
                     <input
@@ -1065,7 +1116,7 @@ export default function MerchantRegister() {
                       value={formData.taxCode}
                       onChange={handleChange}
                       placeholder="312259544"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                      className={inputClass}
                     />
                   </div>
                   <div>
@@ -1088,34 +1139,31 @@ export default function MerchantRegister() {
           {/* ================================================================= */}
           {currentStep === 3 && (
             <div className="space-y-6">
-              <div className="border-b border-gray-100 pb-4">
-                <h2 className="text-xl font-bold text-gray-800">Thông tin quán - Thông tin ngân hàng</h2>
-                <p className="text-sm text-gray-500 mt-1">Tài khoản sẽ nhận doanh thu bán hàng tự động hàng ngày</p>
+              <div className="border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)] pb-4">
+                <h2 className="text-xl font-bold text-gray-800 dark:text-[#ede6d8]">Thông tin quán - Thông tin ngân hàng</h2>
+                <p className="text-sm text-gray-500 dark:text-[#ede6d8]/60 mt-1">Tài khoản sẽ nhận doanh thu bán hàng tự động hàng ngày</p>
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                   <span className="text-red-500">*</span> Tên ngân hàng
                 </label>
                 <select
                   name="bankName"
                   value={formData.bankName}
                   onChange={handleChange}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm bg-white"
+                  className={inputClass}
                 >
-                  <option value="Vietcombank">Vietcombank - Ngân hàng Ngoại thương Việt Nam</option>
-                  <option value="MBBank">MB Bank - Ngân hàng Quân Đội</option>
-                  <option value="Techcombank">Techcombank - Ngân hàng Kỹ Thương</option>
-                  <option value="Vietinbank">Vietinbank - Ngân hàng Công Thương</option>
-                  <option value="BIDV">BIDV - Ngân hàng Đầu tư và Phát triển</option>
-                  <option value="ACB">ACB - Ngân hàng Á Châu</option>
-                  <option value="TPBank">TPBank - Ngân hàng Tiên Phong</option>
-                  <option value="VPBank">VPBank - Ngân hàng Việt Nam Thịnh Vượng</option>
+                  {VIETNAM_VNPAY_BANKS.map((bank) => (
+                    <option key={bank.code} value={bank.value}>
+                      [{bank.code}] {bank.shortName} - {bank.fullName}
+                    </option>
+                  ))}
                 </select>
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                   <span className="text-red-500">*</span> Số tài khoản ngân hàng
                 </label>
                 <input
@@ -1124,12 +1172,12 @@ export default function MerchantRegister() {
                   value={formData.bankAccountNumber}
                   onChange={handleChange}
                   placeholder="1033618225"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                  className={inputClass}
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                   <span className="text-red-500">*</span> Tên chủ tài khoản ngân hàng
                 </label>
                 <input
@@ -1138,13 +1186,13 @@ export default function MerchantRegister() {
                   value={formData.bankAccountHolder}
                   onChange={handleChange}
                   placeholder="NGUYEN NGOC DINH"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm uppercase"
+                  className={`${inputClass} uppercase`}
                 />
-                <p className="text-xs text-gray-400 mt-1">Tên chủ TK ngân hàng nhận thanh toán doanh thu phải trùng với tên người đại diện.</p>
+                <p className="text-xs text-gray-400 dark:text-[#ede6d8]/50 mt-1">Tên chủ TK ngân hàng nhận thanh toán doanh thu phải trùng với tên người đại diện.</p>
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                   Chi nhánh ngân hàng
                 </label>
                 <input
@@ -1153,7 +1201,7 @@ export default function MerchantRegister() {
                   value={formData.bankBranch}
                   onChange={handleChange}
                   placeholder="Hồ Chí Minh (Vietcombank) / Chi nhánh Thủ Đức"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500 text-sm"
+                  className={inputClass}
                 />
               </div>
             </div>
@@ -1164,14 +1212,14 @@ export default function MerchantRegister() {
           {/* ================================================================= */}
           {currentStep === 4 && (
             <div className="space-y-6">
-              <div className="border-b border-gray-100 pb-4">
-                <h2 className="text-xl font-bold text-gray-800">Thông tin quán - Chi tiết</h2>
-                <p className="text-sm text-gray-500 mt-1">Thời gian phục vụ, hình ảnh đại diện và thực đơn mẫu</p>
+              <div className="border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)] pb-4">
+                <h2 className="text-xl font-bold text-gray-800 dark:text-[#ede6d8]">Thông tin quán - Chi tiết</h2>
+                <p className="text-sm text-gray-500 dark:text-[#ede6d8]/60 mt-1">Thời gian phục vụ, hình ảnh đại diện và thực đơn mẫu</p>
               </div>
 
               {/* Giờ mở cửa */}
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-3">
+                <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-3">
                   <span className="text-red-500">*</span> Thời gian mở cửa trong tuần
                 </label>
                 <div className="space-y-2.5">
@@ -1186,13 +1234,13 @@ export default function MerchantRegister() {
                   ].map((d) => {
                     const item = formData.operatingHours[d.key] || { isOpen: true, openTime: '08:00', closeTime: '22:00' };
                     return (
-                      <div key={d.key} className="flex items-center justify-between p-2.5 rounded-xl border border-gray-100 hover:bg-gray-50/50">
+                      <div key={d.key} className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-gray-100 dark:border-[rgba(240,234,224,0.1)] bg-white dark:bg-[#24201b]/70 hover:bg-gray-50/50 dark:hover:bg-[#2a251f] transition-colors">
                         <div className="flex items-center gap-3">
                           <button
                             type="button"
                             onClick={() => handleOperatingHoursToggle(d.key)}
                             className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${
-                              item.isOpen ? 'bg-orange-600' : 'bg-gray-300'
+                              item.isOpen ? 'bg-orange-600' : 'bg-gray-300 dark:bg-[#3a332b]'
                             }`}
                           >
                             <div
@@ -1201,8 +1249,8 @@ export default function MerchantRegister() {
                               }`}
                             />
                           </button>
-                          <span className="text-sm font-semibold text-gray-800 w-20">{d.label}</span>
-                          <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${item.isOpen ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>
+                          <span className="text-sm font-semibold text-gray-800 dark:text-[#ede6d8] w-20">{d.label}</span>
+                          <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${item.isOpen ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' : 'bg-gray-100 dark:bg-[#2f2923] text-gray-500 dark:text-[#ede6d8]/60'}`}>
                             {item.isOpen ? 'Mở cửa' : 'Đóng cửa'}
                           </span>
                         </div>
@@ -1213,14 +1261,14 @@ export default function MerchantRegister() {
                               type="time"
                               value={item.openTime}
                               onChange={(e) => handleOperatingHoursChange(d.key, 'openTime', e.target.value)}
-                              className="px-2 py-1 text-xs border rounded-lg"
+                              className="px-2 py-1 text-xs border border-gray-200 dark:border-[rgba(240,234,224,0.16)] rounded-lg bg-white dark:bg-[#1f1b17] text-gray-900 dark:text-[#ede6d8] dark:[color-scheme:dark]"
                             />
-                            <span className="text-xs text-gray-400">-</span>
+                            <span className="text-xs text-gray-400 dark:text-[#ede6d8]/50">-</span>
                             <input
                               type="time"
                               value={item.closeTime}
                               onChange={(e) => handleOperatingHoursChange(d.key, 'closeTime', e.target.value)}
-                              className="px-2 py-1 text-xs border rounded-lg"
+                              className="px-2 py-1 text-xs border border-gray-200 dark:border-[rgba(240,234,224,0.16)] rounded-lg bg-white dark:bg-[#1f1b17] text-gray-900 dark:text-[#ede6d8] dark:[color-scheme:dark]"
                             />
                           </div>
                         )}
@@ -1232,7 +1280,7 @@ export default function MerchantRegister() {
 
               {/* Hình ảnh đại diện & Ảnh bìa - NGƯỜI DÙNG TỰ TẢI ẢNH LÊN */}
               <div>
-                <h3 className="text-sm font-bold text-gray-800 mb-2">Hình ảnh gian hàng trên FoodFast</h3>
+                <h3 className="text-sm font-bold text-gray-800 dark:text-[#ede6d8] mb-2">Hình ảnh gian hàng trên FoodFast</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <FileUploadBox
                     label="Ảnh đại diện quán (550x550px)"
@@ -1261,12 +1309,12 @@ export default function MerchantRegister() {
               {/* Phí gửi xe & Thời gian chuẩn bị món */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Phí gửi xe</label>
+                  <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">Phí gửi xe</label>
                   <select
                     name="parkingFee"
                     value={formData.parkingFee}
                     onChange={handleChange}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-sm bg-white"
+                    className={inputClass}
                   >
                     <option value="Miễn phí">Miễn phí</option>
                     <option value="5.000đ">5.000đ</option>
@@ -1274,7 +1322,7 @@ export default function MerchantRegister() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
                     Chuẩn bị món (phút)
                   </label>
                   <input
@@ -1284,234 +1332,180 @@ export default function MerchantRegister() {
                     name="prep_time"
                     value={formData.prep_time || 15}
                     onChange={(e) => setFormData({ ...formData, prep_time: Number(e.target.value) || 15 })}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+                    className={inputClass}
                     placeholder="15"
                   />
-                  <p className="text-[11px] text-gray-400 mt-1">Dùng để tính thời gian giao thực tế</p>
+                  <p className="text-[11px] text-gray-400 dark:text-[#ede6d8]/50 mt-1">Dùng để tính thời gian giao thực tế</p>
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Ẩm thực chính</label>
+                  <label className="block text-sm font-semibold text-gray-700 dark:text-[#ede6d8]/85 mb-2">
+                    <span className="text-red-500">*</span> Ẩm thực chính
+                  </label>
                   <input
                     type="text"
-                    value="Món Việt, Trà sữa, Ăn vặt"
-                    readOnly
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-sm bg-gray-50 text-gray-600"
+                    name="cuisineTypes"
+                    value={cuisineInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCuisineInput(val);
+                      setFormData((prev) => ({
+                        ...prev,
+                        cuisineTypes: parseCuisineTypesInput(val)
+                      }));
+                    }}
+                    placeholder="VD: Món Việt, Trà sữa, Ăn vặt"
+                    className={inputClass}
                   />
+                  <p className="text-[11px] text-gray-400 dark:text-[#ede6d8]/50 mt-1">
+                    Nhập tự do (phân tách bằng dấu phẩy) hoặc chọn nhanh bên dưới
+                  </p>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 -mt-2">
+                {PRESET_CUISINE_TYPES.map((tag) => {
+                  const active = parseCuisineTypesInput(cuisineInput).some(
+                    (c) => c.toLowerCase() === tag.toLowerCase()
+                  );
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => togglePresetCuisine(tag)}
+                      className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                        active
+                          ? 'bg-orange-600 text-white border-orange-600 shadow-2xs'
+                          : 'bg-gray-50 dark:bg-[#24201b] text-gray-700 dark:text-[#ede6d8]/80 border-gray-200 dark:border-[rgba(240,234,224,0.14)] hover:border-orange-400'
+                      }`}
+                    >
+                      {active ? `✓ ${tag}` : `+ ${tag}`}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
 
           {/* ================================================================= */}
-          {/* BƯỚC 5: GÓI TĂNG TRƯỞNG DOANH THU */}
+          {/* BƯỚC 5: XÁC NHẬN HỒ SƠ & GỬI DUYỆT (REVIEW SCREEN) */}
           {/* ================================================================= */}
           {currentStep === 5 && (
             <div className="space-y-6">
-              <div className="border-b border-gray-100 pb-4">
-                <h2 className="text-xl font-bold text-gray-800">
-                  Gói Hỗ trợ tăng trưởng doanh thu cho quán mới
-                </h2>
-                <p className="text-sm text-gray-500 mt-1">Chọn gói khởi động để sớm có những đơn hàng đầu tiên</p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {/* Gói Cơ bản Miễn phí */}
-                <div
-                  onClick={() => setFormData({ ...formData, growthPackage: 'FREE', packagePrice: 0 })}
-                  className={`p-5 rounded-2xl border-2 cursor-pointer transition-all ${
-                    formData.growthPackage === 'FREE'
-                      ? 'border-orange-600 bg-orange-50/40 shadow-md ring-2 ring-orange-500/20'
-                      : 'border-gray-200 bg-white hover:border-gray-300'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-sm font-bold text-gray-800">Gói Tiêu Chuẩn</span>
-                    <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                      formData.growthPackage === 'FREE' ? 'border-orange-600 bg-orange-600' : 'border-gray-300'
-                    }`}>
-                      {formData.growthPackage === 'FREE' && <div className="w-2 h-2 rounded-full bg-white" />}
-                    </div>
-                  </div>
-                  <div className="text-2xl font-black text-gray-900 mb-2">0 VND</div>
-                  <p className="text-xs text-gray-500 mb-4">Mở bán tiêu chuẩn trên ứng dụng không tốn phí kích hoạt.</p>
-                  <ul className="text-xs text-gray-600 space-y-2">
-                    <li className="flex items-center gap-1.5">✓ Mở gian hàng miễn phí</li>
-                    <li className="flex items-center gap-1.5">✓ Nhận đơn hàng trực tuyến</li>
-                  </ul>
-                </div>
-
-                {/* Gói 1 */}
-                <div
-                  onClick={() => setFormData({ ...formData, growthPackage: 'GROWTH_1', packagePrice: 1200000 })}
-                  className={`p-5 rounded-2xl border-2 cursor-pointer transition-all ${
-                    formData.growthPackage === 'GROWTH_1'
-                      ? 'border-orange-600 bg-orange-50/40 shadow-md ring-2 ring-orange-500/20'
-                      : 'border-gray-200 bg-white hover:border-gray-300'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-sm font-bold text-orange-600">Gói Tăng Trưởng 1</span>
-                    <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                      formData.growthPackage === 'GROWTH_1' ? 'border-orange-600 bg-orange-600' : 'border-gray-300'
-                    }`}>
-                      {formData.growthPackage === 'GROWTH_1' && <div className="w-2 h-2 rounded-full bg-white" />}
-                    </div>
-                  </div>
-                  <div className="text-2xl font-black text-orange-600 mb-2">1.200.000 VND</div>
-                  <p className="text-xs text-gray-500 mb-4">60 mã khuyến mãi trị giá lên đến 2.050.000 đồng.</p>
-                  <ul className="text-xs text-gray-600 space-y-2">
-                    <li className="flex items-center gap-1.5">✓ Xuất hiện trên banner BST quán mới</li>
-                    <li className="flex items-center gap-1.5">✓ Hỗ trợ tạo thực đơn 10 món</li>
-                  </ul>
-                </div>
-
-                {/* Gói 3 */}
-                <div
-                  onClick={() => setFormData({ ...formData, growthPackage: 'GROWTH_3', packagePrice: 2000000 })}
-                  className={`p-5 rounded-2xl border-2 cursor-pointer transition-all ${
-                    formData.growthPackage === 'GROWTH_3'
-                      ? 'border-orange-600 bg-orange-50/40 shadow-md ring-2 ring-orange-500/20'
-                      : 'border-gray-200 bg-white hover:border-gray-300'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-sm font-bold text-amber-600">Gói Siêu Tăng Trưởng</span>
-                    <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                      formData.growthPackage === 'GROWTH_3' ? 'border-orange-600 bg-orange-600' : 'border-gray-300'
-                    }`}>
-                      {formData.growthPackage === 'GROWTH_3' && <div className="w-2 h-2 rounded-full bg-white" />}
-                    </div>
-                  </div>
-                  <div className="text-2xl font-black text-amber-600 mb-2">2.000.000 VND</div>
-                  <p className="text-xs text-gray-500 mb-4">120 mã khuyến mãi trị giá lên đến 4.100.000 đồng.</p>
-                  <ul className="text-xs text-gray-600 space-y-2">
-                    <li className="flex items-center gap-1.5">✓ Top đề xuất 14 ngày liên tục</li>
-                    <li className="flex items-center gap-1.5">✓ Chụp ảnh món ăn chuyên nghiệp</li>
-                  </ul>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* ================================================================= */}
-          {/* BƯỚC 6: XÁC NHẬN HỒ SƠ & GỬI DUYỆT (REVIEW SCREEN) */}
-          {/* ================================================================= */}
-          {currentStep === 6 && (
-            <div className="space-y-6">
-              <div className="border-b border-gray-100 pb-4">
-                <h2 className="text-xl font-bold text-gray-800">Vui lòng kiểm tra kỹ trước khi gửi yêu cầu</h2>
-                <p className="text-sm text-gray-500 mt-1">Thông tin này sẽ được gửi tới Ban quản trị hệ thống FoodFast để xét duyệt</p>
+              <div className="border-b border-gray-100 dark:border-[rgba(240,234,224,0.1)] pb-4">
+                <h2 className="text-xl font-bold text-gray-800 dark:text-[#ede6d8]">Vui lòng kiểm tra kỹ trước khi gửi yêu cầu</h2>
+                <p className="text-sm text-gray-500 dark:text-[#ede6d8]/60 mt-1">Thông tin này sẽ được gửi tới Ban quản trị hệ thống FoodFast để xét duyệt</p>
               </div>
 
               {/* Tóm tắt Bước 1 */}
-              <div className="p-4 rounded-xl bg-gray-50 border border-gray-100 space-y-2 text-sm">
-                <h3 className="font-bold text-gray-900 border-b border-gray-200 pb-1.5">Thông tin quán - Cơ bản</h3>
+              <div className="p-4 rounded-xl bg-gray-50 dark:bg-[#24201b] border border-gray-100 dark:border-[rgba(240,234,224,0.1)] space-y-2 text-sm">
+                <h3 className="font-bold text-gray-900 dark:text-[#ede6d8] border-b border-gray-200 dark:border-[rgba(240,234,224,0.12)] pb-1.5">Thông tin quán - Cơ bản</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  <div><span className="text-gray-500">Tên quán:</span> <strong>{fullStoreName}</strong></div>
-                  <div><span className="text-gray-500">Số điện thoại:</span> <strong>{formData.phone}</strong></div>
-                  <div><span className="text-gray-500">Tỉnh/Thành phố:</span> <strong>{formData.city}</strong></div>
-                  <div><span className="text-gray-500">Quận/Huyện:</span> <strong>{formData.district}</strong></div>
-                  <div className="sm:col-span-2"><span className="text-gray-500">Địa chỉ đầy đủ:</span> <strong>{fullAddress}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Tên quán:</span> <strong>{fullStoreName}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Số điện thoại:</span> <strong>{formData.phone}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Tỉnh/Thành phố:</span> <strong>{formData.city}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Quận/Huyện:</span> <strong>{formData.district}</strong></div>
+                  <div className="sm:col-span-2"><span className="text-gray-500 dark:text-[#ede6d8]/60">Ẩm thực chính:</span> <strong>{parseCuisineTypesInput(cuisineInput).join(', ') || 'Món Việt'}</strong></div>
+                  <div className="sm:col-span-2"><span className="text-gray-500 dark:text-[#ede6d8]/60">Địa chỉ đầy đủ:</span> <strong>{fullAddress}</strong></div>
                 </div>
               </div>
 
               {/* Tóm tắt Bước 2 & Giấy tờ pháp lý */}
-              <div className="p-4 rounded-xl bg-gray-50 border border-gray-100 space-y-3 text-sm">
-                <h3 className="font-bold text-gray-900 border-b border-gray-200 pb-1.5">
+              <div className="p-4 rounded-xl bg-gray-50 dark:bg-[#24201b] border border-gray-100 dark:border-[rgba(240,234,224,0.1)] space-y-3 text-sm">
+                <h3 className="font-bold text-gray-900 dark:text-[#ede6d8] border-b border-gray-200 dark:border-[rgba(240,234,224,0.12)] pb-1.5">
                   Thông tin người đại diện & Pháp lý
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   <div>
-                    <span className="text-gray-500">Đăng ký với danh nghĩa:</span>{' '}
-                    <strong className="text-orange-600">
+                    <span className="text-gray-500 dark:text-[#ede6d8]/60">Đăng ký với danh nghĩa:</span>{' '}
+                    <strong className="text-orange-600 dark:text-orange-400">
                       {formData.merchantType === 'ENTERPRISE' ? 'Doanh nghiệp' : formData.merchantType === 'HOUSEHOLD' ? 'Hộ kinh doanh' : 'Cá nhân'}
                     </strong>
                   </div>
-                  <div><span className="text-gray-500">Tên đại diện:</span> <strong>{formData.representativeName}</strong></div>
-                  <div><span className="text-gray-500">Email:</span> <strong>{formData.repEmail}</strong></div>
-                  <div><span className="text-gray-500">Số điện thoại:</span> <strong>{formData.repPhone}</strong></div>
-                  <div><span className="text-gray-500">Số CMND/CCCD:</span> <strong>****{formData.citizenId.slice(-4) || '0945'}</strong></div>
-                  <div><span className="text-gray-500">Nơi cấp:</span> <strong>{formData.citizenIdPlace || 'Chưa điền'}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Tên đại diện:</span> <strong>{formData.representativeName}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Email:</span> <strong>{formData.repEmail}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Số điện thoại:</span> <strong>{formData.repPhone}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Số CMND/CCCD:</span> <strong>****{formData.citizenId.slice(-4) || '0945'}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Nơi cấp:</span> <strong>{formData.citizenIdPlace || 'Chưa điền'}</strong></div>
 
                   {formData.merchantType === 'HOUSEHOLD' && (
-                    <div className="sm:col-span-2 pt-1 border-t border-gray-200/80">
-                      <span className="text-gray-500">Tên Hộ kinh doanh:</span> <strong>{formData.householdName}</strong>
-                      {formData.householdTaxCode && <span className="ml-3 text-gray-500">MST/ĐKKD: <strong>{formData.householdTaxCode}</strong></span>}
+                    <div className="sm:col-span-2 pt-1 border-t border-gray-200/80 dark:border-[rgba(240,234,224,0.12)]">
+                      <span className="text-gray-500 dark:text-[#ede6d8]/60">Tên Hộ kinh doanh:</span> <strong>{formData.householdName}</strong>
+                      {formData.householdTaxCode && <span className="ml-3 text-gray-500 dark:text-[#ede6d8]/60">MST/ĐKKD: <strong>{formData.householdTaxCode}</strong></span>}
                     </div>
                   )}
 
                   {formData.merchantType === 'ENTERPRISE' && (
-                    <div className="sm:col-span-2 pt-1 border-t border-gray-200/80">
-                      <div><span className="text-gray-500">Tên Doanh nghiệp:</span> <strong>{formData.companyName}</strong></div>
-                      <div><span className="text-gray-500">MST Doanh nghiệp:</span> <strong>{formData.companyTaxCode}</strong></div>
-                      <div><span className="text-gray-500">Vai trò người ký:</span> <strong>{formData.isLegalRepresentative ? 'Người đại diện theo pháp luật' : 'Người được ủy quyền'}</strong></div>
+                    <div className="sm:col-span-2 pt-1 border-t border-gray-200/80 dark:border-[rgba(240,234,224,0.12)]">
+                      <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Tên Doanh nghiệp:</span> <strong>{formData.companyName}</strong></div>
+                      <div><span className="text-gray-500 dark:text-[#ede6d8]/60">MST Doanh nghiệp:</span> <strong>{formData.companyTaxCode}</strong></div>
+                      <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Vai trò người ký:</span> <strong>{formData.isLegalRepresentative ? 'Người đại diện theo pháp luật' : 'Người được ủy quyền'}</strong></div>
                     </div>
                   )}
                 </div>
 
                 {/* Thumbnails giấy tờ đã tải lên */}
-                <div className="pt-2 border-t border-gray-200/80">
-                  <p className="text-xs font-bold text-gray-700 mb-2">Giấy tờ & Hình ảnh đã tải lên:</p>
+                <div className="pt-2 border-t border-gray-200/80 dark:border-[rgba(240,234,224,0.12)]">
+                  <p className="text-xs font-bold text-gray-700 dark:text-[#ede6d8]/85 mb-2">Giấy tờ & Hình ảnh đã tải lên:</p>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                     {formData.citizenIdFront && (
-                      <div className="border rounded-xl p-1.5 bg-white text-center">
+                      <div className="border border-gray-200 dark:border-[rgba(240,234,224,0.14)] rounded-xl p-1.5 bg-white dark:bg-[#1a1714] text-center">
                         <img src={formData.citizenIdFront} alt="CCCD trước" className="w-full h-16 object-cover rounded-lg mb-1" />
-                        <span className="text-[10px] text-gray-600 font-medium block truncate">CCCD mặt trước</span>
+                        <span className="text-[10px] text-gray-600 dark:text-[#ede6d8]/75 font-medium block truncate">CCCD mặt trước</span>
                       </div>
                     )}
                     {formData.citizenIdBack && (
-                      <div className="border rounded-xl p-1.5 bg-white text-center">
+                      <div className="border border-gray-200 dark:border-[rgba(240,234,224,0.14)] rounded-xl p-1.5 bg-white dark:bg-[#1a1714] text-center">
                         <img src={formData.citizenIdBack} alt="CCCD sau" className="w-full h-16 object-cover rounded-lg mb-1" />
-                        <span className="text-[10px] text-gray-600 font-medium block truncate">CCCD mặt sau</span>
+                        <span className="text-[10px] text-gray-600 dark:text-[#ede6d8]/75 font-medium block truncate">CCCD mặt sau</span>
                       </div>
                     )}
                     {formData.merchantType === 'HOUSEHOLD' && formData.householdBusinessLicense && (
-                      <div className="border border-amber-300 rounded-xl p-1.5 bg-amber-50/50 text-center">
+                      <div className="border border-amber-300 dark:border-amber-700/60 rounded-xl p-1.5 bg-amber-50/50 dark:bg-amber-950/35 text-center">
                         <img src={formData.householdBusinessLicense} alt="ĐKKD Hộ KD" className="w-full h-16 object-cover rounded-lg mb-1" />
-                        <span className="text-[10px] text-amber-900 font-bold block truncate">ĐKKD Hộ cá thể</span>
+                        <span className="text-[10px] text-amber-900 dark:text-amber-200 font-bold block truncate">ĐKKD Hộ cá thể</span>
                       </div>
                     )}
                     {formData.merchantType === 'ENTERPRISE' && formData.companyBusinessLicense && (
-                      <div className="border border-blue-300 rounded-xl p-1.5 bg-blue-50/50 text-center">
+                      <div className="border border-blue-300 dark:border-blue-700/60 rounded-xl p-1.5 bg-blue-50/50 dark:bg-blue-950/35 text-center">
                         <img src={formData.companyBusinessLicense} alt="ĐKKD Công ty" className="w-full h-16 object-cover rounded-lg mb-1" />
-                        <span className="text-[10px] text-blue-900 font-bold block truncate">ĐKKD Công ty</span>
+                        <span className="text-[10px] text-blue-900 dark:text-blue-200 font-bold block truncate">ĐKKD Công ty</span>
                       </div>
                     )}
                     {formData.merchantType === 'ENTERPRISE' && formData.powerOfAttorney && (
-                      <div className="border border-purple-300 rounded-xl p-1.5 bg-purple-50/50 text-center">
+                      <div className="border border-purple-300 dark:border-purple-700/60 rounded-xl p-1.5 bg-purple-50/50 dark:bg-purple-950/35 text-center">
                         <img src={formData.powerOfAttorney} alt="Giấy ủy quyền" className="w-full h-16 object-cover rounded-lg mb-1" />
-                        <span className="text-[10px] text-purple-900 font-bold block truncate">Giấy ủy quyền</span>
+                        <span className="text-[10px] text-purple-900 dark:text-purple-200 font-bold block truncate">Giấy ủy quyền</span>
                       </div>
                     )}
                     {formData.image && (
-                      <div className="border rounded-xl p-1.5 bg-white text-center">
+                      <div className="border border-gray-200 dark:border-[rgba(240,234,224,0.14)] rounded-xl p-1.5 bg-white dark:bg-[#1a1714] text-center">
                         <img src={formData.image} alt="Avatar quán" className="w-full h-16 object-cover rounded-lg mb-1" />
-                        <span className="text-[10px] text-gray-600 font-medium block truncate">Avatar quán</span>
+                        <span className="text-[10px] text-gray-600 dark:text-[#ede6d8]/75 font-medium block truncate">Avatar quán</span>
                       </div>
                     )}
                     {formData.coverImage && (
-                      <div className="border rounded-xl p-1.5 bg-white text-center">
+                      <div className="border border-gray-200 dark:border-[rgba(240,234,224,0.14)] rounded-xl p-1.5 bg-white dark:bg-[#1a1714] text-center">
                         <img src={formData.coverImage} alt="Cover quán" className="w-full h-16 object-cover rounded-lg mb-1" />
-                        <span className="text-[10px] text-gray-600 font-medium block truncate">Ảnh bìa quán</span>
+                        <span className="text-[10px] text-gray-600 dark:text-[#ede6d8]/75 font-medium block truncate">Ảnh bìa quán</span>
                       </div>
                     )}
                   </div>
                 </div>
               </div>
 
-              {/* Tóm tắt Bước 3 & Bước 5 */}
-              <div className="p-4 rounded-xl bg-gray-50 border border-gray-100 space-y-2 text-sm">
-                <h3 className="font-bold text-gray-900 border-b border-gray-200 pb-1.5">Tài khoản ngân hàng & Gói dịch vụ</h3>
+              {/* Tóm tắt Bước 3 */}
+              <div className="p-4 rounded-xl bg-gray-50 dark:bg-[#24201b] border border-gray-100 dark:border-[rgba(240,234,224,0.1)] space-y-2 text-sm">
+                <h3 className="font-bold text-gray-900 dark:text-[#ede6d8] border-b border-gray-200 dark:border-[rgba(240,234,224,0.12)] pb-1.5">Tài khoản ngân hàng & Chính sách mở bán</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  <div><span className="text-gray-500">Ngân hàng:</span> <strong>{formData.bankName}</strong></div>
-                  <div><span className="text-gray-500">Số tài khoản:</span> <strong>{formData.bankAccountNumber}</strong></div>
-                  <div><span className="text-gray-500">Chủ tài khoản:</span> <strong>{formData.bankAccountHolder}</strong></div>
-                  <div><span className="text-gray-500">Gói đã chọn:</span> <strong className="text-orange-600">{formData.growthPackage} ({formData.packagePrice.toLocaleString('vi-VN')} đ)</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Ngân hàng:</span> <strong>{formData.bankName}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Số tài khoản:</span> <strong>{formData.bankAccountNumber}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Chủ tài khoản:</span> <strong>{formData.bankAccountHolder}</strong></div>
+                  <div><span className="text-gray-500 dark:text-[#ede6d8]/60">Phí đăng ký gian hàng:</span> <strong className="text-emerald-600 dark:text-emerald-400">Miễn phí (0 đ)</strong></div>
                 </div>
               </div>
 
-              <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-800 flex items-start gap-2.5">
-                <ShieldCheck className="w-5 h-5 flex-shrink-0 text-blue-600" />
+              <div className="p-4 rounded-xl bg-blue-50 dark:bg-blue-950/45 border border-blue-200 dark:border-blue-800/60 text-xs text-blue-800 dark:text-blue-200 flex items-start gap-2.5">
+                <ShieldCheck className="w-5 h-5 flex-shrink-0 text-blue-600 dark:text-blue-400" />
                 <span>
                   Bằng cách bấm nút "Gửi hồ sơ đăng ký", bạn cam kết thông tin cung cấp là hoàn toàn chính xác. Quản trị viên FoodFast sẽ duyệt hồ sơ của bạn trong vòng 24 giờ làm việc.
                 </span>
@@ -1520,19 +1514,19 @@ export default function MerchantRegister() {
           )}
 
           {/* Action Buttons (Footer) */}
-          <div className="mt-8 pt-4 border-t border-gray-100 flex items-center justify-between">
+          <div className="mt-8 pt-4 border-t border-gray-100 dark:border-[rgba(240,234,224,0.1)] flex items-center justify-between">
             {currentStep > 1 ? (
               <button
                 type="button"
                 onClick={handleBack}
                 disabled={submitting}
-                className="px-5 py-2.5 rounded-xl border border-gray-200 text-gray-700 hover:bg-gray-50 text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-5 py-2.5 rounded-xl border border-gray-200 dark:border-[rgba(240,234,224,0.16)] text-gray-700 dark:text-[#ede6d8] hover:bg-gray-50 dark:hover:bg-[#2b2520] text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" /> Quay lại
               </button>
             ) : <div />}
 
-            {currentStep < 6 ? (
+            {currentStep < 5 ? (
               <button
                 type="button"
                 onClick={handleNext}

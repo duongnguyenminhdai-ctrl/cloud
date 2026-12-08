@@ -2,14 +2,12 @@ const request = require('supertest');
 const EventEmitter = require('events');
 const crypto = require('crypto');
 
-function signMerchantToken(userId = 'owner_001', role = 'RESTAURANT_OWNER') {
-  const secret = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_123';
+function signTestJwt(payload) {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(
-    JSON.stringify({ userId, role, exp: Math.floor(Date.now() / 1000) + 3600 })
-  ).toString('base64url');
-  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
-  return `${header}.${payload}.${sig}`;
+  const body = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, ...payload })).toString('base64url');
+  const sig = crypto.createHmac('sha256', JWT_SECRET).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${sig}`;
 }
 
 jest.mock('../src/rabbitmq', () => ({
@@ -73,9 +71,10 @@ describe('Order Service - Realtime SSE Stream & Event Emission', () => {
     realtimeHub.subscribe(reqStore, resStore, { restaurantId: 'store_001' });
     realtimeHub.subscribe(reqOther, resOther, { customerId: 'user_999' });
 
+    const adminToken = signTestJwt({ userId: 'admin_rt_1', role: 'ADMIN' });
     const res = await request(app)
       .put('/api/v1/orders/ord_rt_001/status')
-      .set('Authorization', `Bearer ${signMerchantToken()}`)
+      .set('Authorization', `Bearer ${adminToken}`)
       .send({ status: 'PREPARING' });
 
     expect(res.statusCode).toBe(200);

@@ -365,10 +365,12 @@ const restaurantSchema = new mongoose.Schema(
       failedPinAttempts: { type: Number, default: 0 },
       pinLockedUntil: { type: Date, default: null },
       bankAccount: {
+        bankCode: { type: String, default: '' },
         bankName: { type: String, default: '' },
         accountNumber: { type: String, default: '' },
         accountHolder: { type: String, default: '' },
-        branch: { type: String, default: '' }
+        branch: { type: String, default: '' },
+        updatedAt: { type: Date, default: null }
       }
     },
 
@@ -429,6 +431,14 @@ const restaurantSchema = new mongoose.Schema(
       bannedBy: { type: String, default: 'Admin' },
       unbannedAt: { type: Date, default: null }
     },
+    ownerDeletedSuspended: {
+      type: Boolean,
+      default: false
+    },
+    previousStatusBeforeOwnerDelete: {
+      type: String,
+      default: ''
+    },
 
     // 17. Thông báo và Cảnh báo gửi tới Chủ quán từ Admin
     notifications: [
@@ -444,17 +454,7 @@ const restaurantSchema = new mongoose.Schema(
     ]
   },
   {
-    timestamps: true,
-    toJSON: {
-      transform: (_doc, ret) => {
-        if (ret && ret.wallet && typeof ret.wallet === 'object') {
-          const hasPin = Boolean(ret.wallet.walletPinHash);
-          ret.wallet = { ...ret.wallet, hasPin };
-          delete ret.wallet.walletPinHash;
-        }
-        return ret;
-      }
-    }
+    timestamps: true
   }
 );
 

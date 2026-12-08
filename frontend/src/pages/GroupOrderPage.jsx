@@ -1,10 +1,15 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import QRCode from 'qrcode';
 import {
   Users,
   Copy,
   Check,
   Share2,
+  QrCode,
+  Download,
+  X,
+  LogIn,
   Lock,
   Unlock,
   Trash2,
@@ -21,7 +26,7 @@ import {
   RefreshCw,
   ShoppingBag
 } from 'lucide-react';
-import { groupOrderApi, restaurantApi, paymentApi } from '../api/client';
+import { groupOrderApi, restaurantApi } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import GroupOrderMenuModal from '../components/GroupOrderMenuModal';
@@ -38,6 +43,8 @@ export default function GroupOrderPage() {
   const [error, setError] = useState(null);
   const [copied, setCopied] = useState(false);
   const [isMenuModalOpen, setIsMenuModalOpen] = useState(false);
+  const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
 
   // Tham gia phòng (Tên hiển thị)
   const [joinModalOpen, setJoinModalOpen] = useState(false);
@@ -193,12 +200,68 @@ export default function GroupOrderPage() {
     }
   };
 
-  // Sao chép link mời vào bộ nhớ tạm
+  // Sao chép link mời & tạo mã QR theo link phòng nhóm
+  const inviteUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    const code = groupOrder?.roomCode || roomCode;
+    return code ? `${window.location.origin}/group-order/${code}` : window.location.href;
+  }, [groupOrder?.roomCode, roomCode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!inviteUrl) return;
+    QRCode.toDataURL(inviteUrl, {
+      width: 480,
+      margin: 2,
+      color: {
+        dark: '#1a1714',
+        light: '#ffffff'
+      }
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch((err) => {
+        console.warn('[GroupOrderPage] Không thể tạo mã QR:', err?.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inviteUrl]);
+
   const handleCopyInviteLink = () => {
-    const fullUrl = window.location.href;
-    navigator.clipboard?.writeText(fullUrl);
+    const fullUrl = inviteUrl || (typeof window !== 'undefined' ? window.location.href : '');
+    if (fullUrl) navigator.clipboard?.writeText(fullUrl);
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
+  };
+
+  const handleShareInvite = async () => {
+    const fullUrl = inviteUrl || (typeof window !== 'undefined' ? window.location.href : '');
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && fullUrl) {
+      try {
+        await navigator.share({
+          title: `Mời đặt đơn nhóm - ${groupOrder?.restaurantName || 'FoodFast'}`,
+          text: `Quét QR hoặc bấm link để chọn món cùng kèo #${groupOrder?.roomCode || roomCode} trên FoodFast!`,
+          url: fullUrl
+        });
+        return;
+      } catch {
+        // Người dùng đóng share sheet -> không fallback lỗi
+        return;
+      }
+    }
+    handleCopyInviteLink();
+  };
+
+  const handleDownloadQr = () => {
+    if (!qrDataUrl) return;
+    const link = document.createElement('a');
+    link.href = qrDataUrl;
+    link.download = `FoodFast-DonNhom-${groupOrder?.roomCode || roomCode}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   // Xác định quyền Host
@@ -283,27 +346,7 @@ export default function GroupOrderPage() {
       if (res.data?.success) {
         playNotificationChime();
         setIsCheckoutModalOpen(false);
-        const createdOrder = res.data.order || res.data.data || {};
-        const orderId = createdOrder._id;
-        const authoritativePayable =
-          createdOrder.totalPrice !== undefined ? Number(createdOrder.totalPrice) : Number(summary?.finalTotal || 0);
-
-        if (checkoutPaymentMethod === 'VNPAY' && orderId && authoritativePayable > 0) {
-          try {
-            const vnpRes = await paymentApi.createVNPayUrl({
-              orderId,
-              amount: authoritativePayable,
-              orderInfo: `Thanh toan don nhom #${roomCode} (${orderId}) tai FoodFast`
-            });
-            if (vnpRes.data?.success && vnpRes.data?.paymentUrl) {
-              window.location.href = vnpRes.data.paymentUrl;
-              return;
-            }
-          } catch (vnpErr) {
-            console.error('[GroupOrderPage] Lỗi tạo link thanh toán VNPay:', vnpErr);
-          }
-        }
-
+        const orderId = res.data.order?._id || res.data.data?._id;
         alert('🎉 Chốt đơn nhóm thành công! Đơn hàng đang được điều phối giao.');
         if (orderId) {
           navigate(`/orders/${orderId}`);
@@ -441,28 +484,38 @@ export default function GroupOrderPage() {
           </div>
         </div>
 
-        {/* 2. Hộp Link Mời (Invite Link Box) */}
-        <div className="p-4 rounded-2xl bg-gradient-to-r from-orange-500/10 via-amber-500/10 to-[#9a6a3e]/10 border border-[#EE4D2D]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-          <div className="flex items-center gap-3">
+        {/* 2. Hộp Link Mời & Mã QR (Invite Link + QR Box) */}
+        <div className="p-4 rounded-2xl bg-gradient-to-r from-orange-500/10 via-amber-500/10 to-[#9a6a3e]/10 border border-[#EE4D2D]/30 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-[#EE4D2D] text-white flex items-center justify-center shrink-0 shadow-sm">
               <Share2 className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="font-bold text-xs uppercase tracking-wider text-[#EE4D2D]">
                 Mời Bạn Bè Cùng Đặt
               </span>
               <p className="text-xs text-gray-600 dark:text-gray-300">
-                Gửi link này cho đồng nghiệp/bạn bè để mọi người tự chọn món vào giỏ chung!
+                Gửi link hoặc mở mã QR cho đồng nghiệp/bạn bè quét để tự chọn món vào giỏ chung!
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {qrDataUrl && (
+              <button
+                type="button"
+                onClick={() => setIsQrModalOpen(true)}
+                title="Phóng to mã QR mời đặt đơn nhóm"
+                className="w-9 h-9 p-0.5 rounded-xl bg-white border border-[#EE4D2D]/30 shadow-xs hover:scale-105 transition-transform cursor-pointer shrink-0 overflow-hidden"
+              >
+                <img src={qrDataUrl} alt={`QR phòng ${groupOrder.roomCode}`} className="w-full h-full object-contain rounded-lg" />
+              </button>
+            )}
             <input
               type="text"
               readOnly
-              value={typeof window !== 'undefined' ? window.location.href : ''}
-              className="px-3 py-1.5 rounded-xl text-xs bg-white dark:bg-[#1a1714] border border-black/10 dark:border-white/10 text-gray-700 dark:text-gray-300 font-mono w-48 sm:w-64 truncate"
+              value={inviteUrl}
+              className="px-3 py-1.5 rounded-xl text-xs bg-white dark:bg-[#1a1714] border border-black/10 dark:border-white/10 text-gray-700 dark:text-gray-300 font-mono w-44 sm:w-56 truncate min-w-0"
             />
             <button
               type="button"
@@ -480,6 +533,14 @@ export default function GroupOrderPage() {
                   <span>Sao chép link</span>
                 </>
               )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsQrModalOpen(true)}
+              className="px-3.5 py-1.5 rounded-xl bg-white dark:bg-[#1a1714] hover:bg-orange-50 dark:hover:bg-[#2a231e] text-[#EE4D2D] border border-[#EE4D2D]/40 font-bold text-xs transition-all flex items-center gap-1.5 shadow-xs active:scale-95 cursor-pointer shrink-0"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>Mã QR</span>
             </button>
           </div>
         </div>
@@ -767,24 +828,133 @@ export default function GroupOrderPage() {
               </p>
             </div>
 
-            <form onSubmit={handleManualJoin} className="space-y-3">
-              <input
-                type="text"
-                required
-                value={joinDisplayName}
-                onChange={(e) => setJoinDisplayName(e.target.value)}
-                placeholder="Nhập tên của bạn (Ví dụ: Tuấn Anh, Mai Linh...)"
-                className="w-full px-4 py-2.5 rounded-xl text-sm bg-gray-50 dark:bg-[#221e1a] border border-black/10 dark:border-white/10 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#EE4D2D]/40"
-              />
+            {!isAuthenticated ? (
+              <div className="space-y-3">
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300">
+                  Vui lòng đăng nhập tài khoản FoodFast để chọn món và tham gia chia tiền cùng kèo nhóm này.
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigate('/login', {
+                      state: { from: { pathname: `/group-order/${roomCode}` } }
+                    })
+                  }
+                  className="w-full py-2.5 rounded-xl bg-[#EE4D2D] hover:bg-[#dc3f1f] text-white font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>Đăng nhập để tham gia kèo</span>
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleManualJoin} className="space-y-3">
+                <input
+                  type="text"
+                  required
+                  value={joinDisplayName}
+                  onChange={(e) => setJoinDisplayName(e.target.value)}
+                  placeholder="Nhập tên của bạn (Ví dụ: Tuấn Anh, Mai Linh...)"
+                  className="w-full px-4 py-2.5 rounded-xl text-sm bg-gray-50 dark:bg-[#221e1a] border border-black/10 dark:border-white/10 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#EE4D2D]/40"
+                />
 
+                <button
+                  type="submit"
+                  disabled={joining || !joinDisplayName.trim()}
+                  className="w-full py-2.5 rounded-xl bg-[#EE4D2D] hover:bg-[#dc3f1f] text-white font-bold text-xs uppercase tracking-wider transition-all disabled:opacity-50"
+                >
+                  {joining ? 'Đang tham gia...' : 'Bắt đầu chọn món'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL MÃ QR MỜI ĐẶT ĐƠN NHÓM */}
+      {isQrModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm animate-fadeIn"
+          onClick={() => setIsQrModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm p-6 rounded-3xl bg-white dark:bg-[#1a1714] text-[#2b2520] dark:text-[#ede6d8] border border-black/10 dark:border-white/10 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-[#EE4D2D]/10 text-[#EE4D2D] flex items-center justify-center">
+                  <QrCode className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-gray-900 dark:text-white">
+                    Mã QR Mời Đặt Nhóm
+                  </h3>
+                  <p className="text-[11px] text-gray-500 font-mono">
+                    Kèo #{groupOrder.roomCode} • {groupOrder.restaurantName || 'FoodFast'}
+                  </p>
+                </div>
+              </div>
               <button
-                type="submit"
-                disabled={joining || !joinDisplayName.trim()}
-                className="w-full py-2.5 rounded-xl bg-[#EE4D2D] hover:bg-[#dc3f1f] text-white font-bold text-xs uppercase tracking-wider transition-all disabled:opacity-50"
+                type="button"
+                onClick={() => setIsQrModalOpen(false)}
+                className="p-1.5 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                aria-label="Đóng mã QR"
               >
-                {joining ? 'Đang tham gia...' : 'Bắt đầu chọn món'}
+                <X className="w-4 h-4" />
               </button>
-            </form>
+            </div>
+
+            <div className="flex flex-col items-center justify-center p-4 rounded-2xl bg-white border-2 border-[#EE4D2D]/20 shadow-inner">
+              {qrDataUrl ? (
+                <img
+                  src={qrDataUrl}
+                  alt={`Mã QR mời tham gia kèo ${groupOrder.roomCode}`}
+                  className="w-56 h-56 sm:w-60 sm:h-60 object-contain"
+                />
+              ) : (
+                <div className="w-56 h-56 flex items-center justify-center text-xs text-gray-400">
+                  Đang tạo mã QR...
+                </div>
+              )}
+              <span className="mt-2 px-3 py-0.5 rounded-full bg-[#EE4D2D]/10 text-[#EE4D2D] text-[11px] font-bold">
+                Quét bằng Camera hoặc Zalo để vào thẳng phòng
+              </span>
+            </div>
+
+            <div className="px-3 py-2 rounded-xl bg-gray-50 dark:bg-[#221e1a] border border-black/5 dark:border-white/5 text-[11px] font-mono text-gray-600 dark:text-gray-300 truncate text-center">
+              {inviteUrl}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadQr}
+                disabled={!qrDataUrl}
+                className="py-2.5 px-3 rounded-xl bg-gray-100 dark:bg-[#26211c] hover:bg-gray-200 dark:hover:bg-[#322b24] text-gray-800 dark:text-gray-200 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-4 h-4" />
+                <span>Tải ảnh QR</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyInviteLink}
+                className="py-2.5 px-3 rounded-xl bg-[#EE4D2D] hover:bg-[#dc3f1f] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-sm cursor-pointer"
+              >
+                {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{copied ? 'Đã chép link!' : 'Sao chép link'}</span>
+              </button>
+            </div>
+
+            {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+              <button
+                type="button"
+                onClick={handleShareInvite}
+                className="w-full py-2 rounded-xl border border-[#EE4D2D]/30 text-[#EE4D2D] hover:bg-[#EE4D2D]/5 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Chia sẻ nhanh qua ứng dụng</span>
+              </button>
+            )}
           </div>
         </div>
       )}

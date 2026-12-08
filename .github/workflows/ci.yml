@@ -8,6 +8,7 @@ on:
 env:
   NODE_ENV: test
   JWT_SECRET: ci_test_jwt_secret_foodfast_123
+  INTERNAL_SERVICE_SECRET: ci_test_internal_secret_foodfast_123
   INTERNAL_API_SECRET: ci_test_internal_secret_foodfast_123
 
 jobs:

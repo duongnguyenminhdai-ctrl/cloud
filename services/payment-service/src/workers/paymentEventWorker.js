@@ -22,18 +22,28 @@ async function handleOrderCreatedPayment(orderData) {
   const amount = Math.max(0, Number(orderData?.totalPrice ?? orderData?.amount ?? 0) || 0);
   const method = String(orderData?.paymentMethod || 'VNPAY').trim().toUpperCase();
 
+  // Chống trùng lặp event nếu giao dịch đã xử lý thành công hoặc đang chờ COD
+  if (mongoose.connection && mongoose.connection.readyState === 1 && typeof Payment.findOne === 'function') {
+    const existingPay = await Payment.findOne({ orderId: orderId.toString() });
+    if (existingPay && ['SUCCESS', 'COD_PENDING'].includes(existingPay.status)) {
+      return { status: existingPay.status, amount: existingPay.amount, deduplicated: true };
+    }
+  }
+
   // Trường hợp đơn 0đ hợp lệ (được phủ kín 100% bởi Voucher + Xu đã xác thực tại order-service)
   if (amount === 0) {
     const zeroTxnId = `ZERO-${Date.now()}`;
     if (isPaymentDbReady()) {
       await Payment.findOneAndUpdate(
-        { orderId: orderId.toString() },
+        { orderId: orderId.toString(), status: { $ne: 'SUCCESS' } },
         {
-          orderId: orderId.toString(),
-          amount: 0,
-          paymentMethod: method,
-          status: 'SUCCESS',
-          transactionId: zeroTxnId
+          $setOnInsert: {
+            orderId: orderId.toString(),
+            amount: 0,
+            paymentMethod: ['VNPAY', 'COD'].includes(method) ? method : 'VNPAY',
+            status: 'SUCCESS',
+            transactionId: zeroTxnId
+          }
         },
         { upsert: true, new: true }
       );
@@ -44,13 +54,15 @@ async function handleOrderCreatedPayment(orderData) {
   if (method === 'VNPAY') {
     if (isPaymentDbReady()) {
       await Payment.findOneAndUpdate(
-        { orderId: orderId.toString() },
+        { orderId: orderId.toString(), status: { $ne: 'SUCCESS' } },
         {
-          orderId: orderId.toString(),
-          amount,
-          paymentMethod: 'VNPAY',
-          status: 'PENDING',
-          transactionId: `VNP-${Date.now()}`
+          $setOnInsert: {
+            orderId: orderId.toString(),
+            amount,
+            paymentMethod: 'VNPAY',
+            status: 'PENDING',
+            transactionId: `VNP-${Date.now()}`
+          }
         },
         { upsert: true, new: true }
       );
@@ -62,13 +74,15 @@ async function handleOrderCreatedPayment(orderData) {
     const codTransactionId = `COD-${Date.now()}`;
     if (isPaymentDbReady()) {
       await Payment.findOneAndUpdate(
-        { orderId: orderId.toString() },
+        { orderId: orderId.toString(), status: { $ne: 'SUCCESS' } },
         {
-          orderId: orderId.toString(),
-          amount,
-          paymentMethod: 'COD',
-          status: 'COD_PENDING',
-          transactionId: codTransactionId
+          $setOnInsert: {
+            orderId: orderId.toString(),
+            amount,
+            paymentMethod: 'COD',
+            status: 'COD_PENDING',
+            transactionId: codTransactionId
+          }
         },
         { upsert: true, new: true }
       );

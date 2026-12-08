@@ -52,7 +52,7 @@ async function getPhoneVerificationSetting() {
     }
   }
 
-  const fallback = process.env.REQUIRE_PHONE_VERIFICATION === 'true';
+  const fallback = process.env.REQUIRE_PHONE_VERIFICATION !== 'false';
   cachedConfig.REQUIRE_PHONE_VERIFICATION = fallback;
   cachedConfig.timestamp = now;
   return fallback;

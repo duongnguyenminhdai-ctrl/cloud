@@ -87,7 +87,7 @@ export async function calculateShippingFee({ distanceKm, userCoords = {}, mockPa
       const res = await fetch(url);
       if (res.ok) {
         const data = await res.json();
-        isRaining = Number(data?.current?.precipitation || 0) > 0;
+        isRaining = Number(data?.current?.precipitation || 0) >= 0.2;
       }
     } catch {}
   }

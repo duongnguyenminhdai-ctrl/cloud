@@ -1,5 +1,5 @@
 const Restaurant = require('../models/Restaurant');
-const { getCache, setCache } = require('../../redis');
+const { getCache, setCache } = require('../config/redis');
 
 /**
  * Tính khoảng cách đường chim bay theo công thức Haversine (km)

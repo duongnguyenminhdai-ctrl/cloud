@@ -1,18 +1,64 @@
+const dns = require('dns');
+try {
+  dns.setServers(['8.8.8.8', '1.1.1.1']);
+} catch (e) {}
+
 const app = require('./app');
-const connectDB = require('./src/config/db');
-const { connectRabbitMQ } = require('./src/rabbitmq');
-const { registerDeliveryEventConsumers } = require('./src/workers/deliveryWorker');
+const connectDB = require('./db');
+const { connectRabbitMQ, consumeEvent, DEFAULT_EXCHANGE } = require('./src/rabbitmq');
+const { handleOrderReady, handleOrderCancelled } = require('./src/workers/deliveryWorker');
+
+const Delivery = require('./src/models/Delivery');
 
 const PORT = process.env.PORT || 3004;
 const SERVICE_NAME = 'delivery-service';
 
 // 1. Kết nối MongoDB Atlas (delivery_db)
-connectDB();
+connectDB().then(async () => {
+  if (process.env.ENABLE_DEV_AUTO_COMPLETE === 'true') {
+    try {
+      const threshold = new Date(Date.now() - 45 * 1000);
+      const res = await Delivery.updateMany(
+        {
+          status: { $in: ['FINDING_DRIVER', 'DRIVER_ASSIGNED', 'DELIVERING'] },
+          updatedAt: { $lt: threshold }
+        },
+        {
+          $set: {
+            status: 'DELIVERED',
+            driverName: 'Trần Văn Vận Chuyển (Đối tác Cloud)',
+            updatedAt: new Date()
+          }
+        }
+      );
+      if (res.modifiedCount > 0) {
+        console.log(`[delivery-service] 🧹 Khởi động: Đã đồng bộ ${res.modifiedCount} chuyến giao cũ sang DELIVERED`);
+      }
+    } catch (e) {
+      console.warn('[delivery-service] Lỗi cleanup giao hàng cũ:', e.message);
+    }
+  }
+});
 
-// 2. Khởi tạo RabbitMQ và Worker tự động điều phối giao hàng (chống tạo đúp vận đơn)
+// 2. Khởi tạo RabbitMQ và Worker tự động điều phối giao hàng
 connectRabbitMQ().then(() => {
   console.log(`[${SERVICE_NAME}] 🛵 Worker đang lắng nghe các sự kiện điều phối giao hàng...`);
-  return registerDeliveryEventConsumers();
+
+  // Phương án B: Chỉ mở điều phối tìm tài xế KHI Chủ quán đã nấu xong (order.ready)
+  consumeEvent(
+    DEFAULT_EXCHANGE,
+    'delivery_order_ready_queue',
+    'order.ready',
+    handleOrderReady
+  );
+
+  // Hủy chuyến giao đang tìm tài xế khi đơn hàng bị Khách hoặc Chủ quán hủy
+  consumeEvent(
+    DEFAULT_EXCHANGE,
+    'delivery_order_cancelled_queue',
+    'order.cancelled',
+    handleOrderCancelled
+  );
 });
 
 app.listen(PORT, '0.0.0.0', () => {
