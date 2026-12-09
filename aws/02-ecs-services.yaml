@@ -468,6 +468,8 @@ Resources:
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/INTERNAL_API_SECRET'
             - Name: RABBITMQ_URL
               ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/RABBITMQ_URL'
+            - Name: REDIS_URL
+              ValueFrom: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ParameterPrefix}/REDIS_URL'
           LogConfiguration:
             LogDriver: awslogs
             Options:

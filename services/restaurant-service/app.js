@@ -11,6 +11,7 @@ const voucherRoutes = require('./src/routes/voucherRoutes');
 const reviewRoutes = require('./src/routes/reviewRoutes');
 const customerNotificationRoutes = require('./src/routes/customerNotificationRoutes');
 const { sanitizeNoSql, securityHeaders } = require('./src/middlewares/securityMiddleware');
+const { correlationMiddleware } = require('./src/utils/correlation');
 
 const app = express();
 const SERVICE_NAME = 'restaurant-service';
@@ -19,11 +20,13 @@ const SERVICE_NAME = 'restaurant-service';
 app.use(cors({
   origin: '*',
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin', 'X-Correlation-Id', 'X-Request-Id'],
+  exposedHeaders: ['X-Correlation-Id']
 }));
 
 // Bảo mật STRIDE: Headers bảo vệ chống Clickjacking, MIME Sniffing & XSS
 app.use(securityHeaders);
+app.use(correlationMiddleware(SERVICE_NAME));
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));

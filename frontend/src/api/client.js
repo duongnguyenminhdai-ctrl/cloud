@@ -39,12 +39,24 @@ const apiClient = axios.create({
   timeout: 60000,
 });
 
-// 2. Tự động đính kèm Token JWT nếu người dùng đã đăng nhập
+const createWebCorrelationId = () => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `ff-web-${crypto.randomUUID()}`;
+    }
+  } catch {}
+  return `ff-web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+// 2. Tự động đính kèm Token JWT và X-Correlation-Id (Distributed Tracing xuyên 5 microservices)
 apiClient.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    if (!config.headers['X-Correlation-Id'] && !config.headers['x-correlation-id']) {
+      config.headers['X-Correlation-Id'] = createWebCorrelationId();
     }
     return config;
   },

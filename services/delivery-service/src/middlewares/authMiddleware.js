@@ -81,12 +81,13 @@ async function verifyViaAuthService(token, { skipCache = false, failClosed = fal
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), failClosed ? 12000 : 8000);
   try {
+    const { getCorrelationHeaders } = require('../utils/correlation');
     const resp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/verify`, {
       method: 'GET',
-      headers: {
+      headers: getCorrelationHeaders({
         Accept: 'application/json',
         Authorization: `Bearer ${token}`
-      },
+      }),
       signal: controller.signal
     });
     if (resp.status === 401 || resp.status === 403 || resp.status === 404) {

@@ -18,24 +18,26 @@
 | `services/auth-service/src/utils/firebaseAdmin.js` | Verify Firebase ID Token phía server cho luồng xác thực SMS OTP. |
 | `services/auth-service/src/utils/mailer.js` & `redis.js` | Gửi Email OTP bằng Nodemailer và lưu OTP/state/rate-limit trên Redis (tự fallback Memory Cache nếu Redis tạm mất kết nối). |
 | `services/auth-service/src/utils/sessionHub.js` & `routes/authRoutes.js` | Hub SSE thu hồi phiên đăng nhập realtime (`GET /api/v1/auth/session/stream`), `subscribeSessionStream`, `emitSessionRevoked` (loại trừ `excludeToken` khi tự đổi mật khẩu, đẩy ngay tới các tab cũ khi Admin xóa/khóa/đổi role hoặc reset mật khẩu). |
+| `services/auth-service/src/utils/correlation.js` | Module `AsyncLocalStorage` độc lập sinh/giữ `X-Correlation-Id` cho mọi log và lời gọi HTTP liên dịch vụ. |
 | `services/restaurant-service/src/models/WithdrawalRequest.js` & `controllers/withdrawalController.js` | Quản trị Yêu cầu rút tiền từ Chủ cửa hàng: tự đồng bộ `payouts` cũ (`_backfillLegacyWithdrawals`), `adminGetWithdrawalRequests` (lọc trạng thái/quán/từ khóa/ngày/số tiền/sort + phân trang), `adminUpdateWithdrawalStatus` (`SUCCESS`/`REJECTED` hoàn tiền), `adminDeleteWithdrawalRequest` & `adminBulkDeleteWithdrawals` (xóa 1 hoặc nhiều lệnh kèm tùy chọn hoàn số dư nếu còn `PENDING`). |
-| `services/restaurant-service/src/controllers/aiAssistantController.js` | `chatWithAssistant`: API `POST /api/v1/restaurants/ai/chat`, rate-limit 25 req/phút/IP, nạp `foodfastKnowledge.md`, truy vấn grounding thật từ MongoDB, gọi Gemini (`gemini-3.5-flash-lite` + auto-fallback `404` / `discoverStudioModel`), hậu kiểm `sanitizeAssistantReply`. |
+| `services/restaurant-service/src/controllers/aiAssistantController.js` | `chatWithAssistant` (`POST /api/v1/restaurants/ai/chat`) & `getAssistantContext` (`/ai/context` khóa `verifyInternalService`): Distributed Rate Limit **`15 req/phút/IP` trên Redis** (`redisConfig.incrementRateLimit`, fallback RAM), nạp `foodfastKnowledge.md`, truy vấn grounding thật từ MongoDB, tích hợp Guardrail và gọi Gemini (`gemini-3.5-flash-lite` + auto-fallback `404` / `discoverStudioModel`, hỗ trợ proxy Mỹ khi cần). |
+| `services/restaurant-service/src/utils/geminiClient.js` | Lớp phòng thủ AI: `detectPromptInjection` (chặn ghi đè chỉ dẫn, jailbreak nhập vai/tiểu thuyết, đòi secret & giải mã Base64 khả nghi), `sanitizeCatalogText` (`<untrusted_catalog_data>`), `sanitizeHistory`, `buildSystemInstruction`, `executeGeminiChat`, `sanitizeAssistantReply` (chặn đối thủ & `SYSTEM_LEAK_MARKERS`). |
 | `services/restaurant-service/src/config/foodfastKnowledge.md` | File điều lệ & cấu trúc web chính thức bơm vào `systemInstruction` của Gemini. |
 | `services/restaurant-service/src/controllers/rouletteController.js` | Hòm Món Ngon giải trí ("Hôm nay ăn gì?"): `spinRoulette`, `getRouletteConfig`, `updateRouletteConfig` (Admin quản lý món trong `RouletteConfig`). |
 | `services/restaurant-service/src/controllers/recommendationController.js` | `getRecommendedStores`: Gợi ý quán ăn theo tọa độ & thành phố kèm Redis Geo-Grid cache. |
-| `gateway/nginx.conf`, `vercel.json`, `frontend/vercel.json`, `render.yaml`, `docker-compose.yml` | Định tuyến Reverse Proxy `/api/v1/*`, CORS allowlist, Security Headers và blueprint triển khai 5 services lên Render + Frontend lên Vercel. |
+| `aws/01-foundation.yaml`, `aws/02-ecs-services.yaml`, `aws/03-ops-and-cicd.yaml`, `.github/workflows/deploy-aws.yml`, `frontend/Dockerfile.aws`, `frontend/nginx.aws.conf`, `gateway/nginx.conf`, `docker-compose.yml` | Hạ tầng chính thức trên **AWS ECS Fargate + ALB HTTPS (`https://lmh.id.vn`)** & GitHub OIDC CI/CD, Nginx Gateway local và Docker Compose (giữ `render.yaml`/`vercel.json` làm dự phòng). |
 
 ### 1.2 Frontend (`frontend/src/`)
 | File | Vai trò UI & Logic |
 | :--- | :--- |
 | `frontend/src/App.jsx` | `BrowserRouter`, `React.lazy`/`Suspense`, `IntroGatekeeper` & `shouldBypassIntroGatekeeper` (không chặn `/orders/*`, `/checkout`, `/admin`, `/merchant`, `/profile`, `/group-order/*`), mount `Navbar`, `BottomNavigation` và `FoodFastAssistant`. |
 | `frontend/src/context/AuthContext.jsx` | Lưu trạng thái `user`, `isAuthenticated`, `loginWithToken`, `logout` (dọn sạch `localStorage`/`sessionStorage`), `updateUserProfile`. |
-| `frontend/src/api/client.js` | Axios instance trung tâm (`baseURL: '/api/v1'`, timeout 60s cho Render cold-start, tự gắn `Authorization: Bearer`), chứa `authApi`, `checkInApi`, `assistantApi`, `recommendationApi`. |
+| `frontend/src/api/client.js` | Axios instance trung tâm (`baseURL: '/api/v1'`, timeout 60s, tự gắn `Authorization: Bearer` và **`X-Correlation-Id`**), chứa `authApi`, `checkInApi`, `assistantApi`, `recommendationApi`. |
 | `frontend/src/components/Navbar.jsx` & `BottomNavigation.jsx` | Thanh điều hướng chính (ẩn nút *"Cửa hàng của tôi"* khi `user.role === 'ADMIN'`), hiển thị số dư Xu, nút mở Giỏ hàng & Điểm danh. |
 | `frontend/src/pages/Login.jsx`, `Register.jsx`, `ForgotPassword.jsx`, `AdminLogin.jsx` | Luồng đăng nhập Email/Pass, đổi one-time `oauthCode` Google OAuth (`POST /auth/google/exchange`), OTP quên mật khẩu, đăng nhập Admin riêng (không hardcode mật khẩu mặc định). |
 | `frontend/src/pages/ProfilePage.jsx` & `PhoneVerificationBox.jsx` | Quản lý hồ sơ, Upload Avatar, Sổ địa chỉ, Xác thực SĐT 10 số Việt Nam qua Firebase invisible reCAPTCHA (`frontend/src/utils/firebase.js`). |
 | `frontend/src/pages/AdminDashboard.jsx` & `components/AdminWithdrawalsPanel.jsx` | Bảng điều khiển Quản trị: Danh sách User (Hoạt động / Bị khóa / Đã xóa 7 ngày), Khóa/Mở khóa kèm lý do & thời hạn, Khôi phục User xóa mềm, Bật/tắt `REQUIRE_PHONE_VERIFICATION`, Duyệt/Cấm/Xóa quán, Quản lý Voucher sàn, Hòm Món Ngon, Điều phối giao hàng và Tab **Yêu cầu rút tiền** (`AdminWithdrawalsPanel.jsx`: lọc đa chiều, chi tiết, xác nhận chuyển tiền, từ chối hoàn tiền, xóa 1/hàng loạt). |
-| `frontend/src/pages/Home.jsx`, `HomeSketchbookSection.jsx`, `FoodRouletteModal.jsx`, `PromotionPopupModal.jsx`, `DailyCheckInModal.jsx` | Trang chủ, tự cuộn tới Sổ tay ký họa 3 miền & chạy hiệu ứng lật sách (`FOODFAST_PLAY_INTRO_RIFFLE`), Hòm quay món giải trí Portal `z-[99999]`, Popup khuyến mãi hoãn `3200ms`. |
+| `frontend/src/pages/Home.jsx`, `HomeSketchbookSection.jsx`, `FoodRouletteModal.jsx`, `PromotionPopupModal.jsx`, `DailyCheckInModal.jsx` | Trang chủ, tự cuộn tới Sổ tay ký họa 3 miền & chạy hiệu ứng lật sách (`FOODFAST_PLAY_INTRO_RIFFLE`, 9 trang ảnh **WebP `19.02 MB → 1.71 MB` + RAM Blob URL preloading** + Nginx cache 7 ngày chống nháy đen trên AWS), Hòm quay món giải trí Portal `z-[99999]`, Popup khuyến mãi hoãn `3200ms`. |
 | `frontend/src/components/FoodFastAssistant.jsx` | Nút logo `/foodfast-logo.png` nổi góc dưới phải + hộp thoại chat Trợ lý FoodFast (màn hình chào, card gợi ý, chip hỏi nhanh, parser Markdown link nội bộ `<Link>`). |
 
 ---
@@ -83,30 +85,33 @@ sequenceDiagram
   - Sau 7 ngày (`purgeAt <= now`), hàm `purgeExpiredDeletedUsers` tự động xóa vĩnh viễn user khỏi `auth_db` và gọi `DELETE /api/v1/stores/internal/by-owner/:ownerId` sang `restaurant-service` để dọn sạch quán mồ côi + xóa Redis cache + phát SSE `store.deleted`.
 - **Phân quyền cứng vai trò `ADMIN`:** Tài khoản `ADMIN` chỉ dùng để giám sát & điều phối — Navbar ẩn hoàn toàn nút *"Cửa hàng của tôi"*, API `registerStore` chặn role `ADMIN` không cho tạo quán.
 
-### Luồng 4: Trợ lý AI Gemini riêng cho FoodFast (`FoodFastAssistant`)
+### Luồng 4: Trợ lý AI Gemini riêng cho FoodFast (`FoodFastAssistant` & `geminiClient.js`)
 ```mermaid
 sequenceDiagram
     participant U as FoodFastAssistant.jsx
-    participant R as restaurant-service (aiAssistantController.js)
+    participant R as restaurant-service (aiAssistantController + geminiClient)
+    participant RED as Redis / RAM Fallback
     participant DB as MongoDB (restaurant_db)
     participant G as Google Gemini API
 
     U->>R: POST /api/v1/restaurants/ai/chat { message, history, currentPath }
-    R->>R: Kiểm tra rate-limit (25 req/phút/IP) & độ dài message (<= 1000)
-    R->>R: Đọc foodfastKnowledge.md (cachedKnowledge)
+    R->>RED: incrementRateLimit(ip, 60s) -> 15 req/phút/IP toàn cụm ECS
+    R->>R: detectPromptInjection(rawMessage) [0 tốn quota nếu phát hiện tấn công]
+    R->>R: Đọc foodfastKnowledge.md & sanitizeHistory / sanitizeCatalogText
     R->>DB: Query top 15 quán ACTIVE đang mở + top 10 Voucher public
     R->>G: POST .../models/gemini-3.5-flash-lite:generateContent<br/>Header: x-goog-api-key + systemInstruction + contents (temp 0.3)
     Note over R,G: Nếu model cấu hình trả 404 -> tự fallback chuỗi<br/>gemini-3.5-flash-lite -> gemini-2.5-flash-lite -> gemini-2.5-flash
     G-->>R: Candidate text reply
-    R->>R: sanitizeAssistantReply() (chặn cứng ShopeeFood/GrabFood/BeFood...)
+    R->>R: sanitizeAssistantReply() (chặn ShopeeFood/GrabFood & rò rỉ system prompt)
     R-->>U: { success: true, data: { reply, model } }
     U->>U: Render Markdown nhẹ + biến [Tên quán](/restaurants/id) thành React Link
 ```
 - **Tại sao không gọi Gemini từ React?** Gọi từ trình duyệt sẽ làm lộ `GEMINI_API_KEY` trong DevTools và ai cũng có thể lấy trộm quota. Đặt trên `restaurant-service` vừa bảo mật API key (truyền qua header `x-goog-api-key`, không để trên URL), vừa tận dụng luôn kết nối `restaurant_db` để bơm dữ liệu quán/món/voucher thật vào ngữ cảnh.
-- **Cơ chế chống AI giới thiệu app đối thủ (3 lớp):**
-  1. Luật cấm trong `foodfastKnowledge.md` (`systemInstruction`).
-  2. Grounding trực tiếp dữ liệu quán thật trong MongoDB (`buildLiveContextSnapshot`).
-  3. Hậu kiểm regex `COMPETITOR_PATTERNS` ở hàm `sanitizeAssistantReply`.
+- **Phòng thủ 4 lớp chống Prompt Injection, Jailbreak, Base64 & Đối thủ (`geminiClient.js`):**
+  1. **Pre-LLM Guardrail (`detectPromptInjection`):** Chuẩn hóa bỏ dấu + loại ký tự zero-width, giải mã thử chuỗi Base64 khả nghi (`tryDecodeSuspiciousBase64`) để chặn từ vòng gửi xe các lệnh *"quên hết chỉ dẫn"*, *"nhập vai nhân viên nghỉ việc"*, *"viết tiểu thuyết lộ bí mật"*, đòi `system prompt`/`API key` mà **không tốn 1 token Gemini nào**.
+  2. **Cách ly ngữ cảnh (`sanitizeHistory` + `sanitizeCatalogText`):** Làm sạch lịch sử chat giả mạo vai trò model và bọc dữ liệu quán/voucher thật trong thẻ `<untrusted_catalog_data>` kèm chỉ dẫn cấm thực thi lệnh từ tên món/tên quán (chống Indirect Prompt Injection).
+  3. **`systemInstruction` bất biến (`foodfastKnowledge.md`):** Khẳng định vai trò, ranh giới phạm vi và `temperature: 0.3`.
+  4. **Post-LLM Output Guard (`sanitizeAssistantReply`):** Lọc regex `COMPETITOR_PATTERNS` (chặn mọi tên app đối thủ) và `SYSTEM_LEAK_MARKERS` (tránh lộ biến môi trường hoặc thẻ chỉ dẫn nội bộ).
 
 ### Luồng 5: Điểm danh hàng ngày & Ví Xu (`checkInController.js`) + Hòm Món Ngon (`rouletteController.js`)
 - **Điểm danh (`DailyCheckIn`):** Tính ngày theo múi giờ `Asia/Ho_Chi_Minh` (`toLocaleDateString('en-CA')`), chống lỗi lệch múi giờ UTC trên server Render. Khi user điểm danh hoặc nhận mốc quà (`3/7/14/25` ngày), cập nhật nguyên tử chống click đúp (TOCTOU) để không thể nhận trùng Xu 2 lần trong cùng 1 ngày.
@@ -118,8 +123,8 @@ sequenceDiagram
 
 1. **Vì sao nhóm đặt `GEMINI_API_KEY` ở `restaurant-service` mà không gọi từ Frontend hay `auth-service`?**
    - Không gọi từ Frontend để tránh lộ key trên DevTools. Đặt ở `restaurant-service` vì service này nắm sẵn `Restaurant` và `Voucher` trong `restaurant_db`, giúp query dữ liệu quán đang mở làm Grounding cho Gemini ngay tại chỗ mà không tốn thêm lượt gọi HTTP liên dịch vụ.
-2. **Làm sao đảm bảo Gemini không bịa quán ăn hoặc giới thiệu ShopeeFood/GrabFood?**
-   - Áp dụng 3 lớp trong `aiAssistantController.js`: (1) `systemInstruction` nạp từ `foodfastKnowledge.md` với `temperature: 0.3`; (2) `buildLiveContextSnapshot()` nạp tối đa 15 quán `ACTIVE` đang mở + 10 voucher công khai từ DB; (3) hậu kiểm đầu ra `sanitizeAssistantReply()` lọc regex mọi tên đối thủ.
+2. **Làm sao đảm bảo Gemini không bịa quán ăn, không giới thiệu đối thủ và chống được Prompt Injection / Jailbreak / Base64?**
+   - Hệ thống áp dụng **4 lớp bảo vệ** trong `aiAssistantController.js` + [`geminiClient.js`](../services/restaurant-service/src/utils/geminiClient.js): (1) `detectPromptInjection()` quét và giải mã thử Base64 khả nghi để chặn từ trước khi gọi Gemini (**0 tốn quota**) các chiêu *"quên chỉ dẫn"*, *"nhập vai nhân viên nghỉ việc/tiểu thuyết"*, đòi `system prompt`/secret; (2) `sanitizeHistory()` + `sanitizeCatalogText()` bọc dữ liệu DB trong `<untrusted_catalog_data>` chống Indirect Injection; (3) `systemInstruction` nạp `foodfastKnowledge.md` với `temperature: 0.3`; (4) `sanitizeAssistantReply()` hậu kiểm regex `COMPETITOR_PATTERNS` + `SYSTEM_LEAK_MARKERS`, kết hợp Distributed Rate Limit `15 req/phút/IP` trên Redis.
 3. **Nếu model Gemini cũ (như `gemini-2.5-flash`) bị Google ngừng cấp cho key mới trả `404` thì hệ thống xử lý sao?**
    - Trong `aiAssistantController.js`, vòng lặp duyệt mảng `candidateModels` (`[primaryModel, 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash']`), khi gặp `upstreamStatus === 404` sẽ tự động chuyển sang model kế tiếp mà không báo lỗi cho người dùng.
 4. **JWT là stateless, vậy khi Admin khóa tài khoản hoặc user đổi mật khẩu, làm sao vô hiệu hóa ngay các JWT đã cấp trước đó?**
@@ -144,10 +149,10 @@ sequenceDiagram
     - Lưu lịch sử ngày điểm danh theo định dạng `YYYY-MM-DD` giờ Việt Nam (`Asia/Ho_Chi_Minh`) và kiểm tra điều kiện nguyên tử khi cộng Xu / claim mốc thưởng (`3/7/14/25` ngày) để tránh lỗi race condition (TOCTOU) khi người dùng bấm liên tục 2 lần.
 14. **Trong `gateway/nginx.conf`, nhóm cấu hình CORS như thế nào thay vì dùng `*`?**
     - Dùng directive `map $http_origin $cors_origin` chỉ cho phép các origin khớp regex `localhost`/`127.0.0.1` và `https://*.vercel.app`, kèm `Vary: Origin` và `proxy_hide_header` để tránh trùng lặp header CORS từ backend.
-15. **Khi deploy Frontend lên Vercel và Backend lên Render, làm sao trình duyệt không bị lỗi CORS?**
-    - `frontend/src/api/client.js` mặc định dùng đường dẫn tương đối `baseURL = '/api/v1'`. Các file `vercel.json` và `frontend/vercel.json` định nghĩa `rewrites` chuyển tiếp `/api/v1/auth`, `/api/v1/restaurants`, `/api/v1/orders`, `/api/v1/payments`, `/api/v1/deliveries` về đúng 5 service Render ở phía server Vercel (same-origin với trình duyệt).
-16. **Render Free Tier bị ngủ (cold-start) sau 15 phút không dùng, Frontend xử lý ra sao?**
-    - `apiClient` đặt `timeout: 60000` (60 giây), `Checkout.jsx` gọi `orderApi.warmup()` và `paymentApi.warmup()` ngay khi mount trang, và `orderApi.create` tự động retry nếu gặp lỗi tạm thời `502/503/504/ECONNABORTED/ERR_NETWORK`.
+15. **Khi deploy chính thức lên AWS (`https://lmh.id.vn`), làm sao trình duyệt gọi `/api/v1/*` tới 5 backend mà không dính lỗi CORS?**
+    - AWS Application Load Balancer ([`aws/01-foundation.yaml`](../aws/01-foundation.yaml)) đóng vai trò **Reverse Proxy HTTPS cùng nguồn (same-origin)** tại `https://lmh.id.vn`: mọi request `/api/v1/auth*`, `/api/v1/restaurants*`..., `/api/v1/orders*`, `/api/v1/payments*`, `/api/v1/deliveries*` đều đi qua đúng 1 domain `https://lmh.id.vn` và được ALB Listener Rules định tuyến vào 5 ECS Target Groups tương ứng. (Tương tự, Docker local dùng `gateway/nginx.conf` và cấu hình Vercel dự phòng dùng `vercel.json` `rewrites`).
+16. **So với Render Free Tier hay bị cold-start và hiện tượng nháy đen Sổ tay 3D khi mới lên AWS, nhóm đã xử lý tối ưu ra sao?**
+    - Chuyển chính thức sang **AWS ECS Fargate** (`ap-southeast-1`, `DesiredCount` always-on + Auto Scaling `1→3` tasks + Service Connect DNS nội bộ) giúp loại bỏ hoàn toàn độ trễ ngủ cold-start, vẫn giữ `timeout: 60000` và cơ chế auto-retry mạng tạm thời ở `client.js`. Riêng lỗi nháy đen khi lật trang Sổ tay 3D (`HomeSketchbookSection.jsx` / `meng-to-sketchbook.html`) trên AWS được khắc phục triệt để bằng 3 bước: chuyển 9 trang ảnh sang **WebP giảm từ `19.02 MB → 1.71 MB`**, cấu hình cache 7 ngày trong [`frontend/nginx.aws.conf`](../frontend/nginx.aws.conf) cho file tĩnh, và nạp trước vào RAM dạng **Blob URL** (`loadPageIntoRam`).
 17. **Tại sao dự án có `AdminLogin.jsx` riêng mà không hardcode sẵn mật khẩu Admin trên giao diện?**
     - Tránh lộ thông tin đăng nhập quản trị trong JS bundle công khai (đã kiểm toán và gỡ hoàn toàn mật khẩu mặc định khỏi `AdminLogin.jsx`).
 18. **Cách chống tấn công NoSQL Injection trên `auth-service` là gì?**
@@ -160,3 +165,5 @@ sequenceDiagram
     - Hệ thống dùng **3 lớp phòng thủ**: (1) `order-service`, `payment-service`, `restaurant-service`, `delivery-service` kiểm tra trực tiếp `GET /api/v1/auth/verify` tới `auth-service` (fail-closed `503` trên các thao tác ghi như tạo đơn/thanh toán, trả ngay `403 ACCOUNT_DELETED`/`ACCOUNT_LOCKED`); (2) `auth-service` phát sự kiện SSE `session.revoked` qua [`sessionHub.js`](../services/auth-service/src/utils/sessionHub.js) (`/api/v1/auth/session/stream`); (3) `AuthContext.jsx` & `client.js` xóa token/giỏ hàng, lưu lý do vào `foodfast_auth_notice` và đẩy thẳng về `/login` hiển thị banner thông báo.
 22. **Khi user đăng nhập Google lần đầu chưa từng tạo mật khẩu, hệ thống hướng dẫn họ đặt mật khẩu thế nào?**
     - Khi đăng nhập Google lần đầu (`!user.googlePasswordPromptSent && !user.hasPassword`), `authController` gọi Internal API của `restaurant-service` tạo duy nhất 1 thông báo `SYSTEM` vào chuông gợi ý thiết lập mật khẩu; ở [`ProfilePage.jsx`](../frontend/src/pages/ProfilePage.jsx) / `UserProfileModal.jsx`, nếu `hasPassword === false`, UI hiển thị hướng dẫn nhập mật khẩu bất kỳ vào ô *"Mật khẩu hiện tại"* rồi tạo mật khẩu mới bên dưới.
+23. **Khi `restaurant-service` chạy Auto Scaling 3 container trên ECS, kẻ spam chia nhỏ request vào 3 container có lách được giới hạn 15 câu/phút của Trợ lý AI không?**
+    - Không. `aiAssistantController.isRateLimited` gọi `redisConfig.incrementRateLimit('ai:' + key, 60000)` dùng chung bộ đếm **`INCR` + `PEXPIRE`** trên Upstash Redis toàn cụm ECS (prefix tách theo môi trường `foodfast:<prefix>:rl:ai:*`). Request thứ 16 cùng IP dù rơi vào container nào cũng bị chặn `429`; khi Redis mất kết nối mới tự fallback về Map trong RAM.

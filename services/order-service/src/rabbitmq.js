@@ -1,5 +1,11 @@
 const amqp = require('amqplib');
 const crypto = require('crypto');
+const {
+  CORRELATION_HEADER,
+  getCorrelationId,
+  resolveCorrelationId,
+  runWithCorrelationId
+} = require('./utils/correlation');
 
 function getAmqpHmacSecret() {
   return process.env.INTERNAL_SERVICE_SECRET || process.env.JWT_SECRET || '';
@@ -196,14 +202,20 @@ async function publishEvent(exchange = DEFAULT_EXCHANGE, routingKey, data) {
     const rawString = JSON.stringify(data);
     const payload = Buffer.from(rawString);
     const sig = signAmqpPayload(rawString);
+    const correlationId = getCorrelationId() || resolveCorrelationId(data?.correlationId);
+    const headers = {
+      ...(sig ? { 'x-foodfast-sig': sig } : {}),
+      [CORRELATION_HEADER]: correlationId
+    };
     const published = ch.publish(resolvedExchange, routingKey, payload, {
       persistent: true, // Tin nhắn lưu trên disk phòng khi broker restart
       contentType: 'application/json',
       timestamp: Date.now(),
-      ...(sig ? { headers: { 'x-foodfast-sig': sig } } : {})
+      correlationId,
+      headers
     });
 
-    console.log(`[RabbitMQ] 📤 Đã bắn sự kiện [${routingKey}] lên exchange [${resolvedExchange}]:`, data);
+    console.log(`[RabbitMQ] [cid=${correlationId}] 📤 Đã bắn sự kiện [${routingKey}] lên exchange [${resolvedExchange}]:`, data);
     return published;
   } catch (error) {
     console.error(`[RabbitMQ] ❌ Lỗi khi bắn sự kiện [${routingKey}]:`, error.message);
@@ -237,29 +249,37 @@ async function setupConsumer({ exchange, queueName, routingKey, callback }) {
       async (msg) => {
         if (!msg) return;
 
-        try {
-          const rawContent = msg.content.toString();
-          const sigHeader = msg.properties?.headers?.['x-foodfast-sig'];
-          if (!verifyAmqpPayload(rawContent, sigHeader)) {
-            console.error(`[RabbitMQ] 🚫 [${resolvedQueue}] Từ chối message sai chữ ký HMAC [${routingKey}]`);
+        const incomingCid =
+          msg.properties?.correlationId ||
+          msg.properties?.headers?.[CORRELATION_HEADER] ||
+          msg.properties?.headers?.['X-Correlation-Id'];
+
+        await runWithCorrelationId(incomingCid, async () => {
+          const cid = getCorrelationId();
+          try {
+            const rawContent = msg.content.toString();
+            const sigHeader = msg.properties?.headers?.['x-foodfast-sig'];
+            if (!verifyAmqpPayload(rawContent, sigHeader)) {
+              console.error(`[RabbitMQ] [cid=${cid}] 🚫 [${resolvedQueue}] Từ chối message sai chữ ký HMAC [${routingKey}]`);
+              ch.nack(msg, false, false);
+              return;
+            }
+            const parsedData = JSON.parse(rawContent);
+
+            console.log(`[RabbitMQ] [cid=${cid}] 📩 [${resolvedQueue}] Nhận được tin nhắn [${routingKey}]:`, parsedData);
+
+            // Gọi hàm callback xử lý nghiệp vụ trong ngữ cảnh AsyncLocalStorage mang đúng correlationId
+            await callback(parsedData, msg);
+
+            // Xác nhận xử lý thành công
+            ch.ack(msg);
+            console.log(`[RabbitMQ] [cid=${cid}] ✅ [${resolvedQueue}] Đã xác nhận thành công (ACK) cho [${routingKey}]`);
+          } catch (handlerError) {
+            console.error(`[RabbitMQ] [cid=${cid}] ❌ [${resolvedQueue}] Lỗi xử lý callback cho [${routingKey}]:`, handlerError.message);
+            // Gửi NACK, không requeue để tránh lặp vô tận
             ch.nack(msg, false, false);
-            return;
           }
-          const parsedData = JSON.parse(rawContent);
-
-          console.log(`[RabbitMQ] 📩 [${resolvedQueue}] Nhận được tin nhắn [${routingKey}]:`, parsedData);
-
-          // Gọi hàm callback xử lý nghiệp vụ
-          await callback(parsedData, msg);
-
-          // Xác nhận xử lý thành công
-          ch.ack(msg);
-          console.log(`[RabbitMQ] ✅ [${resolvedQueue}] Đã xác nhận thành công (ACK) cho [${routingKey}]`);
-        } catch (handlerError) {
-          console.error(`[RabbitMQ] ❌ [${resolvedQueue}] Lỗi xử lý callback cho [${routingKey}]:`, handlerError.message);
-          // Gửi NACK, không requeue để tránh lặp vô tận
-          ch.nack(msg, false, false);
-        }
+        });
       },
       { noAck: false } // Bắt buộc gửi ACK thủ công
     );

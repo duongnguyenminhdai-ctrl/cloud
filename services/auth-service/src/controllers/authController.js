@@ -64,13 +64,14 @@ async function callRestaurantInternal(method, routePath, body = null) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const { getCorrelationHeaders } = require('../utils/correlation');
     const resp = await fetch(`${getRestaurantInternalUrl()}${routePath}`, {
       method,
-      headers: {
+      headers: getCorrelationHeaders({
         'Content-Type': 'application/json',
         'x-internal-service-key': internalKey,
         'x-internal-secret': internalKey
-      },
+      }),
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal
     });

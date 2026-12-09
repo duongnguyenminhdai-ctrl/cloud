@@ -382,12 +382,13 @@ async function triggerAutoSimulationForPendingDeliveries() {
           (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
       ).trim();
 
+      const { getCorrelationHeaders } = require('../utils/correlation');
       const resp = await fetch(`${orderUrl}/api/v1/orders/internal/ready-queue?limit=50`, {
         method: 'GET',
-        headers: {
+        headers: getCorrelationHeaders({
           'Content-Type': 'application/json',
           ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
-        },
+        }),
         signal: ordTimer ? ordCtrl.signal : undefined
       });
       if (resp && resp.ok) {

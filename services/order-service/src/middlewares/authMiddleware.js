@@ -89,12 +89,13 @@ async function checkLiveUserRevocation(token, decoded, { skipCache = false, fail
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const { getCorrelationHeaders } = require('../utils/correlation');
     const resp = await fetch(`${getAuthServiceUrl()}/api/v1/auth/verify`, {
       method: 'GET',
-      headers: {
+      headers: getCorrelationHeaders({
         Accept: 'application/json',
         Authorization: `Bearer ${token}`
-      },
+      }),
       signal: controller.signal
     });
 

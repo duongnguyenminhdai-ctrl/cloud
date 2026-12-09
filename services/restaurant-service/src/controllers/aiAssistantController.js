@@ -3,6 +3,7 @@ const path = require('path');
 const mongoose = require('mongoose');
 const Restaurant = require('../models/Restaurant');
 const Voucher = require('../models/Voucher');
+const redisConfig = require('../config/redis');
 const {
   PROMPT_INJECTION_REFUSAL_REPLY,
   detectPromptInjection,
@@ -47,8 +48,18 @@ if (typeof cleanupTimer.unref === 'function') {
   cleanupTimer.unref();
 }
 
-function isRateLimited(ip) {
-  const key = ip || 'unknown';
+async function isRateLimited(ip) {
+  const key = String(ip || 'unknown').trim() || 'unknown';
+
+  // 1. Ưu tiên Distributed Rate Limit trên Redis dùng chung giữa các ECS container
+  if (typeof redisConfig.incrementRateLimit === 'function') {
+    const distributed = await redisConfig.incrementRateLimit(`ai:${key}`, RATE_WINDOW_MS);
+    if (distributed && Number.isFinite(distributed.count)) {
+      return distributed.count > RATE_MAX_REQUESTS;
+    }
+  }
+
+  // 2. Graceful fallback về bộ đếm RAM cục bộ nếu Redis chưa sẵn sàng
   const now = Date.now();
   const current = rateBuckets.get(key);
   if (!current || now - current.windowStart > RATE_WINDOW_MS) {
@@ -58,6 +69,9 @@ function isRateLimited(ip) {
   current.count += 1;
   return current.count > RATE_MAX_REQUESTS;
 }
+
+exports.isRateLimited = isRateLimited;
+exports._resetRateBucketsForTest = () => rateBuckets.clear();
 
 /**
  * Truy vấn dữ liệu thật (quán đang mở, thực đơn, voucher khả dụng) từ MongoDB để Grounding cho Gemini.
@@ -197,7 +211,9 @@ exports.getAssistantContext = async (req, res) => {
  */
 exports.chatWithAssistant = async (req, res) => {
   try {
-    if (process.env.NODE_ENV !== 'test' && isRateLimited(req.ip)) {
+    const enforceRateLimit =
+      process.env.NODE_ENV !== 'test' || process.env.ENABLE_AI_RATE_LIMIT_IN_TEST === 'true';
+    if (enforceRateLimit && (await isRateLimited(req.ip))) {
       return res.status(429).json({
         success: false,
         message: 'Bạn đang gửi quá nhiều câu hỏi liên tiếp. Vui lòng đợi khoảng 1 phút rồi hỏi tiếp nhé!'

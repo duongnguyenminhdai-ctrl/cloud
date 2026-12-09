@@ -196,6 +196,142 @@ async function setQuota(key, value, ttlSeconds = 86400) {
   }
 }
 
+function resolveRedisKeyPrefix() {
+  const raw = String(process.env.REDIS_PUBSUB_PREFIX || process.env.RABBITMQ_PREFIX || 'local')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+  return raw || 'local';
+}
+
+/**
+ * Distributed Fixed-Window Rate Limit trên Redis (INCR + PEXPIRE).
+ * Trả về { count, source: 'redis' } hoặc null để caller tự fallback sang RAM cục bộ.
+ */
+async function incrementRateLimit(bucketKey, windowMs = 60000) {
+  let fullKey = null;
+  let incrementedFirst = false;
+  try {
+    if (!isRedisReady() || !bucketKey) return null;
+    fullKey = `foodfast:${resolveRedisKeyPrefix()}:rl:${bucketKey}`;
+    const count = await client.incr(fullKey);
+    if (count === 1) {
+      incrementedFirst = true;
+      if (typeof client.pExpire === 'function') {
+        await client.pExpire(fullKey, windowMs);
+      } else if (typeof client.expire === 'function') {
+        await client.expire(fullKey, Math.max(1, Math.ceil(windowMs / 1000)));
+      }
+    }
+    return { count: Number(count), source: 'redis' };
+  } catch (err) {
+    if (incrementedFirst && fullKey && typeof client.del === 'function') {
+      client.del(fullKey).catch(() => {});
+    }
+    console.warn(`[Redis RateLimit] ⚠️ Fallback RAM do lỗi Redis (${bucketKey}):`, err.message);
+    return null;
+  }
+}
+
+let subscriberClient = null;
+let subscriberConnectingPromise = null;
+const subscribedChannelHandlers = new Map();
+
+function isPubSubEnabled() {
+  if (String(process.env.ENABLE_REDIS_PUBSUB || '').trim().toLowerCase() === 'false') {
+    return false;
+  }
+  if (process.env.NODE_ENV === 'test' && process.env.ENABLE_REDIS_PUBSUB_IN_TEST !== 'true') {
+    return false;
+  }
+  return true;
+}
+
+async function ensureSubscriberClient() {
+  if (!isPubSubEnabled()) return null;
+  if (subscriberClient && (subscriberClient.isReady || subscriberClient.isOpen)) {
+    return subscriberClient;
+  }
+  if (subscriberConnectingPromise) {
+    return subscriberConnectingPromise;
+  }
+  if (!client || typeof client.duplicate !== 'function') return null;
+
+  subscriberConnectingPromise = (async () => {
+    try {
+      const sub = client.duplicate();
+      sub.on('error', (err) => {
+        console.warn(`[Redis Pub/Sub] ⚠️ Cảnh báo kết nối subscriber:`, err.message);
+      });
+      await sub.connect();
+      subscriberClient = sub;
+      console.log(`[Redis Pub/Sub] ✅ Đã kết nối subscriber thành công (prefix: ${resolveRedisKeyPrefix()})`);
+      return subscriberClient;
+    } catch (err) {
+      console.warn(`[Redis Pub/Sub] ⚠️ Không thể mở subscriber (${err.message}). Dùng chế độ SSE cục bộ.`);
+      subscriberClient = null;
+      return null;
+    } finally {
+      subscriberConnectingPromise = null;
+    }
+  })();
+
+  return subscriberConnectingPromise;
+}
+
+/**
+ * Phát sự kiện đồng bộ SSE lên kênh Redis Pub/Sub cho các replica khác
+ */
+async function publishPubSub(channel, payload) {
+  try {
+    if (!isPubSubEnabled() || !isRedisReady() || !channel) return false;
+    const fullChannel = `foodfast:${resolveRedisKeyPrefix()}:${channel}`;
+    const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    await client.publish(fullChannel, serialized);
+    return true;
+  } catch (err) {
+    console.warn(`[Redis Pub/Sub] ⚠️ Lỗi publish kênh "${channel}":`, err.message);
+    return false;
+  }
+}
+
+/**
+ * Đăng ký lắng nghe kênh Redis Pub/Sub (tự cô lập bằng duplicate connection)
+ */
+async function subscribePubSub(channel, handler) {
+  if (!isPubSubEnabled() || !channel || typeof handler !== 'function') return false;
+  const fullChannel = `foodfast:${resolveRedisKeyPrefix()}:${channel}`;
+  subscribedChannelHandlers.set(fullChannel, handler);
+
+  const sub = await ensureSubscriberClient();
+  if (!sub || typeof sub.subscribe !== 'function') return false;
+
+  try {
+    await sub.subscribe(fullChannel, (rawMessage) => {
+      try {
+        const parsed = typeof rawMessage === 'string' ? JSON.parse(rawMessage) : rawMessage;
+        handler(parsed);
+      } catch (parseErr) {
+        console.warn(`[Redis Pub/Sub] ⚠️ Bỏ qua message lỗi JSON trên kênh "${fullChannel}":`, parseErr.message);
+      }
+    });
+    return true;
+  } catch (err) {
+    console.warn(`[Redis Pub/Sub] ⚠️ Lỗi subscribe kênh "${fullChannel}":`, err.message);
+    return false;
+  }
+}
+
+async function closePubSub() {
+  subscribedChannelHandlers.clear();
+  if (subscriberClient) {
+    try {
+      await subscriberClient.quit();
+    } catch {}
+    subscriberClient = null;
+  }
+}
+
 module.exports = {
   client,
   isRedisReady,
@@ -207,5 +343,10 @@ module.exports = {
   decrQuota,
   incrQuota,
   setQuota,
+  resolveRedisKeyPrefix,
+  incrementRateLimit,
+  publishPubSub,
+  subscribePubSub,
+  closePubSub,
   TTL: 3600
 };

@@ -6,14 +6,16 @@ require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
 
 const orderRoutes = require('./src/routes/orderRoutes');
 const { sanitizeNoSql, securityHeaders } = require('./src/middlewares/securityMiddleware');
+const { correlationMiddleware } = require('./src/utils/correlation');
 
 const app = express();
 app.set('trust proxy', 1);
 const SERVICE_NAME = 'order-service';
 
-// Security Headers & CORS
+// Security Headers, CORS & Distributed Tracing
 app.use(securityHeaders);
-app.use(cors());
+app.use(cors({ exposedHeaders: ['X-Correlation-Id'] }));
+app.use(correlationMiddleware(SERVICE_NAME));
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 app.use(sanitizeNoSql);

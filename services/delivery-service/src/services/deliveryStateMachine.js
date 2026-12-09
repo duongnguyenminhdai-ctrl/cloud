@@ -30,6 +30,8 @@ function getOrderServiceUrl() {
   ).replace(/\/+$/, '');
 }
 
+const { getCorrelationHeaders } = require('../utils/correlation');
+
 function getInternalHeaders() {
   const internalKey = String(
     process.env.INTERNAL_SERVICE_SECRET ||
@@ -37,10 +39,10 @@ function getInternalHeaders() {
       process.env.JWT_SECRET ||
       (process.env.NODE_ENV === 'test' ? 'internal_test_secret_key' : '')
   ).trim();
-  return {
+  return getCorrelationHeaders({
     'Content-Type': 'application/json',
     ...(internalKey ? { 'x-internal-service-key': internalKey, 'x-internal-secret': internalKey } : {})
-  };
+  });
 }
 
 /**

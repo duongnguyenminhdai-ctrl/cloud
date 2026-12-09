@@ -208,13 +208,14 @@ async function validateVoucherForCheckout({ voucher_code, cart_total, store_id, 
       const authUrl = process.env.AUTH_SERVICE_URL || 'http://localhost:3005';
       const internalKey = process.env.INTERNAL_SERVICE_SECRET || process.env.JWT_SECRET || '';
       const axios = require('axios');
+      const { getCorrelationHeaders } = require('../utils/correlation');
       const verifyRes = await axios.get(
         `${authUrl}/api/v1/auth/checkin/verify-giam30k-eligibility?userId=${encodeURIComponent(currentUserId)}`,
         {
-          headers: {
+          headers: getCorrelationHeaders({
             ...(authHeader ? { Authorization: authHeader } : {}),
             ...(internalKey ? { 'x-internal-service-key': internalKey } : {})
-          },
+          }),
           timeout: 4000
         }
       );
