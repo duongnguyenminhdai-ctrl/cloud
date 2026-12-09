@@ -87,12 +87,35 @@ describe('AWS CloudFormation, Nginx Security Headers & CD Drift Prevention Audit
     }
   });
 
-  test('frontend/nginx.aws.conf trả đầy đủ security headers chuẩn bảo mật ở cả route SPA / và /assets/', () => {
+  test('frontend/nginx.aws.conf trả đầy đủ security headers chuẩn bảo mật và bật cache ảnh/font tĩnh tránh no-store làm nháy đen sổ tay 3D', () => {
     const nginxConf = readRepoFile('frontend/nginx.aws.conf');
     expect(nginxConf).toContain('X-Content-Type-Options "nosniff"');
     expect(nginxConf).toContain('X-Frame-Options "SAMEORIGIN"');
     expect(nginxConf).toContain('Referrer-Policy "strict-origin-when-cross-origin"');
     expect(nginxConf).toContain('Permissions-Policy "camera=(), microphone=()"');
+    expect(nginxConf).toContain('location ^~ /assets/');
+    expect(nginxConf).toMatch(/location\s+~\*\s+\\\.\(\?:webp\|png/);
+    expect(nginxConf).toContain('Cache-Control "public, max-age=604800, stale-while-revalidate=86400"');
+
+    const sketchbookHtml = readRepoFile('frontend/public/landing-pages/meng-to-sketchbook.html');
+    expect(sketchbookHtml).toContain('loadPageIntoRam');
+    const webpPages = [
+      'tphcm-banh-mi.webp',
+      'hanoi-bun-thang.webp',
+      'danang-mi-quang.webp',
+      'haiphong-banh-da-cua.webp',
+      'cantho-banh-tet.webp',
+      'hue-bun-bo-hue.webp',
+      'bacninh-banh-phu-the.webp',
+      'quangninh-cha-muc.webp',
+      'dongnai-goi-buoi.webp',
+    ];
+    for (const file of webpPages) {
+      expect(sketchbookHtml).toContain(file);
+      expect(
+        fs.existsSync(path.join(ROOT, 'frontend/public/landing-pages/meng-to-sketchbook', file))
+      ).toBe(true);
+    }
   });
 
   test('.github/workflows/deploy-aws.yml đồng bộ trực tiếp Environment/Secrets từ aws/02-ecs-services.yaml để chống drift cấu hình ECS và truyền optional VITE_FIREBASE_*', () => {

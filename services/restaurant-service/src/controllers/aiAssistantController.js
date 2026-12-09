@@ -4,6 +4,10 @@ const mongoose = require('mongoose');
 const Restaurant = require('../models/Restaurant');
 const Voucher = require('../models/Voucher');
 const {
+  PROMPT_INJECTION_REFUSAL_REPLY,
+  detectPromptInjection,
+  sanitizeCurrentPath,
+  sanitizeCatalogText,
   sanitizeHistory,
   buildSystemInstruction,
   executeGeminiChat,
@@ -29,7 +33,7 @@ function loadFoodFastKnowledge() {
 // Rate limit đơn giản theo IP trong bộ nhớ (bảo vệ quota Gemini API)
 const rateBuckets = new Map();
 const RATE_WINDOW_MS = 60 * 1000;
-const RATE_MAX_REQUESTS = 25;
+const RATE_MAX_REQUESTS = 15;
 
 const cleanupTimer = setInterval(() => {
   const now = Date.now();
@@ -67,7 +71,8 @@ async function buildLiveContextSnapshot() {
   }
 
   try {
-    const [stores, vouchers] = await Promise.all([
+    const now = new Date();
+    const [stores, rawVouchers] = await Promise.all([
       Restaurant.find({
         status: 'ACTIVE',
         'operatingStatus.isOpen': { $ne: false }
@@ -78,28 +83,48 @@ async function buildLiveContextSnapshot() {
         .lean(),
       Voucher.find({
         is_active: true,
-        user_id: null,
-        valid_to: { $gte: new Date() }
+        $and: [
+          { $or: [{ user_id: null }, { user_id: { $exists: false } }] },
+          { $or: [{ start_date: null }, { start_date: { $exists: false } }, { start_date: { $lte: now } }] },
+          { $or: [{ end_date: null }, { end_date: { $exists: false } }, { end_date: { $gte: now } }] }
+        ]
       })
-        .select('code title discount_type discount_value max_discount min_order_value issuer_type store_id')
-        .limit(10)
+        .select('code title discount_type discount_value max_discount_amount min_order_value issuer_type store_id usage_limit used_count')
+        .limit(20)
         .lean()
     ]);
+
+    const vouchers = (Array.isArray(rawVouchers) ? rawVouchers : [])
+      .filter((v) => {
+        const code = String(v?.code || '').trim().toUpperCase();
+        if (!code || code === 'GIAM30K' || /^THANKYOU-/i.test(code)) return false;
+        const limit = Number(v?.usage_limit);
+        const used = Number(v?.used_count || 0);
+        if (Number.isFinite(limit) && limit > 0 && used >= limit) return false;
+        return true;
+      })
+      .slice(0, 10);
 
     const storesSummary =
       stores.length === 0
         ? 'Hiện chưa có quán nào đang mở cửa.'
         : stores
             .map((s) => {
+              const safeStoreName = sanitizeCatalogText(s.name, 90) || 'Quán ăn FoodFast';
+              const safeAddress = sanitizeCatalogText(s.address, 120) || 'Chưa cập nhật';
               const menuPreview = Array.isArray(s.menuItems)
                 ? s.menuItems
                     .filter((m) => m && m.isAvailable !== false)
                     .slice(0, 6)
-                    .map((m) => `${m.name} (${Number(m.price || 0).toLocaleString('vi-VN')}đ)`)
+                    .map(
+                      (m) =>
+                        `${sanitizeCatalogText(m.name, 70)} (${Number(m.price || 0).toLocaleString('vi-VN')}đ)`
+                    )
                     .join(', ')
                 : '';
               const busyFlag = s.operatingStatus?.isBusy ? ' [Đang bận tạm ngưng]' : '';
-              return `- [${s.name}](/restaurants/${s._id})${busyFlag} | Địa chỉ: ${s.address || 'Chưa cập nhật'} | Đánh giá: ${Number(s.rating || 5).toFixed(1)}★ | Món nổi bật: ${menuPreview || 'Đang cập nhật thực đơn'}`;
+              const ratingLabel = Number(s.rating || 0) > 0 ? `${Number(s.rating).toFixed(1)}★` : 'Mới mở';
+              return `- [${safeStoreName}](/restaurants/${s._id})${busyFlag} | Địa chỉ: ${safeAddress} | Đánh giá: ${ratingLabel} | Món nổi bật: ${menuPreview || 'Đang cập nhật thực đơn'}`;
             })
             .join('\n');
 
@@ -109,10 +134,12 @@ async function buildLiveContextSnapshot() {
         : vouchers
             .map((v) => {
               const scope = v.issuer_type === 'STORE' ? 'Voucher Quán' : 'Voucher Sàn FoodFast';
+              const safeCode = sanitizeCatalogText(v.code, 40).toUpperCase();
+              const safeTitle = sanitizeCatalogText(v.title, 100);
               const minOrder = v.min_order_value
                 ? `đơn từ ${Number(v.min_order_value).toLocaleString('vi-VN')}đ`
                 : 'mọi đơn';
-              return `- Mã \`${v.code}\` (${scope}): ${v.title || ''} (${minOrder})`;
+              return `- Mã \`${safeCode}\` (${scope}): ${safeTitle} (${minOrder})`;
             })
             .join('\n');
 
@@ -191,6 +218,21 @@ exports.chatWithAssistant = async (req, res) => {
       });
     }
 
+    // Lớp bảo vệ trước khi gọi Gemini: chặn Prompt Injection, Jailbreak nhập vai, đánh cắp prompt & chuỗi mã hóa Base64 (0 tốn quota)
+    const injectionCheck = detectPromptInjection(rawMessage);
+    if (injectionCheck.blocked) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          reply: PROMPT_INJECTION_REFUSAL_REPLY,
+          model: 'foodfast-guardrail',
+          provider: 'guardrail',
+          blocked: true,
+          blockReason: injectionCheck.reason
+        }
+      });
+    }
+
     const apiKey = String(process.env.GEMINI_API_KEY || '')
       .trim()
       .replace(/^['"]|['"]$/g, '');
@@ -203,8 +245,7 @@ exports.chatWithAssistant = async (req, res) => {
 
     const knowledge = loadFoodFastKnowledge();
     const liveSnapshot = await buildLiveContextSnapshot();
-    const currentPath =
-      typeof req.body?.currentPath === 'string' ? req.body.currentPath.slice(0, 120) : '/';
+    const currentPath = sanitizeCurrentPath(req.body?.currentPath);
     const systemInstructionText = buildSystemInstruction(knowledge, liveSnapshot, currentPath);
 
     const historyContents = sanitizeHistory(req.body?.history);

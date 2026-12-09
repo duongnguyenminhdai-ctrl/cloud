@@ -31,14 +31,14 @@ const QUICK_ASK_CHIPS = [
  * Parser nội dung markdown nhẹ (link nội bộ, **in đậm**, `mã`) cho câu trả lời Trợ lý FoodFast
  */
 function renderInlineSegments(text, keyPrefix, onNavigate) {
-  const tokenRegex = /(\[[^\]]+\]\(\/[^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`)/g;
+  const tokenRegex = /(\[[^\]]+\]\(\/(?!\/)[^)\s]*\)|\*\*[^*]+\*\*|`[^`]+`)/g;
   const parts = String(text || '').split(tokenRegex);
 
   return parts.map((part, idx) => {
     if (!part) return null;
 
-    // [Label](/path)
-    const linkMatch = part.match(/^\[([^\]]+)\]\((\/[^)\s]+)\)$/);
+    // [Label](/path) — chỉ chấp nhận đường dẫn nội bộ 1 dấu '/', chặn tuyệt đối //evil.com
+    const linkMatch = part.match(/^\[([^\]]+)\]\((\/(?!\/)[^)\s]*)\)$/);
     if (linkMatch) {
       const [, label, toPath] = linkMatch;
       return (

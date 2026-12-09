@@ -359,7 +359,7 @@ router.use('/api/restaurants/roulette', rouletteRoutes);
 // -----------------------------------------------------------------------------
 router.get(
   ['/ai/context', '/restaurants/ai/context', '/api/v1/restaurants/ai/context', '/stores/ai/context', '/api/v1/stores/ai/context'],
-  optionalAuth,
+  verifyInternalService,
   aiAssistantController.getAssistantContext
 );
 router.post(

@@ -752,71 +752,130 @@ const Q=new URLSearchParams(location.search);
 const DIR='meng-to-sketchbook/';
 const PAGES=[
   {
-    file:'tphcm-banh-mi.png',
+    file:'tphcm-banh-mi.webp',
     title:'Bánh Mì Sài Gòn',
     place:'TP. Hồ Chí Minh',
     cityCode:'hcm',
     desc:'<strong>Bánh mì Sài Gòn</strong> là biểu tượng ẩm thực đường phố sống động bậc nhất của <a class="bio-link" href="#sketchbook">TP. Hồ Chí Minh</a>. Lớp vỏ bánh nướng giòn rụm, ruột xốp mềm ôm trọn phần nhân đầy đặn gồm bơ trứng béo ngậy, <a class="bio-link" href="#plates">pâté gan thơm lừng</a>, thịt nguội, chả lụa, xá xíu cùng đồ chua giòn thanh, dưa leo, ngò rí và vài lát ớt đỏ cay nồng — tạo nên bản giao hưởng hương vị mặn, ngọt, béo, chua, cay hài hòa trong từng ổ bánh nóng hổi.'
   },
   {
-    file:'hanoi-bun-thang.png',
+    file:'hanoi-bun-thang.webp',
     title:'Bún Thang',
     place:'Hà Nội',
     cityCode:'hn',
     desc:'<strong>Bún thang Hà Nội</strong> được mệnh danh là đỉnh cao của nghệ thuật ẩm thực tinh tế đất <a class="bio-link" href="#sketchbook">Kinh kỳ Hà Nội</a>. Trên nền sợi bún trắng nhỏ thanh mảnh là gần hai mươi nguyên liệu được thái chỉ đều tăm tắp như một bức tranh ngũ sắc: trứng gà tráng mỏng vàng ươm, lườn gà xé phay, giò lụa hồng nhạt, tôm bông, củ cải khô giòn sần sật và nấm hương, chan cùng <a class="bio-link" href="#plates">nước dùng ninh từ xương gà và tôm he</a> trong vắt, điểm chút mắm tôm và tinh dầu cà cuống thơm dịu.'
   },
   {
-    file:'danang-mi-quang.png',
+    file:'danang-mi-quang.webp',
     title:'Mì Quảng',
     place:'Đà Nẵng',
     cityCode:'dn',
     desc:'<strong>Mì Quảng</strong> là linh hồn ẩm thực mộc mạc mà đậm đà của mảnh đất <a class="bio-link" href="#sketchbook">Đà Nẵng</a> và xứ Quảng miền Trung. Sợi mì làm từ bột gạo xay mịn tráng mỏng, nhuộm sắc vàng nghệ óng ả, xếp dưới lớp tôm thịt rim đỏ au, trứng cút béo bùi, chan xâm xấp thứ <a class="bio-link" href="#plates">nước nhân sánh đậm</a> hầm từ xương heo. Món ăn tròn vị khi thưởng thức cùng bánh tráng mè nướng giòn tan, đậu phộng rang bùi thơm và đĩa rau sống chín vị tươi mát.'
   },
   {
-    file:'haiphong-banh-da-cua.png',
+    file:'haiphong-banh-da-cua.webp',
     title:'Bánh Đa Cua',
     place:'Hải Phòng',
     cityCode:'hp',
     desc:'<strong>Bánh đa cua Hải Phòng</strong> mang trọn vẹn hương vị phóng khoáng, đậm đà của <a class="bio-link" href="#sketchbook">thành phố Cảng Hải Phòng</a>. Sợi bánh đa đỏ nâu dẻo dai đặc trưng hòa quyện trong bát nước dùng riêu cua đồng ngọt thanh, béo ngậy gạch cua chưng hành phi thơm nức, bày biện đầy ắp <a class="bio-link" href="#plates">chả lá lốt, chả cá, tôm tươi, bề bề</a> cùng rau muống và rau rút xanh mướt giòn ngọt.'
   },
   {
-    file:'cantho-banh-tet.png',
+    file:'cantho-banh-tet.webp',
     title:'Bánh Tét Lá Cẩm',
     place:'Cần Thơ',
     cityCode:'ct',
     desc:'<strong>Bánh tét lá cẩm</strong> là niềm tự hào ẩm thực trứ danh của vùng sông nước <a class="bio-link" href="#sketchbook">Tây Đô Cần Thơ</a>. Hạt nếp dẻo thơm được nấu cùng nước lá cẩm tươi tạo nên sắc tím biếc tự nhiên đầy cuốn hút, kết hợp cùng nước cốt dừa béo ngậy, bao bọc lấy phần nhân <a class="bio-link" href="#plates">đậu xanh bùi mịn, thịt ba rọi tẩm ướp và lòng đỏ trứng muối</a> mặn mà đỏ cam như vầng trăng tròn phương Nam.'
   },
   {
-    file:'hue-bun-bo-hue.png',
+    file:'hue-bun-bo-hue.webp',
     title:'Bún Bò Huế',
     place:'Huế',
     cityCode:'hue',
     desc:'<strong>Bún bò Huế</strong> kết tinh chiều sâu văn hóa ẩm thực cố đô <a class="bio-link" href="#sketchbook">Huế</a> với hương vị nồng nàn khó quên. Nước dùng được ninh kỹ từ xương bò, giò heo cùng sả cây thơm lừng, điểm xuyết vị mặn dịu độc đáo của <a class="bio-link" href="#plates">mắm ruốc Huế và màu điều sa tế ớt</a> đỏ cam rực rỡ, ăn kèm bắp bò thái lát, chả cua viên, tiết luộc mềm mọng và đĩa hoa chuối bào thanh mát.'
   },
   {
-    file:'bacninh-banh-phu-the.png',
+    file:'bacninh-banh-phu-the.webp',
     title:'Bánh Phu Thê',
     place:'Bắc Ninh',
     cityCode:'bacninh',
     desc:'<strong>Bánh phu thê Đình Bảng</strong> là thức quà truyền thống mang đậm duyên tình quan họ của vùng đất cổ <a class="bio-link" href="#sketchbook">Bắc Ninh</a>. Chiếc bánh vuông vức gói trong lớp lá dong xanh mướt, buộc lạt hồng duyên dáng; bên trong là lớp vỏ bột nếp cái hoa vàng trong veo, dẻo giòn sần sật sợi đu đủ, nhuộm sắc vàng ươm từ quả dành dành, ôm trọn phần nhân <a class="bio-link" href="#plates">đậu xanh đãi vỏ sên đường, dừa nạo và hạt sen</a> ngọt thanh tao nhã.'
   },
   {
-    file:'quangninh-cha-muc.png',
+    file:'quangninh-cha-muc.webp',
     title:'Chả Mực Hạ Long',
     place:'Quảng Ninh',
     cityCode:'quangninh',
     desc:'<strong>Chả mực Hạ Long</strong> là tinh hoa ẩm thực biển của vùng vịnh di sản <a class="bio-link" href="#sketchbook">Quảng Ninh</a>. Được chế biến từ những con mực nang tươi sống đánh bắt tại vùng biển Hạ Long, thịt mực dày mình được <a class="bio-link" href="#plates">giã tay hoàn toàn trong cối đá</a> để giữ trọn độ giòn sần sật tự nhiên, nặn thành từng miếng tròn rồi chiên ngập dầu đến khi vàng ruộm, dậy mùi thơm quyến rũ, chấm cùng tương ớt cay nồng hoặc nước mắm cốt nguyên chất.'
   },
   {
-    file:'dongnai-goi-buoi.png',
+    file:'dongnai-goi-buoi.webp',
     title:'Gỏi Bưởi Tân Triều',
     place:'Đồng Nai',
     cityCode:'dongnai',
     desc:'<strong>Gỏi bưởi Tân Triều</strong> là món đặc sản thanh tao nức tiếng của cù lao Tân Triều bên dòng sông Đồng Nai, tỉnh <a class="bio-link" href="#sketchbook">Đồng Nai</a>. Những múi bưởi đường lá cam mọng nước, ngọt thanh và không hề đắng được tách khéo léo, trộn đều cùng <a class="bio-link" href="#plates">tôm sông luộc đỏ tươi, thịt ba chỉ thái mỏng</a>, hành phi, đậu phộng rang, rau răm và nước mắm chua ngọt đậm đà, bày biện tinh tế ngay trong chiếc thố tạo hình từ vỏ bưởi xanh tươi.'
   }
 ];
-PAGES.forEach(p=>p.url=DIR+p.file);
+PAGES.forEach(p=>{
+  p.url=DIR+p.file;
+  p.fallbackUrl=DIR+p.file.replace(/\.webp$/i,'.png');
+});
 const M=PAGES.length, LAND=0;
+
+// Giữ toàn bộ ảnh đã giải mã trong RAM dưới dạng Blob URL để lật trang 3D luôn 0ms (không bao giờ tải lại mạng / nháy đen)
+const pageReadyUrls=PAGES.map(p=>p.url);
+const preloadedImages=new Array(M).fill(null);
+const pageLoadPromises=new Array(M).fill(null);
+const activeBlobUrls=[];
+
+function getPageSrc(i){
+  return pageReadyUrls[i]||PAGES[i].url;
+}
+
+function loadPageIntoRam(i){
+  if(pageLoadPromises[i])return pageLoadPromises[i];
+  const p=PAGES[i];
+  pageLoadPromises[i]=(async()=>{
+    const fetchAsBlobUrl=async(srcUrl)=>{
+      const resp=await fetch(srcUrl,{cache:'force-cache'});
+      if(!resp.ok)throw new Error('HTTP '+resp.status);
+      const blob=await resp.blob();
+      const bUrl=URL.createObjectURL(blob);
+      activeBlobUrls.push(bUrl);
+      return bUrl;
+    };
+    let activeUrl=p.url;
+    try{
+      activeUrl=await fetchAsBlobUrl(p.url);
+    }catch(_){
+      try{activeUrl=await fetchAsBlobUrl(p.fallbackUrl);}catch(__){activeUrl=p.url;}
+    }
+    const im=new Image();
+    im.decoding='sync';
+    im.src=activeUrl;
+    try{
+      if(im.decode)await im.decode();
+      else await new Promise(r=>{im.onload=im.onerror=r;});
+    }catch(_){
+      if(activeUrl!==p.fallbackUrl){
+        activeUrl=p.fallbackUrl;
+        im.src=activeUrl;
+        try{
+          if(im.decode)await im.decode();
+          else await new Promise(r=>{im.onload=im.onerror=r;});
+        }catch(__){}
+      }
+    }
+    pageReadyUrls[i]=activeUrl;
+    preloadedImages[i]=im;
+    return activeUrl;
+  })();
+  return pageLoadPromises[i];
+}
+addEventListener('pagehide',()=>{
+  while(activeBlobUrls.length){
+    try{URL.revokeObjectURL(activeBlobUrls.pop());}catch(_){}
+  }
+});
 
 const wrap=document.getElementById('sbWrap');
 const stage=document.getElementById('sbStage');
@@ -836,7 +895,8 @@ let strips=[];         /* the chain, kept for per-frame lighting       */
 function el(t,c){const e=document.createElement(t);if(c)e.className=c;return e}
 function imgEl(i,side){
   const im=new Image();im.className='sb-half-img '+side;
-  im.draggable=false;im.alt='';im.src=PAGES[i].url;return im;
+  im.decoding='sync';
+  im.draggable=false;im.alt='';im.src=getPageSrc(i);return im;
 }
 
 function halfEl(pos,i){
@@ -865,8 +925,8 @@ function buildCurl(dir,from,to){
       e.style.backgroundImage='url('+url+')';
       e.style.backgroundPositionX=px;
     };
-    dress(f,PAGES[from].url, dir==='next'?A:B);
-    dress(b,PAGES[to].url,   dir==='next'?B:A);
+    dress(f,getPageSrc(from), dir==='next'?A:B);
+    dress(b,getPageSrc(to),   dir==='next'?B:A);
     f.appendChild(el('div','sh'));f.appendChild(el('div','gl'));
     b.appendChild(el('div','sh'));b.appendChild(el('div','gl'));
     s.appendChild(f);s.appendChild(b);
@@ -898,7 +958,7 @@ function paint(){
   book.textContent='';
   if(!turn){
     const f=el('div','sb-full');
-    const im=new Image();im.src=PAGES[idx].url;im.alt=PAGES[idx].title;
+    const im=new Image();im.decoding='sync';im.src=getPageSrc(idx);im.alt=PAGES[idx].title;
     im.draggable=false;
     f.appendChild(im);book.appendChild(f);
     sb3d.style.setProperty('--shade','0');
@@ -1332,10 +1392,10 @@ function startIntro(targetLand){
   }
   idx=Q.has('shot')?(parseInt(Q.get('shot'),10)||0)%M:0;
   paint();applyView();
-  await Promise.all(PAGES.map(p=>{
-    const im=new Image();im.src=p.url;
-    return im.decode?im.decode().catch(()=>{}):new Promise(r=>{im.onload=im.onerror=r});
-  }));
+  // Ưu tiên nạp trang hiện tại vào RAM trước rồi tải song song 8 trang còn lại (~1,7 MB WebP)
+  await loadPageIntoRam(idx);
+  if(!turn)paint();
+  await Promise.all(PAGES.map((_,i)=>loadPageIntoRam(i)));
   if(document.fonts&&document.fonts.ready)await document.fonts.ready.catch(()=>{});
   layout();syncZoom();restLoupe();
   document.body.dataset.ready='1';

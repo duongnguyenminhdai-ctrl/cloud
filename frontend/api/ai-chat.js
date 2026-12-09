@@ -1,5 +1,9 @@
 import {
   DEFAULT_FOODFAST_KNOWLEDGE,
+  PROMPT_INJECTION_REFUSAL_REPLY,
+  detectPromptInjection,
+  sanitizeCurrentPath,
+  sanitizeCatalogText,
   sanitizeHistory,
   buildSystemInstruction,
   executeGeminiChat,
@@ -36,15 +40,21 @@ function buildSnapshotFromLists(stores = [], vouchers = []) {
       ? 'Hiện chưa có quán nào đang mở cửa.'
       : openStores
           .map((s) => {
+            const safeStoreName = sanitizeCatalogText(s.name, 90) || 'Quán ăn FoodFast';
+            const safeAddress = sanitizeCatalogText(s.address, 120) || 'Chưa cập nhật';
             const menuPreview = Array.isArray(s.menuItems)
               ? s.menuItems
                   .filter((m) => m && m.isAvailable !== false)
                   .slice(0, 6)
-                  .map((m) => `${m.name} (${Number(m.price || 0).toLocaleString('vi-VN')}đ)`)
+                  .map(
+                    (m) =>
+                      `${sanitizeCatalogText(m.name, 70)} (${Number(m.price || 0).toLocaleString('vi-VN')}đ)`
+                  )
                   .join(', ')
               : '';
             const busyFlag = s.operatingStatus?.isBusy ? ' [Đang bận tạm ngưng]' : '';
-            return `- [${s.name}](/restaurants/${s._id})${busyFlag} | Địa chỉ: ${s.address || 'Chưa cập nhật'} | Đánh giá: ${Number(s.rating || 5).toFixed(1)}★ | Món nổi bật: ${menuPreview || 'Đang cập nhật thực đơn'}`;
+            const ratingLabel = Number(s.rating || 0) > 0 ? `${Number(s.rating).toFixed(1)}★` : 'Mới mở';
+            return `- [${safeStoreName}](/restaurants/${s._id})${busyFlag} | Địa chỉ: ${safeAddress} | Đánh giá: ${ratingLabel} | Món nổi bật: ${menuPreview || 'Đang cập nhật thực đơn'}`;
           })
           .join('\n');
 
@@ -55,10 +65,12 @@ function buildSnapshotFromLists(stores = [], vouchers = []) {
       : activeVouchers
           .map((v) => {
             const scope = v.issuer_type === 'STORE' ? 'Voucher Quán' : 'Voucher Sàn FoodFast';
+            const safeCode = sanitizeCatalogText(v.code, 40).toUpperCase();
+            const safeTitle = sanitizeCatalogText(v.title, 100);
             const minOrder = v.min_order_value
               ? `đơn từ ${Number(v.min_order_value).toLocaleString('vi-VN')}đ`
               : 'mọi đơn';
-            return `- Mã \`${v.code}\` (${scope}): ${v.title || ''} (${minOrder})`;
+            return `- Mã \`${safeCode}\` (${scope}): ${safeTitle} (${minOrder})`;
           })
           .join('\n');
 
@@ -71,7 +83,13 @@ async function loadGroundingContext(backendUrl) {
   }
 
   try {
-    const { resp, data } = await fetchJsonWithTimeout(`${backendUrl}/api/v1/restaurants/ai/context`, {}, 6000);
+    const internalSecret = String(process.env.INTERNAL_SERVICE_SECRET || process.env.JWT_SECRET || '').trim();
+    const ctxHeaders = internalSecret ? { 'x-internal-service-key': internalSecret } : {};
+    const { resp, data } = await fetchJsonWithTimeout(
+      `${backendUrl}/api/v1/restaurants/ai/context`,
+      { headers: ctxHeaders },
+      6000
+    );
     if (resp.ok && data?.success && data?.data?.knowledge) {
       cachedContext = data.data;
       cachedContextAt = Date.now();
@@ -133,6 +151,20 @@ export default async function handler(req, res) {
     });
   }
 
+  const injectionCheck = detectPromptInjection(rawMessage);
+  if (injectionCheck.blocked) {
+    return res.status(200).json({
+      success: true,
+      data: {
+        reply: PROMPT_INJECTION_REFUSAL_REPLY,
+        model: 'foodfast-guardrail',
+        provider: 'guardrail',
+        blocked: true,
+        blockReason: injectionCheck.reason
+      }
+    });
+  }
+
   // Nếu Vercel chưa cấu hình GEMINI_API_KEY -> chuyển tiếp về Render backend
   if (!apiKey) {
     try {
@@ -170,7 +202,7 @@ export default async function handler(req, res) {
   // Thực thi trực tiếp từ vùng Mỹ (iad1) với ngữ cảnh quán/voucher thật từ Render
   try {
     const context = await loadGroundingContext(backendUrl);
-    const currentPath = typeof body.currentPath === 'string' ? body.currentPath.slice(0, 120) : '/';
+    const currentPath = sanitizeCurrentPath(body.currentPath);
     const systemInstructionText = buildSystemInstruction(
       context.knowledge,
       context.liveSnapshot,
