@@ -46,7 +46,7 @@ function getRestaurantInternalUrl() {
   return (
     process.env.RESTAURANT_SERVICE_URL ||
     (process.env.NODE_ENV === 'production'
-      ? 'https://food-delivery-restaurant-service-cdna.onrender.com'
+      ? 'http://restaurant-service:3001'
       : 'http://localhost:3001')
   ).replace(/\/+$/, '');
 }

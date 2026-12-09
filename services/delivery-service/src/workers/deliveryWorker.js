@@ -372,7 +372,7 @@ async function triggerAutoSimulationForPendingDeliveries() {
       const orderUrl = String(
         process.env.ORDER_SERVICE_URL ||
           (process.env.NODE_ENV === 'production'
-            ? 'https://food-delivery-order-service-4yzg.onrender.com'
+            ? 'http://order-service:3002'
             : 'http://localhost:3002')
       ).replace(/\/+$/, '');
       const internalKey = String(

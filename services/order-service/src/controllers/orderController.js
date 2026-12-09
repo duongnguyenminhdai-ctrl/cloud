@@ -22,7 +22,7 @@ function getRestaurantServiceUrl() {
   return normalizeServiceBaseUrl(
     process.env.RESTAURANT_SERVICE_URL,
     process.env.NODE_ENV === 'production'
-      ? 'https://food-delivery-restaurant-service-cdna.onrender.com'
+      ? 'http://restaurant-service:3001'
       : 'http://localhost:3001'
   );
 }
@@ -31,7 +31,7 @@ function getAuthServiceUrl() {
   return normalizeServiceBaseUrl(
     process.env.AUTH_SERVICE_URL,
     process.env.NODE_ENV === 'production'
-      ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+      ? 'http://auth-service:3005'
       : 'http://localhost:3005'
   );
 }

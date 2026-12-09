@@ -31,6 +31,15 @@ import PromotionPopupModal from '../components/PromotionPopupModal';
 import Pagination from '../components/Pagination';
 import { subscribeRealtimeStream } from '../utils/realtimeSync';
 import { evaluateStoreStatus } from '../utils/storeHours';
+import {
+  FOODFAST_CATEGORIES,
+  FOODFAST_TOP_CATEGORIES,
+  FOODFAST_TO_TOP_CAT_MAP,
+  TOP_CAT_TO_FOODFAST_MAP,
+  matchCategory,
+  matchTopCategory,
+  matchesSearchKeyword
+} from '../utils/storeFiltering';
 
 // Danh sách quán ăn mẫu chuẩn FoodFast (Bao phủ đầy đủ 100% các danh mục món ăn)
 const DEFAULT_FOODFAST_STORES = [
@@ -329,146 +338,6 @@ const getPromoTag = (store) => {
   if ((store.rating || 0) >= 4.7) return 'Giảm món';
   return 'Mã giảm 20%';
 };
-
-// Các danh mục món ăn chuẩn phong cách FoodFast (Image 1)
-const FOODFAST_CATEGORIES = [
-  { id: 'All', label: 'Tất cả' },
-  { id: 'Cơm hộp', label: 'Cơm' },
-  { id: 'Mì phở', label: 'Bún Mì Phở' },
-  { id: 'Đồ uống', label: 'Trà Sữa & Đồ uống' },
-  { id: 'Pizza', label: 'Pizza' },
-  { id: 'Burger', label: 'Burger' },
-  { id: 'Fast Food', label: 'Fast Food' },
-  { id: 'Gà rán', label: 'Gà Rán' },
-  { id: 'Bánh mì', label: 'Bánh Mì' },
-  { id: 'BBQ Nướng', label: 'BBQ Nướng' },
-  { id: 'Món lẩu', label: 'Món lẩu' },
-  { id: 'Sushi', label: 'Sushi' },
-  { id: 'Đồ chay', label: 'Đồ chay' },
-  { id: 'Tráng miệng', label: 'Tráng miệng' }
-];
-
-// Bản đồ từ khóa tiếng Việt phong phú để lọc danh mục chuẩn xác ngữ nghĩa
-const CATEGORY_KEYWORDS_MAP = {
-  'Đồ uống': [
-    'trà sữa', 'cà phê', 'cafe', 'coffee', 'trà', 'nước', 'sinh tố',
-    'juice', 'sữa chua', 'sữa', 'chè', 'đồ uống', 'boba', 'drink',
-    'beverage', 'nước ép', 'macchiato', 'đá xay', 'thức uống', 'topping',
-    'coca', 'pepsi', 'chè thái', 'dfood', 'sunday'
-  ],
-  'Đồ ăn': [
-    'cơm', 'bún', 'phở', 'mì', 'gà rán', 'burger', 'xôi', 'sushi',
-    'pizza', 'bánh mì', 'lẩu', 'nướng', 'bbq', 'bít tết', 'chay',
-    'món ăn', 'cơm hộp', 'thịt', 'hải sản', 'gà', 'bò', 'heo', 'vịt', 'ăn vặt',
-    'bánh canh', 'hủ tiếu', 'nem', 'chả'
-  ],
-  'Đồ chay': [
-    'chay', 'thanh tịnh', 'bồ đề', 'rau củ', 'nấm', 'đậu hũ',
-    'vegetarian', 'vegan', 'chay âu', 'chay việt', 'cơm chay', 'hủ tiếu chay', 'lẩu nấm'
-  ],
-  'Bánh kem': [
-    'bánh kem', 'bánh sinh nhật', 'cake', 'bakery', 'cupcake',
-    'bánh ngọt', 'tiramisu', 'mousse', 'bánh bông lan', 'bánh mỳ ngọt', 'sweet'
-  ],
-  'Tráng miệng': [
-    'chè', 'kem', 'tráng miệng', 'dessert', 'flan', 'tàu hũ',
-    'bingsu', 'sữa chua', 'pudding', 'sâm bổ lượng', 'thạch', 'khúc bạch'
-  ],
-  'Pizza': [
-    'pizza'
-  ],
-  'Burger': [
-    'burger', 'hamburger', 'cheeseburger', 'mcdonald'
-  ],
-  'Fast Food': [
-    'fastfood', 'fast food', 'khoai tây chiên', 'khoai tây', 'gà rán burger', 'burger', 'pizza'
-  ],
-  'Gà rán': [
-    'gà rán', 'gà giòn', 'kfc', 'jollibee', 'lotteria', 'cánh gà', 'đùi gà rán'
-  ],
-  'Bánh mì': [
-    'bánh mì', 'sandwich', 'bánh mỳ', 'subway'
-  ],
-  'BBQ Nướng': [
-    'nướng', 'bbq', 'thịt nướng', 'sườn nướng', 'bò nướng', 'k-pub'
-  ],
-  'Món lẩu': [
-    'lẩu', 'hotpot', 'tokbokki', 'lẩu thái', 'lẩu bò', 'lẩu gà', 'haidilao', 'manwah'
-  ],
-  'Sushi': [
-    'sushi', 'sashimi', 'nhật', 'japan', 'hokkaido', 'tokyo',
-    'maki', 'nigiri', 'cá hồi', 'udon', 'tempura'
-  ],
-  'Mì phở': [
-    'mì', 'phở', 'bún', 'hủ tiếu', 'miến', 'bánh canh', 'ramen',
-    'noodle', 'bún bò', 'phở bò', 'bún chả', 'mì quảng', 'hủ tíu', 'bún riêu'
-  ],
-  'Cơm hộp': [
-    'cơm', 'cơm tấm', 'cơm niêu', 'cơm gà', 'xôi', 'bento',
-    'rice', 'cơm sườn', 'cơm văn phòng', 'cơm thố'
-  ]
-};
-
-// Bản đồ đồng bộ 2 chiều giữa FoodFast Category Pills và FoodFast 20 Icons Grid
-const FOODFAST_TO_TOP_CAT_MAP = {
-  'All': 'all',
-  'Đồ uống': 'milk_tea',
-  'Đồ chay': 'veg',
-  'Cơm hộp': 'rice',
-  'Mì phở': 'bun_pho',
-  'Pizza': 'pizza',
-  'Burger': 'burger',
-  'Fast Food': 'fastfood',
-  'Gà rán': 'fried_chicken',
-  'Bánh mì': 'sandwich',
-  'BBQ Nướng': 'bbq',
-  'Món lẩu': 'bbq',
-  'Đồ ăn': 'all',
-  'Sushi': 'all',
-  'Bánh kem': 'all',
-  'Tráng miệng': 'all'
-};
-
-const TOP_CAT_TO_FOODFAST_MAP = {
-  'all': 'All',
-  'milk_tea': 'Đồ uống',
-  'veg': 'Đồ chay',
-  'rice': 'Cơm hộp',
-  'bun_pho': 'Mì phở',
-  'burger': 'Burger',
-  'pizza': 'Pizza',
-  'fastfood': 'Fast Food',
-  'fried_chicken': 'Gà rán',
-  'sandwich': 'Bánh mì',
-  'bbq': 'BBQ Nướng',
-  'korean': 'Đồ ăn',
-  'steak': 'Đồ ăn',
-  'healthy': 'Đồ chay'
-};
-
-// 20 Danh mục đặc trưng chuẩn FoodFast (Kèm Icon 3D trực quan)
-const FOODFAST_TOP_CATEGORIES = [
-  { id: 'all', name: 'Tất cả', icon: '/icons/nice-shop.png', keyword: '' },
-  { id: 'deal', name: 'Hot Deal', icon: '/icons/flash-deals.png', keyword: 'giảm|deal|khuyến mãi' },
-  { id: 'rice', name: 'Cơm Trưa', icon: '/icons/rice.png', keyword: 'cơm' },
-  { id: 'bun_pho', name: 'Bún Mì Phở', icon: '/icons/bun-pho.png', keyword: 'bún|phở|mì|hủ tiếu' },
-  { id: 'milk_tea', name: 'Trà Sữa', icon: '/icons/sweet-food.png', keyword: 'trà sữa|chè|nước ngọt|trà|cà phê|đồ uống' },
-  { id: 'fastfood', name: 'Fast Food', icon: '/icons/fastfood.png', keyword: 'burger|gà rán|fast food|khoai tây' },
-  { id: 'bbq', name: 'BBQ Nướng', icon: '/icons/bbq.png', keyword: 'nướng|bbq|thịt nướng' },
-  { id: 'pizza', name: 'Pizza', icon: '/icons/Pizza.png', keyword: 'pizza' },
-  { id: 'burger', name: 'Burger', icon: '/icons/burger.png', keyword: 'burger|hamburger' },
-  { id: 'fried_chicken', name: 'Gà Rán', icon: '/icons/fried-chicken.png', keyword: 'gà rán|gà giòn|kfc|jollibee|lotteria' },
-  { id: 'korean', name: 'Món Hàn', icon: '/icons/korean-food.png', keyword: 'hàn|kimchi|tokbokki|kimbap' },
-  { id: 'steak', name: 'Bít Tết', icon: '/icons/Steak.png', keyword: 'bít tết|steak|bò né' },
-  { id: 'healthy', name: 'Sống Khỏe', icon: '/icons/salad.png', keyword: 'salad|healthy|eat clean' },
-  { id: 'points', name: 'Tích Điểm', icon: '/icons/points.png', keyword: '' },
-  { id: 'freeship', name: 'Freeship 0Đ', icon: '/icons/moi-moi.png', keyword: '' },
-  { id: 'deal_0d', name: 'Deal 0Đ', icon: '/icons/tomato.png', keyword: '' },
-  { id: 'afternoon', name: 'Ăn Chiều', icon: '/icons/chowmein.png', keyword: 'ăn vặt|bánh tráng|xiên que' },
-  { id: 'sandwich', name: 'Bánh Mì', icon: '/icons/Sub-sandiwch.png', keyword: 'bánh mì|sandwich' },
-  { id: 'veg', name: 'Món Chay', icon: '/icons/vegetable.png', keyword: 'chay' },
-  { id: 'combos', name: 'Combo Hot', icon: '/icons/elipse.png', keyword: 'combo' }
-];
 
 // Chuẩn hóa tên Quận/Huyện để so sánh chính xác ("TP. Thủ Đức" và "Thành phố Thủ Đức" đều thành "thủ đức")
 function normalizeDistrictName(str) {
@@ -789,50 +658,6 @@ export default function Home() {
     return list;
   }, [selectedCity?.code, storeList]);
 
-  // Helper kiểm tra xem quán ăn có phù hợp với danh mục FoodFast hay không (Quét từ khóa tiếng Việt thông minh)
-  const matchCategory = (res, categoryId) => {
-    if (!categoryId || categoryId === 'All') return true;
-    const keywords = CATEGORY_KEYWORDS_MAP[categoryId];
-    if (!keywords || keywords.length === 0) return true;
-
-    // Tổng hợp toàn bộ thông tin nhận diện của quán ăn: tên, món đặc trưng, ẩm thực, mô tả, các món trong thực đơn
-    const textPool = [
-      res.name || '',
-      res.specialtyDish || '',
-      res.district || '',
-      res.address || '',
-      ...(res.cuisineTypes || []),
-      ...(res.serviceTypes || []),
-      ...(res.menuItems || []).map((m) => m.name || ''),
-      ...(res.menuItems || []).map((m) => m.description || '')
-    ]
-      .join(' ')
-      .toLowerCase();
-
-    return keywords.some((kw) => textPool.includes(kw.toLowerCase()));
-  };
-
-  // Helper kiểm tra xem quán ăn có phù hợp với danh mục FoodFast (20 Icon) hay không
-  const matchTopCategory = (res, topCatId) => {
-    if (!topCatId || topCatId === 'all') return true;
-    const topCat = FOODFAST_TOP_CATEGORIES.find((c) => c.id === topCatId);
-    if (!topCat || !topCat.keyword) return true;
-
-    const regex = new RegExp(topCat.keyword, 'i');
-    const textPool = [
-      res.name || '',
-      res.specialtyDish || '',
-      res.district || '',
-      res.address || '',
-      ...(res.cuisineTypes || []),
-      ...(res.serviceTypes || []),
-      ...(res.menuItems || []).map((m) => m.name || ''),
-      ...(res.menuItems || []).map((m) => m.description || '')
-    ].join(' ');
-
-    return regex.test(textPool);
-  };
-
   // Hàm cuộn mượt xuống thẳng danh sách quán ăn khi tìm kiếm hoặc chọn danh mục
   const scrollToRestaurants = (behavior = 'smooth') => {
     setTimeout(() => {
@@ -889,26 +714,20 @@ export default function Home() {
 
   // Lọc và sắp xếp quán ăn theo Tab (Gần tôi / Bán chạy / Đánh giá) và Quận/Huyện
   const displayedRestaurants = useMemo(() => {
+    const filterContext = { activeVouchers: systemVouchers };
     let list = storeList.filter((res) => {
-      // 1. Tìm kiếm theo từ khóa (tên quán, địa chỉ, món đặc trưng, thực đơn)
-      if (searchKeyword.trim()) {
-        const q = searchKeyword.toLowerCase();
-        const matchName = res.name?.toLowerCase().includes(q);
-        const matchAddr = res.address?.toLowerCase().includes(q);
-        const matchDish = res.specialtyDish?.toLowerCase().includes(q);
-        const matchItems = res.menuItems?.some((item) => item.name?.toLowerCase().includes(q));
-        if (!matchName && !matchAddr && !matchDish && !matchItems) {
-          return false;
-        }
+      // 1. Tìm kiếm theo từ khóa (tên quán, địa chỉ, các món đang mở bán trong thực đơn)
+      if (searchKeyword.trim() && !matchesSearchKeyword(res, searchKeyword)) {
+        return false;
       }
 
-      // 2. Lọc theo danh mục đã chọn (Ưu tiên lọc chuẩn xác theo Icon đang chọn từ 20 Top Categories)
+      // 2. Lọc theo danh mục đã chọn (dựa trên món ăn thực tế đang có trong quán)
       if (selectedTopCatId !== 'all') {
-        if (!matchTopCategory(res, selectedTopCatId)) {
+        if (!matchTopCategory(res, selectedTopCatId, filterContext)) {
           return false;
         }
       } else if (selectedCategory !== 'All') {
-        if (!matchCategory(res, selectedCategory)) {
+        if (!matchCategory(res, selectedCategory, filterContext)) {
           return false;
         }
       }
@@ -942,7 +761,7 @@ export default function Home() {
     }
 
     return list;
-  }, [storeList, searchKeyword, selectedCategory, selectedTopCatId, selectedDistrict, activeTab, likedStoreIds, userCoord, selectedCity]);
+  }, [storeList, systemVouchers, searchKeyword, selectedCategory, selectedTopCatId, selectedDistrict, activeTab, likedStoreIds, userCoord, selectedCity]);
 
   // Tự động chuyển về trang 1 khi thay đổi từ khóa, danh mục, quận huyện hoặc tab
   useEffect(() => {
@@ -1523,6 +1342,7 @@ export default function Home() {
                 onClick={() => {
                   setSearchKeyword('');
                   setSelectedCategory('All');
+                  setSelectedTopCatId('all');
                   setSelectedDistrict('ALL');
                   setActiveTab('near');
                 }}

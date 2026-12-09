@@ -10,7 +10,7 @@ function getAuthServiceUrl() {
   return String(
     process.env.AUTH_SERVICE_URL ||
       (process.env.NODE_ENV === 'production'
-        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        ? 'http://auth-service:3005'
         : 'http://localhost:3005')
   ).replace(/\/+$/, '');
 }

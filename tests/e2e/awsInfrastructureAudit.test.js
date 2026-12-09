@@ -95,11 +95,41 @@ describe('AWS CloudFormation, Nginx Security Headers & CD Drift Prevention Audit
     expect(nginxConf).toContain('Permissions-Policy "camera=(), microphone=()"');
   });
 
-  test('.github/workflows/deploy-aws.yml đồng bộ trực tiếp Environment/Secrets từ aws/02-ecs-services.yaml để chống drift cấu hình ECS', () => {
+  test('.github/workflows/deploy-aws.yml đồng bộ trực tiếp Environment/Secrets từ aws/02-ecs-services.yaml để chống drift cấu hình ECS và truyền optional VITE_FIREBASE_*', () => {
     const workflow = readRepoFile('.github/workflows/deploy-aws.yml');
     expect(workflow).toContain('aws/02-ecs-services.yaml');
     expect(workflow).toContain('aws cloudformation describe-stacks');
     expect(workflow).toContain('td["containerDefinitions"][0]["environment"]');
     expect(workflow).toContain('td["containerDefinitions"][0]["secrets"]');
+    expect(workflow).toContain('VITE_FIREBASE_API_KEY');
+    expect(workflow).toContain('--build-arg');
+  });
+
+  test('Cả 5 backend microservices không còn fallback production cứng tới *.onrender.com mà dùng DNS nội bộ ECS/Docker', () => {
+    const services = ['auth-service', 'restaurant-service', 'order-service', 'payment-service', 'delivery-service'];
+    const walk = (dir) => {
+      let files = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== 'node_modules') files = files.concat(walk(full));
+        } else if (entry.name.endsWith('.js')) {
+          files.push(full);
+        }
+      }
+      return files;
+    };
+
+    const hits = [];
+    for (const svc of services) {
+      const srcDir = path.join(ROOT, 'services', svc, 'src');
+      for (const file of walk(srcDir)) {
+        const content = fs.readFileSync(file, 'utf8');
+        if (/onrender\.com/i.test(content)) {
+          hits.push(path.relative(ROOT, file));
+        }
+      }
+    }
+    expect(hits).toEqual([]);
   });
 });

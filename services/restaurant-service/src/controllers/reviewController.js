@@ -12,7 +12,7 @@ function getAuthServiceUrl() {
   return String(
     process.env.AUTH_SERVICE_URL ||
       (process.env.NODE_ENV === 'production'
-        ? 'https://food-delivery-auth-service-mcmn.onrender.com'
+        ? 'http://auth-service:3005'
         : 'http://localhost:3005')
   ).replace(/\/+$/, '');
 }
@@ -21,7 +21,7 @@ function getOrderServiceUrl() {
   return String(
     process.env.ORDER_SERVICE_URL ||
       (process.env.NODE_ENV === 'production'
-        ? 'https://food-delivery-order-service-4yzg.onrender.com'
+        ? 'http://order-service:3002'
         : 'http://localhost:3002')
   ).replace(/\/+$/, '');
 }
