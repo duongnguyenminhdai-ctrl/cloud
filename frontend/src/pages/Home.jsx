@@ -71,7 +71,7 @@ const DEFAULT_FOODFAST_STORES = [
   {
     _id: 'store_sundaybasic',
     name: 'Trà Sữa Sunday Basic - 3 Tháng 2',
-    image: 'https://images.unsplash.com/photo-1558857563-b37cf5288219?auto=format&fit=crop&w=400&q=80',
+    image: 'https://images.unsplash.com/photo-1525803377221-4f6ccdaa5133?auto=format&fit=crop&w=400&q=80',
     district: 'Quận 10',
     address: 'Đường 3 Tháng 2, Quận 10, TP. Hồ Chí Minh',
     rating: 4.9,
@@ -278,7 +278,7 @@ const DEFAULT_FOODFAST_STORES = [
   {
     _id: 'store_dfood',
     name: 'DFOOD - Chè Thái & Trà Sữa - Thủ Đức',
-    image: 'https://images.unsplash.com/photo-1558857563-b37cf5288219?auto=format&fit=crop&w=400&q=80',
+    image: 'https://images.unsplash.com/photo-1525803377221-4f6ccdaa5133?auto=format&fit=crop&w=400&q=80',
     district: 'TP. Thủ Đức',
     address: 'Số 2 Đường Đỗ Xuân Hợp, Phường Phú Hữu, Thành phố Thủ Đức, TP. Hồ Chí Minh',
     rating: 5.0,

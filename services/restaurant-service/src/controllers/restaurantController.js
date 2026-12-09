@@ -339,10 +339,11 @@ exports.getAllRestaurants = async (req, res) => {
 exports.getRestaurantById = async (req, res) => {
   try {
     const { id } = req.params;
+    const bypassCache = req.query.refresh === 'true';
     const CACHE_KEY = `menu:${id}`;
 
-    // 2.1 Kiểm tra Cache trong Redis
-    const cachedRestaurant = await getCache(CACHE_KEY);
+    // 2.1 Kiểm tra Cache trong Redis (cho phép bỏ qua khi có ?refresh=true)
+    const cachedRestaurant = bypassCache ? null : await getCache(CACHE_KEY);
     if (cachedRestaurant) {
       console.log(`[restaurantController] ⚡ [Cache Hit] Lấy chi tiết quán & menu [${id}] từ Redis`);
       return res.status(200).json({

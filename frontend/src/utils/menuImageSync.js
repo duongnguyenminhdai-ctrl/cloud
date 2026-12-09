@@ -32,8 +32,8 @@ export const MENU_DISH_IMAGES = {
   'trà đá': 'https://images.unsplash.com/photo-1556679343-c7306c1976bc?auto=format&fit=crop&w=400&q=80',
 
   // Trà Sữa & Đồ Uống (Trà Sữa Phúc Long / Sunday Basic)
-  'ô long': 'https://images.unsplash.com/photo-1558857563-b37cf5c8f85f?auto=format&fit=crop&w=400&q=80',
-  'trà sữa': 'https://images.unsplash.com/photo-1558857563-b37cf5c8f85f?auto=format&fit=crop&w=400&q=80',
+  'ô long': 'https://images.unsplash.com/photo-1525803377221-4f6ccdaa5133?auto=format&fit=crop&w=400&q=80',
+  'trà sữa': 'https://images.unsplash.com/photo-1525803377221-4f6ccdaa5133?auto=format&fit=crop&w=400&q=80',
   'trà đào': 'https://images.unsplash.com/photo-1513558161293-cdaf765ed2fd?auto=format&fit=crop&w=400&q=80',
   'trà hoa hồng': 'https://images.unsplash.com/photo-1576092768241-dec231879fc3?auto=format&fit=crop&w=400&q=80',
   'cà phê phin': 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?auto=format&fit=crop&w=400&q=80',

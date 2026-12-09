@@ -214,13 +214,14 @@ async function seedData() {
       address: '42 Ngô Đức Kế, Phường Bến Nghé, Quận 1, TP. Hồ Chí Minh',
       phone: '0909888999',
       rating: 4.8,
-      image: 'https://images.unsplash.com/photo-1558857563-b37cf5c8f85f?auto=format&fit=crop&w=800&q=80',
+      image: 'https://images.unsplash.com/photo-1525803377221-4f6ccdaa5133?auto=format&fit=crop&w=800&q=80',
+      coverImage: 'https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?auto=format&fit=crop&w=1200&q=80',
       menuItems: [
         {
           name: 'Trà Sữa Ô Long Phúc Long',
           price: 55000,
           description: 'Hương vị trà Ô Long đậm đà đặc trưng kết hợp cùng sữa tươi béo ngậy chuẩn vị.',
-          image: 'https://images.unsplash.com/photo-1558857563-b37cf5c8f85f?auto=format&fit=crop&w=400&q=80',
+          image: 'https://images.unsplash.com/photo-1525803377221-4f6ccdaa5133?auto=format&fit=crop&w=400&q=80',
           isAvailable: true,
           customization: {
             hasCustomization: true,
@@ -520,6 +521,7 @@ async function seedData() {
           phone: r.phone,
           rating: r.rating,
           image: r.image,
+          ...(r.coverImage ? { coverImage: r.coverImage } : {}),
           menuItems: r.menuItems
         }
       );
