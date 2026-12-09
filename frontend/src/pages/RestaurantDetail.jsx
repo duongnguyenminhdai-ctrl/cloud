@@ -167,9 +167,14 @@ export default function RestaurantDetail() {
   };
 
   const handleFilterChange = (filterVal) => {
+    if (filterVal === reviewFilter) return;
     setReviewFilter(filterVal);
     setReviewsPage(1);
-    fetchReviews({ filter: filterVal });
+    const knownEmpty =
+      !reviewsLoading &&
+      (reviewsSummary.totalReviews || 0) === 0 &&
+      reviews.length === 0;
+    fetchReviews({ filter: filterVal, silent: knownEmpty });
   };
 
   const handleToggleLikeReview = async (reviewId) => {
@@ -1002,26 +1007,39 @@ export default function RestaurantDetail() {
         </div>
 
         {/* Khung Tóm Tắt Điểm Số & Dãy Bộ Lọc (Shopee Summary Box trong ảnh) */}
+        {(() => {
+          const totalRealReviews = reviewsSummary.totalReviews || reviews.length || 0;
+          const displayRating =
+            (reviewsSummary.totalReviews || 0) > 0
+              ? Number(reviewsSummary.avgRating || 0)
+              : Number(restaurant?.rating || 0);
+          const hasRealRating = totalRealReviews > 0 || displayRating > 0;
+          const filledStars = hasRealRating ? Math.round(displayRating) : 0;
+
+          return (
         <div className="bg-[#fffbf8] dark:bg-[#221c17] border border-[#f53d2d]/20 dark:border-[#f53d2d]/30 rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row items-center gap-6 shadow-xs">
-          {/* Cột Trái: Điểm số to 4.9 trên 5 kèm 5 ngôi sao đỏ/cam */}
+          {/* Cột Trái: Điểm số thật từ đánh giá khách hàng */}
           <div className="flex flex-col items-center justify-center text-center shrink-0 min-w-[170px] border-b md:border-b-0 md:border-r border-orange-100/80 dark:border-orange-950/60 pb-4 md:pb-0 md:pr-6">
-            <div className="flex items-baseline gap-1.5 text-[#EE4D2D]">
+            <div className={`flex items-baseline gap-1.5 ${hasRealRating ? 'text-[#EE4D2D]' : 'text-gray-400 dark:text-[#ede6d8]/50'}`}>
               <span className="text-4xl sm:text-5xl font-black tracking-tight">
-                {reviewsSummary.totalReviews > 0
-                  ? Number(reviewsSummary.avgRating || 0).toFixed(1)
-                  : restaurant?.rating > 0
-                  ? Number(restaurant.rating).toFixed(1)
-                  : '5.0'}
+                {hasRealRating ? displayRating.toFixed(1) : '0.0'}
               </span>
-              <span className="text-base sm:text-lg font-bold text-[#EE4D2D]/90">trên 5</span>
+              <span className={`text-base sm:text-lg font-bold ${hasRealRating ? 'text-[#EE4D2D]/90' : 'text-gray-400 dark:text-[#ede6d8]/45'}`}>trên 5</span>
             </div>
-            <div className="flex items-center gap-1 mt-2 text-[#EE4D2D]">
+            <div className="flex items-center gap-1 mt-2">
               {[1, 2, 3, 4, 5].map((s) => (
-                <Star key={s} className="w-5 h-5 fill-[#EE4D2D] text-[#EE4D2D]" />
+                <Star
+                  key={s}
+                  className={`w-5 h-5 ${
+                    s <= filledStars
+                      ? 'fill-[#EE4D2D] text-[#EE4D2D]'
+                      : 'fill-gray-200 dark:fill-stone-700 text-gray-200 dark:text-stone-700'
+                  }`}
+                />
               ))}
             </div>
             <span className="text-xs text-gray-400 dark:text-[#ede6d8]/60 mt-1.5">
-              ({reviewsSummary.totalReviews || reviews.length} lượt đánh giá)
+              {totalRealReviews > 0 ? `(${totalRealReviews} lượt đánh giá)` : '(Chưa có đánh giá)'}
             </span>
           </div>
 
@@ -1109,14 +1127,19 @@ export default function RestaurantDetail() {
             </button>
           </div>
         </div>
+          );
+        })()}
 
         {/* Danh Sách Đánh Giá Khách Hàng */}
         {reviewsLoading ? (
           <div className="space-y-4 animate-pulse">
             {[1, 2].map((i) => (
-              <div key={i} className="p-4 bg-gray-50 rounded-2xl space-y-2">
-                <div className="h-4 bg-gray-200 rounded w-1/4" />
-                <div className="h-3 bg-gray-200 dark:bg-stone-700 rounded w-3/4" />
+              <div
+                key={i}
+                className="p-4 bg-gray-50 dark:bg-[#201c18] border border-gray-100 dark:border-[rgba(240,234,224,0.08)] rounded-2xl space-y-2.5"
+              >
+                <div className="h-4 bg-gray-200 dark:bg-[#332c25] rounded w-1/4" />
+                <div className="h-3 bg-gray-200 dark:bg-[#2a241e] rounded w-3/4" />
               </div>
             ))}
           </div>
