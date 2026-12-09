@@ -6,7 +6,7 @@ const {
   requireStoreAccess
 } = require('../utils/storeAccess');
 const { client, decrQuota, incrQuota, setQuota } = require('../config/redis');
-const { broadcastAdminEvent, emitStoreUpdate } = require('../utils/realtimeHub');
+const { broadcastAdminEvent, broadcastPublicEvent, emitStoreUpdate } = require('../utils/realtimeHub');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 
 function emitVoucherUpdate(action, voucher, store = null) {
@@ -20,6 +20,8 @@ function emitVoucherUpdate(action, voucher, store = null) {
       includePublic: true,
       extra: { action, code: voucher?.code }
     });
+  } else {
+    broadcastPublicEvent('voucher.updated', { action, code: voucher?.code, storeId: null });
   }
 }
 
@@ -529,13 +531,20 @@ exports.getVouchers = async (req, res) => {
     const query = {
       is_active: true,
       $and: [
-        { $or: [{ end_date: null }, { end_date: { $gte: now } }] },
+        { $or: [{ start_date: null }, { start_date: { $exists: false } }, { start_date: { $lte: now } }] },
+        { $or: [{ end_date: null }, { end_date: { $exists: false } }, { end_date: { $gte: now } }] },
         issuerCondition,
         ownerVisibilityFilter
       ]
     };
 
-    const vouchers = await Voucher.find(query).sort({ issuer_type: -1, discount_value: -1, createdAt: -1 });
+    const rawVouchers = await Voucher.find(query).sort({ issuer_type: -1, discount_value: -1, createdAt: -1 });
+    const vouchers = (Array.isArray(rawVouchers) ? rawVouchers : []).filter((v) => {
+      const limit = Number(v?.usage_limit);
+      const used = Number(v?.used_count || 0);
+      if (Number.isFinite(limit) && limit > 0 && used >= limit) return false;
+      return true;
+    });
 
     return res.status(200).json({
       success: true,
@@ -608,6 +617,7 @@ exports.createVoucher = async (req, res) => {
 
     const saved = await newVoucher.save();
     await setQuota(`voucher:quota:${cleanCode}`, saved.usage_limit);
+    emitVoucherUpdate('created', saved);
 
     return res.status(201).json({
       success: true,

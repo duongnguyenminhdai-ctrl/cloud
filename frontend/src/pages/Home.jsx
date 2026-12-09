@@ -8,6 +8,7 @@ import {
   ArrowRight,
   RefreshCw,
   Search,
+  ChevronLeft,
   ChevronRight,
   ChevronDown,
   Crosshair,
@@ -40,6 +41,7 @@ import {
   matchTopCategory,
   matchesSearchKeyword
 } from '../utils/storeFiltering';
+import { buildTodayDeals, savePendingDealVoucher } from '../utils/todayDeals';
 
 // Danh sách quán ăn mẫu chuẩn FoodFast (Bao phủ đầy đủ 100% các danh mục món ăn)
 const DEFAULT_FOODFAST_STORES = [
@@ -468,6 +470,20 @@ export default function Home() {
 
   // Trạng thái mở modal "Bạn muốn giao đến đâu?"
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
+  const [dealsPage, setDealsPage] = useState(0);
+  const [dealsPaused, setDealsPaused] = useState(false);
+  const DEALS_PER_PAGE = 3;
+
+  const fetchVouchers = async () => {
+    try {
+      const res = await voucherApi.getAvailable({ all: 'true' });
+      if (res.data?.success && Array.isArray(res.data?.data)) {
+        setSystemVouchers(res.data.data);
+      }
+    } catch (err) {
+      console.warn('[Home] Không thể tải danh sách voucher thực tế:', err.message);
+    }
+  };
 
   const fetchRestaurants = async (bypassCache = false, { silent = false } = {}) => {
     if (!silent) {
@@ -501,6 +517,7 @@ export default function Home() {
 
   useEffect(() => {
     fetchRestaurants(true);
+    fetchVouchers();
     setSelectedDistrict('ALL');
 
     const unsubscribe = subscribeRealtimeStream({
@@ -509,38 +526,29 @@ export default function Home() {
       events: [
         'store.created', 'store.updated', 'store.approved', 'store.rejected',
         'store.banned', 'store.unbanned', 'store.deleted',
-        'store.operations_updated', 'store.menu_updated', 'wallet.settled', 'review.created'
+        'store.operations_updated', 'store.menu_updated', 'wallet.settled', 'review.created',
+        'voucher.updated'
       ],
       broadcastChannels: ['restaurant', 'review', 'voucher'],
       fallbackIntervalMs: 8000,
-      onPoll: () => fetchRestaurants(true, { silent: true })
+      onPoll: (reason) => {
+        if (reason === 'sse:voucher.updated' || reason === 'broadcast:voucher') {
+          fetchVouchers();
+          return;
+        }
+        fetchRestaurants(true, { silent: true });
+        if (reason === 'poll' || reason === 'focus' || reason === 'visibility') {
+          fetchVouchers();
+        }
+      }
     });
     return () => unsubscribe();
   }, [selectedCity?.code]);
 
-  // Nạp danh sách mã giảm giá / voucher thực tế từ hệ thống
-  useEffect(() => {
-    let isMounted = true;
-    const fetchVouchers = async () => {
-      try {
-        const res = await voucherApi.getAvailable({ all: 'true' });
-        if (isMounted && res.data?.success && Array.isArray(res.data?.data)) {
-          setSystemVouchers(res.data.data);
-        }
-      } catch (err) {
-        console.warn('[Home] Không thể tải danh sách voucher thực tế:', err.message);
-      }
-    };
-    fetchVouchers();
-    return () => {
-      isMounted = false;
-    };
-  }, [selectedCity?.code]);
-
-  const handleCopyVoucher = (code) => {
+  const handleCopyVoucher = (code, key = code) => {
     navigator.clipboard?.writeText(code);
-    setCopiedVoucher(code);
-    setTimeout(() => setCopiedVoucher(null), 2500);
+    setCopiedVoucher(key);
+    setTimeout(() => setCopiedVoucher((prev) => (prev === key ? null : prev)), 2200);
   };
 
   // Danh sách quán gốc (Kết hợp API và demo fallback khi trống sau khi tải xong)
@@ -550,81 +558,38 @@ export default function Home() {
     return [];
   }, [restaurants, selectedCity?.code, loading]);
 
-  // Danh sách các nhà hàng thực sự đang có mã giảm giá trong hệ thống (Ưu đãi hôm nay)
-  const todayDeals = useMemo(() => {
-    if (!storeList || storeList.length === 0) return [];
+  // Danh sách "Ưu đãi hôm nay" từ dữ liệu thật (chỉ lấy voucher công khai còn hạn/còn lượt, ưu tiên quán đang mở & Mã quán)
+  const todayDeals = useMemo(
+    () =>
+      buildTodayDeals({
+        stores: storeList,
+        vouchers: systemVouchers,
+        evaluateStatus: evaluateStoreStatus,
+        maxItems: 9
+      }),
+    [storeList, systemVouchers]
+  );
 
-    // Lọc các voucher đang hoạt động và chưa hết hạn
-    const activeVouchers = (systemVouchers || []).filter(
-      (v) => v.is_active && (!v.end_date || new Date(v.end_date) >= new Date())
-    );
+  const totalDealsPages = Math.max(1, Math.ceil(todayDeals.length / DEALS_PER_PAGE));
+  const safeDealsPage = dealsPage >= totalDealsPages ? 0 : dealsPage;
+  const visibleTodayDeals = useMemo(() => {
+    const start = safeDealsPage * DEALS_PER_PAGE;
+    return todayDeals.slice(start, start + DEALS_PER_PAGE);
+  }, [todayDeals, safeDealsPage]);
 
-    const deals = [];
-    const usedStoreIds = new Set();
+  useEffect(() => {
+    if (dealsPage >= totalDealsPages) {
+      setDealsPage(0);
+    }
+  }, [dealsPage, totalDealsPages]);
 
-    // 1. Quán có voucher riêng của Quán (STORE)
-    activeVouchers
-      .filter((v) => v.issuer_type === 'STORE' && v.store_id)
-      .forEach((v) => {
-        const storeIdStr = String(v.store_id?._id || v.store_id);
-        const matchedStore = storeList.find((s) => String(s._id) === storeIdStr);
-        if (matchedStore && !usedStoreIds.has(String(matchedStore._id))) {
-          usedStoreIds.add(String(matchedStore._id));
-          const dealText =
-            v.discount_type === 'PERCENTAGE'
-              ? `Giảm ${v.discount_value}%`
-              : `Giảm ${v.discount_value >= 1000 ? `${Math.round(v.discount_value / 1000)}k` : `${v.discount_value}đ`}`;
-          deals.push({
-            restaurantId: matchedStore._id,
-            restaurantName: matchedStore.name,
-            image: matchedStore.image || matchedStore.coverImage,
-            dealText,
-            code: v.code,
-            voucher: v
-          });
-        }
-      });
-
-    // 2. Nhà hàng thực tế được áp dụng voucher Sàn (PLATFORM: QUANNGON20, FREESHIP50, FOODFAST10, FREESHIP50K)
-    const platformVouchers = activeVouchers.filter((v) => v.issuer_type === 'PLATFORM');
-    const availableVouchers = platformVouchers.length > 0 ? platformVouchers : [
-      { code: 'QUANNGON20', discount_type: 'PERCENTAGE', discount_value: 20 },
-      { code: 'FOODFAST10', discount_type: 'FIXED_AMOUNT', discount_value: 10000 },
-      { code: 'FREESHIP50', discount_type: 'FIXED_AMOUNT', discount_value: 15000, title: 'Freeship' }
-    ];
-
-    // Lấy các quán ăn chất lượng cao hàng đầu trong danh sách thật để gán voucher thật
-    const candidateStores = storeList
-      .filter((s) => !usedStoreIds.has(String(s._id)))
-      .sort((a, b) => (b.rating || 0) - (a.rating || 0) || (b.completed_orders || 0) - (a.completed_orders || 0));
-
-    candidateStores.forEach((store, idx) => {
-      if (deals.length >= 6) return; // Lấy tối đa 6 ưu đãi hấp dẫn
-      const voucher = availableVouchers[idx % availableVouchers.length];
-      if (voucher) {
-        usedStoreIds.add(String(store._id));
-        let dealText;
-        if (voucher.discount_type === 'PERCENTAGE') {
-          dealText = `Mã giảm ${voucher.discount_value}%`;
-        } else if (voucher.code?.includes('FREESHIP') || voucher.title?.toLowerCase().includes('freeship')) {
-          dealText = `Freeship ${voucher.discount_value >= 1000 ? `${Math.round(voucher.discount_value / 1000)}k` : `${voucher.discount_value}đ`}`;
-        } else {
-          dealText = `Giảm ${voucher.discount_value >= 1000 ? `${Math.round(voucher.discount_value / 1000)}k` : `${voucher.discount_value}đ`}`;
-        }
-
-        deals.push({
-          restaurantId: store._id,
-          restaurantName: store.name,
-          image: store.image || store.coverImage,
-          dealText: store.promo || dealText,
-          code: voucher.code,
-          voucher
-        });
-      }
-    });
-
-    return deals;
-  }, [storeList, systemVouchers]);
+  useEffect(() => {
+    if (totalDealsPages <= 1 || dealsPaused) return undefined;
+    const timer = setInterval(() => {
+      setDealsPage((prev) => (prev + 1) % totalDealsPages);
+    }, 6500);
+    return () => clearInterval(timer);
+  }, [totalDealsPages, dealsPaused]);
 
   // Trích xuất danh sách quận/huyện có sẵn theo tỉnh thành (loại bỏ trùng lặp chuẩn hóa)
   const availableDistricts = useMemo(() => {
@@ -854,68 +819,148 @@ export default function Home() {
             {/* Cột phải: Thẻ Ưu đãi hôm nay thu nhỏ vừa vặn */}
             <div className="lg:col-span-5">
               {/* Khung thẻ Ưu đãi & Quán nổi bật thu nhỏ */}
-              <div className="sketch-card rounded-2xl p-3 sm:p-3.5 shadow-sm text-[#2b2721] dark:text-[#ede6d8] space-y-2.5">
-                <div className="flex items-center justify-between border-b border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)] pb-1.5">
+              <div
+                onMouseEnter={() => setDealsPaused(true)}
+                onMouseLeave={() => setDealsPaused(false)}
+                className="sketch-card rounded-2xl p-3 sm:p-3.5 shadow-sm text-[#2b2721] dark:text-[#ede6d8] space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[rgba(43,39,33,0.1)] dark:border-[rgba(240,234,224,0.1)] pb-1.5">
                   <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm text-[#2b2721] dark:text-[#ede6d8]">
                     <Flame className="w-4 h-4 text-[#9a6a3e] fill-[#9a6a3e]" />
                     <span>Ưu đãi hôm nay</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      document.getElementById('foodfast-restaurants-section')?.scrollIntoView({ behavior: 'smooth' });
-                    }}
-                    className="text-[11px] font-semibold text-[#8c5d33] dark:text-[#d49859] hover:underline cursor-pointer bg-transparent border-0 p-0"
-                  >
-                    Xem tất cả
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {totalDealsPages > 1 && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setDealsPage((prev) => (prev - 1 + totalDealsPages) % totalDealsPages)}
+                          className="w-5 h-5 rounded-md border border-[rgba(154,106,62,0.25)] dark:border-[rgba(240,234,224,0.18)] bg-[#f7f4ee] dark:bg-[#25201a] text-[#845831] dark:text-[#ede6d8] hover:bg-[#ebdcc8] dark:hover:bg-[#332c24] flex items-center justify-center cursor-pointer"
+                          aria-label="Ưu đãi trước"
+                          title="Xem nhóm ưu đãi trước"
+                        >
+                          <ChevronLeft className="w-3 h-3" />
+                        </button>
+                        <span className="text-[10px] font-semibold text-[#2b2721]/60 dark:text-[#ede6d8]/60 tabular-nums">
+                          {safeDealsPage + 1}/{totalDealsPages}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setDealsPage((prev) => (prev + 1) % totalDealsPages)}
+                          className="w-5 h-5 rounded-md border border-[rgba(154,106,62,0.25)] dark:border-[rgba(240,234,224,0.18)] bg-[#f7f4ee] dark:bg-[#25201a] text-[#845831] dark:text-[#ede6d8] hover:bg-[#ebdcc8] dark:hover:bg-[#332c24] flex items-center justify-center cursor-pointer"
+                          aria-label="Ưu đãi tiếp theo"
+                          title="Xem nhóm ưu đãi tiếp theo"
+                        >
+                          <ChevronRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const hasDealStores = storeList.some((s) =>
+                          matchTopCategory(s, 'deal', { activeVouchers: systemVouchers })
+                        );
+                        if (hasDealStores) {
+                          if (selectedTopCatId !== 'deal') {
+                            handleSelectTopCategory('deal');
+                          } else {
+                            scrollToRestaurants('smooth');
+                          }
+                        } else {
+                          setSelectedTopCatId('all');
+                          setSelectedCategory('All');
+                          scrollToRestaurants('smooth');
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-[#8c5d33] dark:text-[#d49859] hover:underline cursor-pointer bg-transparent border-0 p-0"
+                    >
+                      Xem tất cả
+                    </button>
+                  </div>
                 </div>
 
-                {/* 3 Thẻ quán ăn thực tế: click thẳng vào trang quán chọn món */}
-                <div className="grid grid-cols-3 gap-2">
-                  {todayDeals.slice(0, 3).map((item, idx) => (
-                    <div
-                      key={item.restaurantId || idx}
-                      onClick={() => navigate(`/restaurants/${item.restaurantId}`)}
-                      className="group/item flex flex-col space-y-1 transition-all text-left cursor-pointer hover:scale-102"
-                      title={`Nhà hàng: ${item.restaurantName} - Bấm để vào quán đặt món & dùng mã ${item.code}`}
-                    >
-                      <div className="h-16 w-full rounded-xl overflow-hidden bg-[#f2ece1] dark:bg-[#25201a] relative">
-                        <img
-                          src={item.image}
-                          alt={item.restaurantName}
-                          className="w-full h-full object-cover group-hover/item:scale-110 transition-transform duration-300"
-                          loading="lazy"
-                          onError={(e) => {
-                            e.target.onerror = null;
-                            e.target.src = 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=300&q=80';
-                          }}
-                        />
-                        {copiedVoucher === item.code && (
-                          <div className="absolute inset-0 bg-[#2b2721]/85 flex items-center justify-center text-[10px] text-[#f2ece1] font-bold">
-                            ✓ Đã chép mã
-                          </div>
-                        )}
-                      </div>
-                      <p className="text-[11px] font-bold text-[#2b2721] dark:text-[#ede6d8] line-clamp-1 group-hover/item:text-[#9a6a3e] dark:group-hover/item:text-[#f5c542] transition-colors">
-                        {item.restaurantName}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleCopyVoucher(item.code);
+                {/* 3 Thẻ quán ăn ưu đãi thực tế: click thẻ để vào quán (tự nhớ mã) hoặc bấm tag để lưu mã tại chỗ */}
+                {visibleTodayDeals.length === 0 ? (
+                  <div className="py-5 text-center text-xs text-[#2b2721]/60 dark:text-[#ede6d8]/60">
+                    Đang cập nhật ưu đãi khả dụng từ các quán đang mở cửa...
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2">
+                    {visibleTodayDeals.map((item, idx) => {
+                      const dealKey = `${item.restaurantId}:${item.code}`;
+                      const isCopied = copiedVoucher === dealKey;
+                      return (
+                      <div
+                        key={`${dealKey}-${idx}`}
+                        onClick={() => {
+                          savePendingDealVoucher({
+                            code: item.code,
+                            restaurantId: item.restaurantId,
+                            issuerType: item.isStoreVoucher ? 'STORE' : 'PLATFORM',
+                            dealText: item.dealText
+                          });
                           navigate(`/restaurants/${item.restaurantId}`);
                         }}
-                        className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#845831] dark:text-[#f5c542] bg-[#f2ece1] dark:bg-[#25201a] border border-[rgba(154,106,62,0.25)] dark:border-[rgba(245,197,66,0.25)] rounded px-1.5 py-0.5 w-fit hover:bg-[#ebdcc8] dark:hover:bg-[#332c24] active:scale-95 transition-all cursor-pointer"
-                        title={`Bấm để sao chép mã ${item.code} và vào quán`}
+                        className="group/item flex flex-col space-y-1 transition-all text-left cursor-pointer hover:scale-102"
+                        title={`${item.restaurantName} • ${item.scopeLabel} ${item.code} (${item.dealText}) — Bấm để vào quán & tự áp dụng mã khi thanh toán`}
                       >
-                        <Tag className="w-2.5 h-2.5 shrink-0" />
-                        <span className="truncate max-w-[82px]">{item.dealText}</span>
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                        <div className="h-16 w-full rounded-xl overflow-hidden bg-[#f2ece1] dark:bg-[#25201a] relative">
+                          <img
+                            src={item.image}
+                            alt={item.restaurantName}
+                            className="w-full h-full object-cover group-hover/item:scale-110 transition-transform duration-300"
+                            loading="lazy"
+                            decoding="async"
+                            onError={(e) => {
+                              e.target.onerror = null;
+                              e.target.src = 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=300&q=80';
+                            }}
+                          />
+                          <span
+                            className={`absolute top-1 left-1 px-1.5 py-0.5 rounded-md text-[9px] font-extrabold leading-none shadow-xs ${
+                              item.isStoreVoucher
+                                ? 'bg-[#EE4D2D] text-white'
+                                : 'bg-[#2b2721]/85 text-[#f7f4ee]'
+                            }`}
+                          >
+                            {item.scopeLabel}
+                          </span>
+                          {isCopied && (
+                            <div className="absolute inset-0 bg-[#2b2721]/85 flex flex-col items-center justify-center text-[10px] text-[#f2ece1] font-bold px-1 text-center">
+                              <span>✓ Đã lưu mã</span>
+                              <span className="text-[9px] text-amber-300 font-mono truncate max-w-full">{item.code}</span>
+                            </div>
+                          )}
+                        </div>
+                        <p className="text-[11px] font-bold text-[#2b2721] dark:text-[#ede6d8] line-clamp-1 group-hover/item:text-[#9a6a3e] dark:group-hover/item:text-[#f5c542] transition-colors">
+                          {item.restaurantName}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            savePendingDealVoucher({
+                              code: item.code,
+                              restaurantId: item.restaurantId,
+                              issuerType: item.isStoreVoucher ? 'STORE' : 'PLATFORM',
+                              dealText: item.dealText
+                            });
+                            handleCopyVoucher(item.code, dealKey);
+                          }}
+                          className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#845831] dark:text-[#f5c542] bg-[#f2ece1] dark:bg-[#25201a] border border-[rgba(154,106,62,0.25)] dark:border-[rgba(245,197,66,0.25)] rounded px-1.5 py-0.5 w-fit max-w-full hover:bg-[#ebdcc8] dark:hover:bg-[#332c24] active:scale-95 transition-all cursor-pointer"
+                          title={`Bấm để lưu & sao chép mã ${item.code} (tự động áp dụng ở trang thanh toán)`}
+                        >
+                          <Tag className="w-2.5 h-2.5 shrink-0" />
+                          <span className="truncate max-w-[82px]">
+                            {isCopied ? 'Đã lưu mã' : item.dealText}
+                          </span>
+                        </button>
+                      </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           </div>

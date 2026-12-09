@@ -274,6 +274,11 @@ export default function NotificationBell({ onReviewOrder }) {
                   (!notif.type && Boolean(notif.orderId) && Boolean(notif.storeId));
                 const isPasswordSetup =
                   notif.type === 'SYSTEM' && String(notif.actionUrl || '').includes('password');
+                const isRedundantCoinWalletAction =
+                  notif.type === 'COINS_REWARD' ||
+                  (String(notif.actionUrl || '').trim() === '/profile' &&
+                    /xem\s*ví\s*xu/i.test(String(notif.actionLabel || '')));
+                const showActionButton = Boolean(notif.actionUrl) && !isRedundantCoinWalletAction;
 
                 return (
                   <div
@@ -333,13 +338,13 @@ export default function NotificationBell({ onReviewOrder }) {
                             <Star className="w-3 h-3 fill-amber-300 text-amber-300" />
                             <span>Đánh giá (+1.000 Xu)</span>
                           </button>
-                        ) : notif.actionUrl ? (
+                        ) : showActionButton ? (
                           <button
                             type="button"
                             onClick={() => handleOpenNotificationAction(notif)}
                             className="px-2.5 py-1 bg-[#9a6a3e] hover:bg-[#845831] dark:bg-[#c68a4c] dark:hover:bg-[#d49859] text-white dark:text-[#161412] text-[11px] font-extrabold rounded-lg shadow-2xs flex items-center gap-1 transition-all cursor-pointer"
                           >
-                            {notif.type === 'COINS_REWARD' ? <Coins className="w-3 h-3" /> : <KeyRound className="w-3 h-3" />}
+                            <KeyRound className="w-3 h-3" />
                             <span>{notif.actionLabel || 'Thiết lập ngay'}</span>
                             <ChevronRight className="w-3 h-3" />
                           </button>

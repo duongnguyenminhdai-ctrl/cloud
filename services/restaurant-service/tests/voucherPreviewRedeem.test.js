@@ -123,4 +123,89 @@ describe('Restaurant Service - Voucher Preview, Internal Redeem/Release & Isolat
     expect(res.statusCode).toBe(403);
     expect(res.body.success).toBe(false);
   });
+
+  it('getVouchers lọc bỏ voucher đã hết lượt (used_count >= usage_limit) và kiểm tra start_date <= now trong query', async () => {
+    let capturedQuery = null;
+    jest.spyOn(Voucher, 'find').mockImplementation((query) => {
+      capturedQuery = query;
+      return {
+        sort: jest.fn().mockResolvedValue([
+          { code: 'ACTIVE10', issuer_type: 'PLATFORM', usage_limit: 100, used_count: 10, is_active: true },
+          { code: 'SOLDOUT', issuer_type: 'STORE', usage_limit: 5, used_count: 5, is_active: true },
+          { code: 'UNLIMITED', issuer_type: 'PLATFORM', usage_limit: 0, used_count: 99, is_active: true }
+        ])
+      };
+    });
+
+    const req = { query: { all: 'true' }, user: null };
+    const res = createMockRes();
+    await voucherController.getVouchers(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.map((v) => v.code)).toEqual(['ACTIVE10', 'UNLIMITED']);
+    expect(res.body.count).toBe(2);
+    // Đảm bảo query Mongo kiểm tra cả start_date lẫn end_date
+    const andClauses = capturedQuery?.$and || [];
+    const hasStartDateCheck = andClauses.some((clause) =>
+      Array.isArray(clause.$or) && clause.$or.some((item) => Object.prototype.hasOwnProperty.call(item, 'start_date'))
+    );
+    const hasEndDateCheck = andClauses.some((clause) =>
+      Array.isArray(clause.$or) && clause.$or.some((item) => Object.prototype.hasOwnProperty.call(item, 'end_date'))
+    );
+    expect(hasStartDateCheck).toBe(true);
+    expect(hasEndDateCheck).toBe(true);
+  });
+
+  it('createVoucher cho mã PLATFORM phát sự kiện SSE voucher.updated lên kênh public và admin', async () => {
+    const EventEmitter = require('events');
+    const realtimeHub = require('../src/utils/realtimeHub');
+
+    const createSseClient = (channels) => {
+      const sseReq = new EventEmitter();
+      const chunks = [];
+      const sseRes = new EventEmitter();
+      sseRes.writableEnded = false;
+      sseRes.destroyed = false;
+      sseRes.writeHead = jest.fn();
+      sseRes.write = jest.fn((chunk) => chunks.push(String(chunk)));
+      realtimeHub.subscribe(sseReq, sseRes, channels);
+      return { sseReq, chunks };
+    };
+
+    const publicClient = createSseClient(['public']);
+    const adminClient = createSseClient(['admin']);
+
+    try {
+      jest.spyOn(Voucher, 'findOne').mockResolvedValue(null);
+      jest.spyOn(Voucher.prototype, 'save').mockImplementation(function () {
+        return Promise.resolve(this);
+      });
+
+      const req = {
+        body: {
+          code: 'SUMMER25',
+          title: 'Giảm 25k',
+          issuer_type: 'PLATFORM',
+          discount_type: 'FIXED_AMOUNT',
+          discount_value: 25000,
+          usage_limit: 100
+        },
+        user: { userId: 'admin_1', role: 'ADMIN' }
+      };
+      const res = createMockRes();
+      await voucherController.createVoucher(req, res);
+
+      expect(res.statusCode).toBe(201);
+      const publicLog = publicClient.chunks.join('');
+      const adminLog = adminClient.chunks.join('');
+      expect(publicLog).toContain('event: voucher.updated');
+      expect(publicLog).toContain('"code":"SUMMER25"');
+      expect(adminLog).toContain('event: voucher.updated');
+      expect(adminLog).toContain('"code":"SUMMER25"');
+    } finally {
+      publicClient.sseReq.emit('close');
+      adminClient.sseReq.emit('close');
+    }
+  });
 });

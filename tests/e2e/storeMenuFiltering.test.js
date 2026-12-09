@@ -111,11 +111,16 @@ describe('Store Menu Filtering (Khám Phá Món Ngon & Thanh Danh Mục)', () =>
     expect(matchTopCategory(phucLongStore, 'bbq')).toBe(false);
   });
 
-  test('Lọc Hot Deal / Freeship 0Đ / Deal 0Đ dựa trên dữ liệu thực thay vì trả về mọi quán', () => {
+  test('Lọc Hot Deal / Freeship 0Đ / Deal 0Đ dựa trên dữ liệu thực, loại bỏ mã cá nhân/hết lượt/chưa mở', () => {
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const ctx = {
       activeVouchers: [
-        { code: 'THANKYOU-1', issuer_type: 'STORE', store_id: dfoodStoreOnlyBurger._id, discount_type: 'PERCENTAGE', discount_value: 10, is_active: true },
-        { code: 'FREESHIP50', title: 'Freeship 15k', issuer_type: 'PLATFORM', is_active: true },
+        { code: 'BURGER10', issuer_type: 'STORE', store_id: dfoodStoreOnlyBurger._id, discount_type: 'PERCENTAGE', discount_value: 10, usage_limit: 50, used_count: 5, is_active: true },
+        { code: 'THANKYOU-1', issuer_type: 'STORE', store_id: charlessStore._id, discount_type: 'PERCENTAGE', discount_value: 15, is_active: true },
+        { code: 'VIPUSER', issuer_type: 'STORE', store_id: charlessStore._id, user_id: 'usr_99', discount_type: 'FIXED_AMOUNT', discount_value: 20000, is_active: true },
+        { code: 'SOLDOUT', issuer_type: 'STORE', store_id: charlessStore._id, discount_type: 'FIXED_AMOUNT', discount_value: 25000, usage_limit: 10, used_count: 10, is_active: true },
+        { code: 'FUTURE20', issuer_type: 'STORE', store_id: charlessStore._id, discount_type: 'FIXED_AMOUNT', discount_value: 20000, start_date: tomorrow, is_active: true },
+        { code: 'FREESHIP50', title: 'Freeship 15k', issuer_type: 'PLATFORM', usage_limit: 500, used_count: 10, is_active: true },
       ],
     };
 
@@ -125,6 +130,11 @@ describe('Store Menu Filtering (Khám Phá Món Ngon & Thanh Danh Mục)', () =>
     expect(matchTopCategory({ _id: 'free', name: 'A', menuItems: [{ name: 'Nước suối 0đ', price: 0, isAvailable: true }] }, 'deal_0d', ctx)).toBe(true);
     expect(matchTopCategory(charlessStore, 'freeship', ctx)).toBe(true);
     expect(matchTopCategory(charlessStore, 'freeship', { activeVouchers: [] })).toBe(false);
+    expect(
+      matchTopCategory(charlessStore, 'freeship', {
+        activeVouchers: [{ code: 'FREESHIP50', issuer_type: 'PLATFORM', usage_limit: 5, used_count: 5, is_active: true }],
+      })
+    ).toBe(false);
   });
 
   test('matchesSearchKeyword không khớp món đã tạm hết và không khớp tag specialtyDish cũ', () => {

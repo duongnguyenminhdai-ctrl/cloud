@@ -271,9 +271,16 @@ const DISH_CATEGORY_PREDICATES = {
 
 function getStoreActiveVouchers(store, activeVouchers = []) {
   const storeId = String(store?._id || store?.id || '');
+  const now = new Date();
   return (Array.isArray(activeVouchers) ? activeVouchers : []).filter((v) => {
     if (!v || v.is_active === false) return false;
-    if (v.end_date && new Date(v.end_date) < new Date()) return false;
+    if (v.user_id) return false;
+    if (/^THANKYOU-/i.test(String(v.code || '').trim())) return false;
+    if (v.start_date && new Date(v.start_date) > now) return false;
+    if (v.end_date && new Date(v.end_date) < now) return false;
+    const limit = Number(v.usage_limit);
+    const used = Number(v.used_count || 0);
+    if (Number.isFinite(limit) && limit > 0 && used >= limit) return false;
     if (v.issuer_type === 'STORE') {
       const targetId = String(v.store_id?._id || v.store_id || '');
       return Boolean(storeId && targetId === storeId);
@@ -284,9 +291,15 @@ function getStoreActiveVouchers(store, activeVouchers = []) {
 
 function getAllActiveFreeshipVouchers(store, activeVouchers = []) {
   const storeId = String(store?._id || store?.id || '');
+  const now = new Date();
   return (Array.isArray(activeVouchers) ? activeVouchers : []).filter((v) => {
     if (!v || v.is_active === false) return false;
-    if (v.end_date && new Date(v.end_date) < new Date()) return false;
+    if (v.user_id) return false;
+    if (v.start_date && new Date(v.start_date) > now) return false;
+    if (v.end_date && new Date(v.end_date) < now) return false;
+    const limit = Number(v.usage_limit);
+    const used = Number(v.used_count || 0);
+    if (Number.isFinite(limit) && limit > 0 && used >= limit) return false;
     const isFreeship =
       String(v.code || '').toUpperCase().includes('FREESHIP') ||
       String(v.title || '').toLowerCase().includes('freeship') ||

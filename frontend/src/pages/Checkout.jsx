@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { ShoppingBag, Plus, Minus, Trash2, ArrowLeft, CreditCard, Banknote, QrCode, MapPin, CheckCircle, AlertCircle, Compass, Tag, CloudRain, Moon, Sun, RefreshCw, Zap, Ticket, Coins, Bike, Home, Building2, Check, Clock, Users, Store } from 'lucide-react';
 import { useCart } from '../context/CartContext';
@@ -14,6 +14,7 @@ import { formatCartItemOptionsList } from '../utils/dishCustomization';
 import { publishRealtimeSignal } from '../utils/realtimeSync';
 import PhoneVerificationBox from '../components/PhoneVerificationBox';
 import { isFirebasePhoneConfigured } from '../utils/firebase';
+import { peekPendingDealVoucher, clearPendingDealVoucher } from '../utils/todayDeals';
 
 export default function Checkout() {
   const {
@@ -343,6 +344,49 @@ export default function Checkout() {
     };
     fetchAvailableVouchers();
   }, [activeGroups, currentRestaurant?._id]);
+
+  // Tự động điền & áp dụng thử mã ưu đãi khách đã chọn từ mục "Ưu đãi hôm nay"
+  const pendingVoucherTriedRef = useRef(false);
+  useEffect(() => {
+    if (pendingVoucherTriedRef.current || activeGroups.length === 0) return;
+    const pending = peekPendingDealVoucher();
+    if (!pending?.code) return;
+
+    const matchedGroup =
+      (pending.restaurantId
+        ? activeGroups.find((g) => String(g.restaurantId) === String(pending.restaurantId))
+        : null) ||
+      (pending.issuerType === 'PLATFORM' ? activeGroups[0] : null);
+
+    if (!matchedGroup) return;
+    pendingVoucherTriedRef.current = true;
+    clearPendingDealVoucher();
+
+    if (appliedVouchersByStore[matchedGroup.restaurantId]) return;
+    setActiveVoucherStoreId(matchedGroup.restaurantId);
+
+    voucherApi
+      .preview({
+        voucher_code: pending.code,
+        cart_total: matchedGroup.subtotal,
+        store_id: matchedGroup.restaurantId
+      })
+      .then((res) => {
+        if (res.data?.success) {
+          setAppliedVouchersByStore((prev) => ({
+            ...prev,
+            [matchedGroup.restaurantId]: res.data.data
+          }));
+          setVoucherCode('');
+        } else {
+          setVoucherCode(pending.code);
+        }
+      })
+      .catch(() => {
+        // Giữ sẵn mã trong ô nhập để khách xem điều kiện tối thiểu hoặc bấm áp dụng sau khi thêm món
+        setVoucherCode(pending.code);
+      });
+  }, [activeGroups]);
 
   // Tính khoảng cách giữa khách hàng và quán ăn
   const estimatedDistance = useMemo(() => {
