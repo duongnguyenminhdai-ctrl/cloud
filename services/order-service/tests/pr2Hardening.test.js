@@ -162,4 +162,93 @@ describe('Order Service - PR #2 Hardening & Phương án B State Machine', () =>
     expect(lateFailed).toBeNull();
     expect(order.status).toBe('DELIVERED');
   });
+
+  it('POST /orders trừ đúng FREESHIP50 (-15k) vào phí ship (24k -> 9k), giữ nguyên trần 70k Xu cho món 70k và không ảnh hưởng quyết toán quán', async () => {
+    const mongoose = require('mongoose');
+    const prevReadyState = mongoose.connection.readyState;
+    const prevFetch = global.fetch;
+
+    Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true });
+    let capturedRedeemBody = null;
+    let capturedCoinsBody = null;
+
+    global.fetch = jest.fn(async (url, opts = {}) => {
+      const target = String(url);
+      if (target.includes('/api/v1/stores/internal/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              _id: 'rest_ship_01',
+              name: 'DFOOD',
+              status: 'ACTIVE',
+              isActive: true,
+              operatingStatus: { isOpen: true, isBusy: false },
+              menuItems: [{ _id: 'dish_1', name: 'burger', price: 70000 }]
+            }
+          })
+        };
+      }
+      if (target.includes('/api/v1/vouchers/internal/redeem')) {
+        capturedRedeemBody = JSON.parse(opts.body || '{}');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              voucher_code: 'FREESHIP50',
+              issuer_type: 'PLATFORM',
+              discount_type: 'FREE_SHIPPING',
+              apply_to: 'SHIPPING',
+              is_shipping_voucher: true,
+              discount_amount: 15000,
+              shipping_discount: 15000,
+              food_discount: 0
+            }
+          })
+        };
+      }
+      if (target.includes('/api/v1/auth/internal/coins/deduct')) {
+        capturedCoinsBody = JSON.parse(opts.body || '{}');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, coins: 77000 })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    try {
+      const token = signToken('cust_freeship_01', 'CUSTOMER');
+      const res = await request(app)
+        .post('/api/v1/orders')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          restaurantId: 'rest_ship_01',
+          restaurantName: 'DFOOD',
+          items: [{ menuItemId: 'dish_1', name: 'burger', price: 70000, quantity: 1 }],
+          shippingFee: 24000,
+          voucherCode: 'FREESHIP50',
+          coinDiscount: 70000,
+          paymentMethod: 'VNPAY'
+        });
+
+      expect(res.statusCode).toBe(201);
+      expect(capturedRedeemBody.shipping_fee).toBe(24000);
+      expect(capturedCoinsBody.amount).toBe(70000);
+      expect(res.body.data.voucherApplyTo).toBe('SHIPPING');
+      expect(res.body.data.shippingFee).toBe(24000);
+      expect(res.body.data.shippingDiscount).toBe(15000);
+      expect(res.body.data.coinDiscount).toBe(70000);
+      expect(res.body.data.storeVoucherDiscount).toBe(0);
+      expect(res.body.data.totalPrice).toBe(9000);
+    } finally {
+      Object.defineProperty(mongoose.connection, 'readyState', { value: prevReadyState, configurable: true });
+      global.fetch = prevFetch;
+    }
+  });
 });

@@ -31,12 +31,14 @@ function calculateMerchantSettlement(order = {}, store = {}) {
   let storeVoucherDiscount = 0;
   let platformVoucherDiscount = 0;
 
-  if (issuerType === 'STORE') {
+  const isShippingVoucherOrder = String(order.voucherApplyTo || '').toUpperCase() === 'SHIPPING';
+
+  if (issuerType === 'STORE' && !isShippingVoucherOrder) {
     storeVoucherDiscount = Math.min(
       grossFoodTotal,
       Math.max(0, Number(order.storeVoucherDiscount ?? order.voucherDiscount) || 0)
     );
-  } else if (issuerType === 'PLATFORM') {
+  } else if (issuerType === 'PLATFORM' || isShippingVoucherOrder) {
     platformVoucherDiscount = Math.max(0, Number(order.platformVoucherDiscount ?? order.voucherDiscount) || 0);
   }
 

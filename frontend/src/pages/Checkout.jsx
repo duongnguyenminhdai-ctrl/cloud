@@ -14,7 +14,7 @@ import { formatCartItemOptionsList } from '../utils/dishCustomization';
 import { publishRealtimeSignal } from '../utils/realtimeSync';
 import PhoneVerificationBox from '../components/PhoneVerificationBox';
 import { isFirebasePhoneConfigured } from '../utils/firebase';
-import { peekPendingDealVoucher, clearPendingDealVoucher } from '../utils/todayDeals';
+import { peekPendingDealVoucher, clearPendingDealVoucher, isShippingVoucher } from '../utils/todayDeals';
 
 export default function Checkout() {
   const {
@@ -327,7 +327,8 @@ export default function Checkout() {
             code: 'FREESHIP50',
             title: 'Freeship 15.000đ cho đơn từ 50.000đ',
             issuer_type: 'PLATFORM',
-            discount_type: 'FIXED_AMOUNT',
+            discount_type: 'FREE_SHIPPING',
+            apply_to: 'SHIPPING',
             discount_value: 15000,
             min_order_value: 50000
           },
@@ -476,9 +477,13 @@ export default function Checkout() {
     setVoucherError(null);
     try {
       // Dùng preview để kiểm tra mã giảm giá mà KHÔNG làm mất lượt trước khi khách bấm Đặt hàng
+      const targetShipFee =
+        shippingByStoreMap[targetGroup.restaurantId]?.feeData?.totalShippingFee ??
+        (shippingFeeData ? shippingFeeData.totalShippingFee : 16000);
       const res = await voucherApi.preview({
         voucher_code: code,
         cart_total: targetGroup.subtotal,
+        shipping_fee: targetShipFee,
         store_id: targetGroup.restaurantId
       });
       if (res.data?.success) {
@@ -556,21 +561,84 @@ export default function Checkout() {
     [selectedGroups]
   );
 
+  const getEffectiveVoucherMeta = (group, rawVoucher) => {
+    if (!rawVoucher) {
+      return { isShipping: false, effectiveDiscount: 0, shippingFee: 16000 };
+    }
+    const shipFee =
+      shippingByStoreMap[group.restaurantId]?.feeData?.totalShippingFee ??
+      (shippingFeeData ? shippingFeeData.totalShippingFee : 16000);
+    const isShipping =
+      rawVoucher.is_shipping_voucher === true ||
+      String(rawVoucher.apply_to || '').toUpperCase() === 'SHIPPING' ||
+      isShippingVoucher(rawVoucher);
+
+    if (isShipping) {
+      let rawShipDisc = 0;
+      if (String(rawVoucher.discount_type || '').toUpperCase() === 'PERCENTAGE') {
+        rawShipDisc = Math.round((Math.max(0, shipFee) * (Number(rawVoucher.discount_value) || 0)) / 100);
+        if (rawVoucher.max_discount_amount && rawShipDisc > Number(rawVoucher.max_discount_amount)) {
+          rawShipDisc = Number(rawVoucher.max_discount_amount);
+        }
+      } else {
+        rawShipDisc = Number(rawVoucher.discount_value ?? rawVoucher.shipping_discount ?? rawVoucher.discount_amount) || 0;
+      }
+      return {
+        isShipping: true,
+        effectiveDiscount: Math.min(Math.max(0, shipFee), Math.max(0, rawShipDisc)),
+        shippingFee: shipFee
+      };
+    }
+
+    const foodDisc = Math.min(
+      Math.max(0, group.subtotal),
+      Math.max(0, Number(rawVoucher.food_discount ?? rawVoucher.discount_amount) || 0)
+    );
+    return {
+      isShipping: false,
+      effectiveDiscount: foodDisc,
+      shippingFee: shipFee
+    };
+  };
+
   const appliedVouchersList = useMemo(
     () =>
       selectedGroups
-        .map((g) => ({
-          restaurantId: g.restaurantId,
-          restaurantName: g.restaurant.name,
-          voucher: appliedVouchersByStore[g.restaurantId] || null,
-        }))
-        .filter((entry) => entry.voucher),
-    [selectedGroups, appliedVouchersByStore]
+        .map((g) => {
+          const rawVoucher = appliedVouchersByStore[g.restaurantId] || null;
+          if (!rawVoucher) return null;
+          const meta = getEffectiveVoucherMeta(g, rawVoucher);
+          return {
+            restaurantId: g.restaurantId,
+            restaurantName: g.restaurant.name,
+            voucher: rawVoucher,
+            isShipping: meta.isShipping,
+            effectiveDiscount: meta.effectiveDiscount,
+            shippingFee: meta.shippingFee,
+          };
+        })
+        .filter(Boolean),
+    [selectedGroups, appliedVouchersByStore, shippingByStoreMap, shippingFeeData]
   );
 
-  const totalVoucherDiscount = useMemo(
-    () => appliedVouchersList.reduce((sum, e) => sum + (Number(e.voucher?.discount_amount) || 0), 0),
+  const foodVouchersList = useMemo(
+    () => appliedVouchersList.filter((e) => !e.isShipping),
     [appliedVouchersList]
+  );
+
+  const shippingVouchersList = useMemo(
+    () => appliedVouchersList.filter((e) => e.isShipping),
+    [appliedVouchersList]
+  );
+
+  const totalFoodVoucherDiscount = useMemo(
+    () => foodVouchersList.reduce((sum, e) => sum + (Number(e.effectiveDiscount) || 0), 0),
+    [foodVouchersList]
+  );
+
+  const totalShippingVoucherDiscount = useMemo(
+    () => shippingVouchersList.reduce((sum, e) => sum + (Number(e.effectiveDiscount) || 0), 0),
+    [shippingVouchersList]
   );
 
   const totalShippingFee = useMemo(() => {
@@ -585,25 +653,28 @@ export default function Checkout() {
     ? (shippingByStoreMap[selectedGroups[0].restaurantId]?.feeData?.totalShippingFee ?? (shippingFeeData ? shippingFeeData.totalShippingFee : 16000))
     : totalShippingFee;
 
-  const foodTotal = Math.max(0, selectedFoodSubtotal - totalVoucherDiscount);
+  const netShippingFee = Math.max(0, currentShippingFee - totalShippingVoucherDiscount);
+  const foodTotal = Math.max(0, selectedFoodSubtotal - totalFoodVoucherDiscount);
   const maxCoinsCanUse = Math.min(userCoins, foodTotal);
   const coinDiscountAmount = useCoins ? maxCoinsCanUse : 0;
 
-  // Phân bổ Xu hợp lệ lần lượt qua từng quán đang chọn
+  // Phân bổ Xu hợp lệ lần lượt qua từng quán đang chọn (chỉ tính trên tiền món sau voucher giảm món, không bị giảm trần bởi voucher Freeship)
   const coinAllocationByStore = useMemo(() => {
     const map = {};
     let remainingCoins = coinDiscountAmount;
     selectedGroups.forEach((g) => {
-      const vDisc = Number(appliedVouchersByStore[g.restaurantId]?.discount_amount) || 0;
-      const netFood = Math.max(0, g.subtotal - vDisc);
+      const rawV = appliedVouchersByStore[g.restaurantId] || null;
+      const meta = getEffectiveVoucherMeta(g, rawV);
+      const foodVDisc = meta.isShipping ? 0 : meta.effectiveDiscount;
+      const netFood = Math.max(0, g.subtotal - foodVDisc);
       const alloc = Math.min(remainingCoins, netFood);
       map[g.restaurantId] = alloc;
       remainingCoins -= alloc;
     });
     return map;
-  }, [selectedGroups, appliedVouchersByStore, coinDiscountAmount]);
+  }, [selectedGroups, appliedVouchersByStore, coinDiscountAmount, shippingByStoreMap, shippingFeeData]);
 
-  const payableTotal = Math.max(0, foodTotal + currentShippingFee - coinDiscountAmount);
+  const payableTotal = Math.max(0, foodTotal - coinDiscountAmount) + netShippingFee;
 
   const handlePlaceOrder = async () => {
     if (!isAuthenticated) {
@@ -695,11 +766,17 @@ export default function Checkout() {
         }));
 
         const issuerType = storeVoucher?.issuer_type || (storeVoucher ? 'PLATFORM' : null);
-        const voucherDisc = Number(storeVoucher?.discount_amount) || 0;
-        const storeVoucherDiscount = issuerType === 'STORE' ? voucherDisc : 0;
-        const platformVoucherDiscount = issuerType === 'PLATFORM' ? voucherDisc : 0;
+        const voucherMeta = getEffectiveVoucherMeta(group, storeVoucher);
+        const isShipVoucher = voucherMeta.isShipping;
+        const voucherDisc = voucherMeta.effectiveDiscount;
+        const foodVoucherDisc = isShipVoucher ? 0 : voucherDisc;
+        const shipVoucherDisc = isShipVoucher ? voucherDisc : 0;
+        const storeVoucherDiscount = !isShipVoucher && issuerType === 'STORE' ? voucherDisc : 0;
+        const platformVoucherDiscount = (isShipVoucher || issuerType === 'PLATFORM') ? voucherDisc : 0;
         const storeCoins = useCoins ? (Number(coinAllocationByStore[group.restaurantId]) || 0) : 0;
-        const storePayable = Math.max(0, group.subtotal - voucherDisc - storeCoins + storeShippingFee);
+        const storeFoodNet = Math.max(0, group.subtotal - foodVoucherDisc - storeCoins);
+        const storeShipNet = Math.max(0, storeShippingFee - shipVoucherDisc);
+        const storePayable = storeFoodNet + storeShipNet;
 
         const orderPayload = {
           customerId: user?.id || user?.userId || 'guest_user',
@@ -714,6 +791,8 @@ export default function Checkout() {
           coinDiscount: storeCoins,
           voucherCode: storeVoucher?.voucher_code || null,
           voucherIssuerType: issuerType,
+          voucherApplyTo: isShipVoucher ? 'SHIPPING' : 'ORDER',
+          shippingDiscount: shipVoucherDisc,
           storeVoucherDiscount,
           platformVoucherDiscount,
           driverNote: driverNote.trim() || undefined,
@@ -754,6 +833,8 @@ export default function Checkout() {
             voucherDiscount: voucherDisc,
             voucherCode: storeVoucher?.voucher_code || null,
             voucherIssuerType: issuerType,
+            voucherApplyTo: isShipVoucher ? 'SHIPPING' : 'ORDER',
+            shippingDiscount: shipVoucherDisc,
             storeVoucherDiscount,
             platformVoucherDiscount,
             coinDiscount: storeCoins,
@@ -984,6 +1065,10 @@ export default function Checkout() {
                 const storeDist = storeShipInfo?.distanceKm ?? estimatedDistance;
                 const storeFee = storeShipInfo?.feeData?.totalShippingFee ?? 16000;
                 const storeAppliedVoucher = appliedVouchersByStore[group.restaurantId];
+                const storeVoucherMeta = getEffectiveVoucherMeta(group, storeAppliedVoucher);
+                const storeNetShipFee = storeVoucherMeta.isShipping
+                  ? Math.max(0, storeFee - storeVoucherMeta.effectiveDiscount)
+                  : storeFee;
 
                 return (
                   <div
@@ -1014,7 +1099,17 @@ export default function Checkout() {
                           {group.restaurant.name}
                         </Link>
                         <span className="text-[11px] font-semibold text-gray-500 dark:text-stone-400 shrink-0">
-                          • {storeDist} km • Ship {storeFee.toLocaleString('vi-VN')}đ
+                          • {storeDist} km • Ship{' '}
+                          {storeVoucherMeta.isShipping && storeVoucherMeta.effectiveDiscount > 0 ? (
+                            <>
+                              <span className="line-through opacity-60 mr-1">{storeFee.toLocaleString('vi-VN')}đ</span>
+                              <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                                {storeNetShipFee === 0 ? 'Miễn phí' : `${storeNetShipFee.toLocaleString('vi-VN')}đ`}
+                              </span>
+                            </>
+                          ) : (
+                            `${storeFee.toLocaleString('vi-VN')}đ`
+                          )}
                         </span>
                       </div>
 
@@ -1115,7 +1210,9 @@ export default function Checkout() {
                         Tạm tính {group.totalItems} món
                         {storeAppliedVoucher && (
                           <span className="ml-2 font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                            • Mã {storeAppliedVoucher.voucher_code} (-{Number(storeAppliedVoucher.discount_amount).toLocaleString('vi-VN')}đ)
+                            • Mã {storeAppliedVoucher.voucher_code} (
+                            {storeVoucherMeta.isShipping ? 'Giảm ship ' : ''}-
+                            {storeVoucherMeta.effectiveDiscount.toLocaleString('vi-VN')}đ)
                           </span>
                         )}
                       </span>
@@ -1321,7 +1418,7 @@ export default function Checkout() {
 
             {appliedVouchersList.length > 0 && (
               <div className="space-y-2">
-                {appliedVouchersList.map(({ restaurantId, restaurantName, voucher }) => (
+                {appliedVouchersList.map(({ restaurantId, restaurantName, voucher, isShipping, effectiveDiscount }) => (
                   <div
                     key={restaurantId}
                     className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-700/50 rounded-2xl flex items-center justify-between animate-fadeIn gap-2"
@@ -1332,12 +1429,14 @@ export default function Checkout() {
                           {voucher.voucher_code}
                         </span>
                         <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                          - {Number(voucher.discount_amount).toLocaleString('vi-VN')} đ
+                          - {Number(effectiveDiscount).toLocaleString('vi-VN')} đ{isShipping ? ' ship' : ''}
                         </span>
                       </div>
                       <p className="text-[11px] text-emerald-700 dark:text-emerald-300/80 truncate">
                         {selectedGroups.length > 1 ? `${restaurantName} • ` : ''}
-                        {voucher.issuer_type === 'STORE'
+                        {isShipping
+                          ? 'Giảm phí vận chuyển • Tài trợ FoodFast'
+                          : voucher.issuer_type === 'STORE'
                           ? 'Ưu đãi riêng của Quán'
                           : 'Ưu đãi tài trợ bởi FoodFast'}
                       </p>
@@ -1438,12 +1537,12 @@ export default function Checkout() {
                 <span>Tiền món ăn ({selectedTotalItems} món{selectedGroups.length > 1 ? ` • ${selectedGroups.length} quán` : ''})</span>
                 <span className="font-medium text-gray-900 dark:text-[#ede6d8] whitespace-nowrap">{selectedFoodSubtotal.toLocaleString('vi-VN')} đ</span>
               </div>
-              {appliedVouchersList.map(({ restaurantId, restaurantName, voucher }) => (
+              {foodVouchersList.map(({ restaurantId, restaurantName, voucher, effectiveDiscount }) => (
                 <div key={restaurantId} className="flex justify-between text-emerald-600 dark:text-emerald-400 font-semibold animate-fadeIn gap-2">
                   <span className="truncate">
                     Giảm giá ({voucher.voucher_code}{selectedGroups.length > 1 ? ` • ${restaurantName}` : ''})
                   </span>
-                  <span className="whitespace-nowrap shrink-0">- {Number(voucher.discount_amount).toLocaleString('vi-VN')} đ</span>
+                  <span className="whitespace-nowrap shrink-0">- {Number(effectiveDiscount).toLocaleString('vi-VN')} đ</span>
                 </div>
               ))}
               {useCoins && coinDiscountAmount > 0 && (
@@ -1464,10 +1563,32 @@ export default function Checkout() {
                         : `Phí vận chuyển (${shippingByStoreMap[selectedGroups[0]?.restaurantId]?.distanceKm ?? estimatedDistance} km)`}
                     </span>
                   </span>
-                  <span className="font-bold text-gray-900 dark:text-[#ede6d8] whitespace-nowrap shrink-0">
-                    {currentShippingFee.toLocaleString('vi-VN')} đ
+                  <span className="font-bold text-gray-900 dark:text-[#ede6d8] whitespace-nowrap shrink-0 flex items-center gap-1.5">
+                    {totalShippingVoucherDiscount > 0 ? (
+                      <>
+                        <span className="text-xs font-normal text-gray-400 dark:text-[#ede6d8]/45 line-through">
+                          {currentShippingFee.toLocaleString('vi-VN')} đ
+                        </span>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-extrabold">
+                          {netShippingFee === 0 ? 'Miễn phí' : `${netShippingFee.toLocaleString('vi-VN')} đ`}
+                        </span>
+                      </>
+                    ) : (
+                      `${currentShippingFee.toLocaleString('vi-VN')} đ`
+                    )}
                   </span>
                 </div>
+                {shippingVouchersList.map(({ restaurantId, restaurantName, voucher, effectiveDiscount }) => (
+                  <div key={`ship_${restaurantId}`} className="flex justify-between text-emerald-600 dark:text-emerald-400 font-semibold text-xs animate-fadeIn gap-2">
+                    <span className="truncate flex items-center gap-1">
+                      <Bike className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Giảm phí ship ({voucher.voucher_code}{selectedGroups.length > 1 ? ` • ${restaurantName}` : ''})
+                      </span>
+                    </span>
+                    <span className="whitespace-nowrap shrink-0">- {Number(effectiveDiscount).toLocaleString('vi-VN')} đ</span>
+                  </div>
+                ))}
 
                 {(() => {
                   const firstFeeData = shippingByStoreMap[selectedGroups[0]?.restaurantId]?.feeData || shippingFeeData;

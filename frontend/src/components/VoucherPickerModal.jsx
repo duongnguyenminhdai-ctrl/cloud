@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Ticket, Truck, Store, BadgePercent, CheckCircle2 } from 'lucide-react';
 import Pagination, { paginateList } from './Pagination';
+import { isShippingVoucher } from '../utils/todayDeals';
 
 export default function VoucherPickerModal({
   isOpen,
@@ -22,7 +23,7 @@ export default function VoucherPickerModal({
 
   const normalizedVouchers = (Array.isArray(vouchers) ? vouchers : []).map((v) => {
     const isStore = v.issuer_type === 'STORE' || v.type === 'STORE';
-    const isFreeship = v.type === 'FREESHIP' || (!isStore && (v.code || '').toUpperCase().includes('FREESHIP'));
+    const isFreeship = v.type === 'FREESHIP' || (!isStore && isShippingVoucher(v));
     const categoryKey = isStore ? 'STORE' : isFreeship ? 'FREESHIP' : 'DISCOUNT';
     const badge = v.badge || (isStore ? 'Quán Tài Trợ' : isFreeship ? 'Freeship' : 'Voucher Sàn');
     const minOrder = Number(v.min_order_value || 0);

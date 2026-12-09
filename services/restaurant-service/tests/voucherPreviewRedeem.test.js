@@ -208,4 +208,78 @@ describe('Restaurant Service - Voucher Preview, Internal Redeem/Release & Isolat
       adminClient.sseReq.emit('close');
     }
   });
+
+  it('previewVoucher tách đúng voucher giảm phí ship (FREESHIP50 & FREE_SHIPPING), chặn trần theo shipping_fee và giữ nguyên FREESHIP50K giảm món', async () => {
+    // 1. Mã FREESHIP50 kiểu cũ trong DB (FIXED_AMOUNT 15k) -> tự nhận diện SHIPPING, trừ vào phí ship 24k, không trừ tiền món 70k
+    jest.spyOn(Voucher, 'findOne').mockResolvedValueOnce({
+      code: 'FREESHIP50',
+      title: 'Freeship 15.000đ cho đơn từ 50.000đ',
+      issuer_type: 'PLATFORM',
+      discount_type: 'FIXED_AMOUNT',
+      discount_value: 15000,
+      min_order_value: 50000,
+      usage_limit: 500,
+      used_count: 10,
+      is_active: true
+    });
+    const res1 = createMockRes();
+    await voucherController.previewVoucher(
+      { body: { voucher_code: 'FREESHIP50', cart_total: 70000, shipping_fee: 24000 }, user: { userId: 'u1' } },
+      res1
+    );
+    expect(res1.statusCode).toBe(200);
+    expect(res1.body.data.apply_to).toBe('SHIPPING');
+    expect(res1.body.data.is_shipping_voucher).toBe(true);
+    expect(res1.body.data.shipping_discount).toBe(15000);
+    expect(res1.body.data.food_discount).toBe(0);
+    expect(res1.body.data.final_total).toBe(70000);
+
+    // 2. Mã FREE_SHIPPING 20k áp cho đơn có phí ship 16k -> chỉ giảm tối đa đúng 16k phí ship
+    jest.spyOn(Voucher, 'findOne').mockResolvedValueOnce({
+      code: 'SHIP0D',
+      title: 'Miễn phí giao tối đa 20.000đ',
+      issuer_type: 'PLATFORM',
+      discount_type: 'FREE_SHIPPING',
+      apply_to: 'SHIPPING',
+      discount_value: 20000,
+      min_order_value: 0,
+      usage_limit: 100,
+      used_count: 0,
+      is_active: true
+    });
+    const res2 = createMockRes();
+    await voucherController.previewVoucher(
+      { body: { voucher_code: 'SHIP0D', cart_total: 70000, shipping_fee: 16000 }, user: { userId: 'u1' } },
+      res2
+    );
+    expect(res2.statusCode).toBe(200);
+    expect(res2.body.data.apply_to).toBe('SHIPPING');
+    expect(res2.body.data.shipping_discount).toBe(16000);
+    expect(res2.body.data.discount_amount).toBe(16000);
+
+    // 3. Mã FREESHIP50K (PERCENTAGE 50% tối đa 50k) vẫn là voucher giảm tiền món ăn (ORDER)
+    jest.spyOn(Voucher, 'findOne').mockResolvedValueOnce({
+      code: 'FREESHIP50K',
+      title: 'Đại Tiệc FoodFast - Giảm 50%',
+      issuer_type: 'PLATFORM',
+      discount_type: 'PERCENTAGE',
+      discount_value: 50,
+      max_discount_amount: 50000,
+      min_order_value: 0,
+      usage_limit: 1000,
+      used_count: 0,
+      is_active: true
+    });
+    const res3 = createMockRes();
+    await voucherController.previewVoucher(
+      { body: { voucher_code: 'FREESHIP50K', cart_total: 70000, shipping_fee: 24000 }, user: { userId: 'u1' } },
+      res3
+    );
+    expect(res3.statusCode).toBe(200);
+    expect(res3.body.data.apply_to).toBe('ORDER');
+    expect(res3.body.data.is_shipping_voucher).toBe(false);
+    expect(res3.body.data.food_discount).toBe(35000);
+    expect(res3.body.data.shipping_discount).toBe(0);
+    expect(res3.body.data.final_total).toBe(35000);
+  });
 });

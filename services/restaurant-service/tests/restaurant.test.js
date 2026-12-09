@@ -138,13 +138,17 @@ describe('Restaurant Service - Unit Tests (Jest + Supertest)', () => {
 
       const res = await request(app).post('/api/v1/vouchers/apply').send({
         voucher_code: 'FREESHIP50',
-        cart_total: 100000
+        cart_total: 100000,
+        shipping_fee: 24000
       });
 
       expect(res.statusCode).toBe(200);
       expect(res.body.success).toBe(true);
+      expect(res.body.data.apply_to).toBe('SHIPPING');
       expect(res.body.data.discount_amount).toBe(15000);
-      expect(res.body.data.final_total).toBe(85000);
+      expect(res.body.data.shipping_discount).toBe(15000);
+      expect(res.body.data.food_discount).toBe(0);
+      expect(res.body.data.final_total).toBe(100000);
       expect(decrQuota).toHaveBeenCalledWith('voucher:quota:FREESHIP50');
     });
 

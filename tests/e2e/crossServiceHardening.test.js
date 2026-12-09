@@ -386,9 +386,10 @@ describe('Cross-Service Zero-useDb Security, Phương án B & State Machine Hard
       {
         _id: '507f1f77bcf86cd799430022',
         code: 'FREESHIP66',
-        title: 'Giảm sâu 66k',
-        discount_type: 'FIXED_AMOUNT',
-        discount_value: 66000,
+        title: 'Freeship tối đa 20k đơn từ 50k',
+        discount_type: 'FREE_SHIPPING',
+        apply_to: 'SHIPPING',
+        discount_value: 20000,
         min_order_value: 50000,
         usage_limit: 5,
         used_count: 0,
@@ -540,7 +541,9 @@ describe('Cross-Service Zero-useDb Security, Phương án B & State Machine Hard
     expect(lateCancelRes.statusCode).toBe(400);
   });
 
-  it('CS-3: Phương án B + Đơn 0đ PAID vẫn PENDING Bếp + Chống race inFlightOrderIds + State Regression Guard + VNPay Replay Guard', async () => {
+  it('CS-3: Phương án B + Đơn 0đ PAID (Freeship trừ ship + Xu trừ món) vẫn PENDING Bếp + Chống race inFlightOrderIds + State Regression Guard + VNPay Replay Guard', async () => {
+    // Khách A dùng 50.000 Xu trả trọn món 50k + FREESHIP66 giảm trọn 16k phí ship -> đơn 0đ PAID hợp lệ
+    mockMemDb.users[0].coins = 50000;
     const zeroOrderRes = await request(orderApp)
       .post('/api/v1/orders')
       .set('Authorization', `Bearer ${tokenA}`)
@@ -548,11 +551,14 @@ describe('Cross-Service Zero-useDb Security, Phương án B & State Machine Hard
         restaurantId: restId,
         items: [{ menuItemId: 'dish_01', name: 'Bún Chả Hà Nội', price: 50000, quantity: 1 }],
         voucherCode: 'FREESHIP66',
-        coinDiscount: 16000,
+        coinDiscount: 50000,
         shippingFee: 16000,
         paymentMethod: 'VNPAY'
       });
     expect(zeroOrderRes.statusCode).toBe(201);
+    expect(zeroOrderRes.body.data.voucherApplyTo).toBe('SHIPPING');
+    expect(zeroOrderRes.body.data.shippingDiscount).toBe(16000);
+    expect(zeroOrderRes.body.data.coinDiscount).toBe(50000);
     expect(zeroOrderRes.body.data.totalPrice).toBe(0);
     expect(zeroOrderRes.body.data.paymentStatus).toBe('PAID');
     expect(zeroOrderRes.body.data.status).toBe('PENDING');

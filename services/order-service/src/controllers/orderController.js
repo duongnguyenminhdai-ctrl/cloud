@@ -328,6 +328,8 @@ exports.createOrder = async (req, res) => {
       voucherDiscount,
       voucherCode,
       voucherIssuerType,
+      voucherApplyTo,
+      shippingDiscount,
       storeVoucherDiscount,
       platformVoucherDiscount,
       shippingFee,
@@ -410,6 +412,12 @@ exports.createOrder = async (req, res) => {
     let resolvedShippingFee = Math.max(MIN_SHIPPING_FEE, Number(shippingFee) || MIN_SHIPPING_FEE);
     let resolvedCoinDiscount = Math.max(0, Math.round(Number(coinDiscount) || 0));
     let totalVoucherDisc = Math.max(0, Number(voucherDiscount) || 0);
+    let resolvedVoucherApplyTo =
+      String(voucherApplyTo || '').trim().toUpperCase() === 'SHIPPING' ? 'SHIPPING' : 'ORDER';
+    let resolvedShippingDiscount =
+      resolvedVoucherApplyTo === 'SHIPPING'
+        ? Math.min(resolvedShippingFee, Math.max(0, Number(shippingDiscount ?? totalVoucherDisc) || 0))
+        : 0;
     let resolvedIssuerType =
       voucherIssuerType === 'STORE' || voucherIssuerType === 'PLATFORM'
         ? voucherIssuerType
@@ -417,7 +425,7 @@ exports.createOrder = async (req, res) => {
         ? 'PLATFORM'
         : null;
     let resolvedStoreDiscount =
-      resolvedIssuerType === 'STORE'
+      resolvedVoucherApplyTo !== 'SHIPPING' && resolvedIssuerType === 'STORE'
         ? Math.max(0, Number(storeVoucherDiscount ?? totalVoucherDisc) || 0)
         : 0;
     let resolvedPlatformDiscount =
@@ -526,6 +534,9 @@ exports.createOrder = async (req, res) => {
 
       // Xác thực & trừ lượt Voucher nguyên tử qua restaurant-service Internal API
       totalVoucherDisc = 0;
+      resolvedVoucherApplyTo = 'ORDER';
+      resolvedShippingDiscount = 0;
+      let foodVoucherDiscount = 0;
       resolvedIssuerType = null;
       resolvedStoreDiscount = 0;
       resolvedPlatformDiscount = 0;
@@ -544,6 +555,7 @@ exports.createOrder = async (req, res) => {
             body: JSON.stringify({
               voucher_code: cleanVoucherCode,
               cart_total: grossItemsTotal,
+              shipping_fee: resolvedShippingFee,
               store_id: String(restaurantId),
               userId: String(resolvedCustomerId)
             }),
@@ -567,14 +579,42 @@ exports.createOrder = async (req, res) => {
 
         redeemedVoucherCode = cleanVoucherCode;
         const vData = voucherResJson.data;
-        totalVoucherDisc = Math.min(grossItemsTotal, Math.max(0, Number(vData.discount_amount) || 0));
+        const vApplyTo = String(vData.apply_to || '').trim().toUpperCase();
+        const vDiscType = String(vData.discount_type || '').trim().toUpperCase();
+        const isShippingVch =
+          vApplyTo === 'SHIPPING' ||
+          vData.is_shipping_voucher === true ||
+          vDiscType === 'FREE_SHIPPING' ||
+          (vApplyTo !== 'ORDER' && vData.issuer_type !== 'STORE' && vDiscType !== 'PERCENTAGE' && /^FREESHIP/i.test(cleanVoucherCode));
+
         resolvedIssuerType = vData.issuer_type === 'STORE' ? 'STORE' : 'PLATFORM';
-        if (resolvedIssuerType === 'STORE') {
-          resolvedStoreDiscount = totalVoucherDisc;
+
+        if (isShippingVch) {
+          resolvedVoucherApplyTo = 'SHIPPING';
+          resolvedShippingDiscount = Math.min(
+            resolvedShippingFee,
+            Math.max(0, Number(vData.shipping_discount ?? vData.discount_amount) || 0)
+          );
+          foodVoucherDiscount = 0;
+          totalVoucherDisc = resolvedShippingDiscount;
+          resolvedStoreDiscount = 0;
+          resolvedPlatformDiscount = resolvedShippingDiscount;
         } else {
-          resolvedPlatformDiscount = totalVoucherDisc;
+          resolvedVoucherApplyTo = 'ORDER';
+          resolvedShippingDiscount = 0;
+          foodVoucherDiscount = Math.min(grossItemsTotal, Math.max(0, Number(vData.discount_amount) || 0));
+          totalVoucherDisc = foodVoucherDiscount;
+          if (resolvedIssuerType === 'STORE') {
+            resolvedStoreDiscount = foodVoucherDiscount;
+          } else {
+            resolvedPlatformDiscount = foodVoucherDiscount;
+          }
         }
       }
+
+      // Giới hạn Xu tối đa bằng tiền món ăn sau voucher giảm món (không bị ảnh hưởng bởi voucher giảm phí ship)
+      const maxCoinEligibleFood = Math.max(0, grossItemsTotal - foodVoucherDiscount);
+      resolvedCoinDiscount = Math.min(resolvedCoinDiscount, maxCoinEligibleFood);
 
       if (resolvedCoinDiscount > 0) {
         const coinCtrl = new AbortController();
@@ -626,10 +666,12 @@ exports.createOrder = async (req, res) => {
         deductedUserId = String(resolvedCustomerId);
       }
 
-      calculatedTotal = Math.max(0, grossItemsTotal + resolvedShippingFee - resolvedCoinDiscount - totalVoucherDisc);
+      const netFoodTotal = Math.max(0, grossItemsTotal - foodVoucherDiscount - resolvedCoinDiscount);
+      const netShippingFee = Math.max(0, resolvedShippingFee - resolvedShippingDiscount);
+      calculatedTotal = netFoodTotal + netShippingFee;
     } else {
       resolvedStoreDiscount =
-        resolvedIssuerType === 'STORE'
+        resolvedVoucherApplyTo !== 'SHIPPING' && resolvedIssuerType === 'STORE'
           ? Math.min(resolvedOriginalTotal, resolvedStoreDiscount)
           : 0;
     }
@@ -661,8 +703,10 @@ exports.createOrder = async (req, res) => {
       voucherRedeemed: Boolean(redeemedVoucherCode),
       voucherReleased: false,
       voucherIssuerType: resolvedIssuerType,
+      voucherApplyTo: resolvedVoucherApplyTo,
       storeVoucherDiscount: resolvedStoreDiscount,
       platformVoucherDiscount: resolvedPlatformDiscount,
+      shippingDiscount: resolvedShippingDiscount,
       shippingFee: resolvedShippingFee,
       rouletteSessionId: null,
       coinBonusMultiplier,

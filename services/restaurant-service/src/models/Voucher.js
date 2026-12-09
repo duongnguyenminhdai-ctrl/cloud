@@ -30,8 +30,13 @@ const voucherSchema = new mongoose.Schema(
     },
     discount_type: {
       type: String,
-      enum: ['PERCENTAGE', 'FIXED_AMOUNT'],
+      enum: ['PERCENTAGE', 'FIXED_AMOUNT', 'FREE_SHIPPING'],
       required: [true, 'Loại giảm giá không được để trống']
+    },
+    apply_to: {
+      type: String,
+      enum: ['ORDER', 'SHIPPING'],
+      default: null
     },
     discount_value: {
       type: Number,

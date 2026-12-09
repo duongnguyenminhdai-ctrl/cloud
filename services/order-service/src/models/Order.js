@@ -77,11 +77,20 @@ const orderSchema = new mongoose.Schema(
       enum: ['PLATFORM', 'STORE', null],
       default: null
     },
+    voucherApplyTo: {
+      type: String,
+      enum: ['ORDER', 'SHIPPING'],
+      default: 'ORDER'
+    },
     storeVoucherDiscount: {
       type: Number,
       default: 0
     },
     platformVoucherDiscount: {
+      type: Number,
+      default: 0
+    },
+    shippingDiscount: {
       type: Number,
       default: 0
     },

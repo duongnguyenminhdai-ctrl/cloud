@@ -78,6 +78,7 @@ describe('Today Deals ("Ưu đãi hôm nay") — Lọc thật, xếp hạng côn
     expect(estimateVoucherScore(v20NoCap)).toBeGreaterThan(estimateVoucherScore(vFixed10k));
 
     expect(formatVoucherDealLabel({ code: 'FREESHIP50', discount_type: 'FIXED_AMOUNT', discount_value: 15000 })).toBe('Freeship 15k');
+    expect(formatVoucherDealLabel({ code: 'SHIP0D', discount_type: 'FREE_SHIPPING', discount_value: 20000 })).toBe('Freeship 20k');
     expect(formatVoucherDealLabel({ code: 'SALE25', discount_type: 'PERCENTAGE', discount_value: 25 })).toBe('Giảm 25%');
     expect(formatVoucherDealLabel({ code: 'FOODFAST10', discount_type: 'FIXED_AMOUNT', discount_value: 10000 })).toBe('Giảm 10k');
   });

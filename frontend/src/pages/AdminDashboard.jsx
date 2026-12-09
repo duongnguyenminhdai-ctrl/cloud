@@ -1338,6 +1338,7 @@ export default function AdminDashboard() {
         ...voucherForm,
         code: voucherForm.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, ''),
         discount_value: Number(voucherForm.discount_value),
+        apply_to: voucherForm.discount_type === 'FREE_SHIPPING' ? 'SHIPPING' : 'ORDER',
         max_discount_amount: voucherForm.discount_type === 'PERCENTAGE' && voucherForm.max_discount_amount ? Number(voucherForm.max_discount_amount) : null,
         min_order_value: Math.max(0, Number(voucherForm.min_order_value) || 0),
         usage_limit: Math.max(1, Number(voucherForm.usage_limit) || 100),
@@ -2597,6 +2598,10 @@ export default function AdminDashboard() {
                                     </span>
                                   )}
                                 </div>
+                              ) : v.discount_type === 'FREE_SHIPPING' || v.apply_to === 'SHIPPING' ? (
+                                <span className="font-bold text-teal-700 text-xs">
+                                  Freeship {formatVND(v.discount_value)}
+                                </span>
                               ) : (
                                 <span className="font-bold text-emerald-800 text-xs">
                                   Giảm {formatVND(v.discount_value)}
@@ -4935,33 +4940,44 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              {/* Loại giảm giá: Phần trăm vs Số tiền */}
+              {/* Loại giảm giá: Phần trăm vs Số tiền vs Freeship */}
               <div>
                 <label className="block font-bold text-slate-300 mb-1.5">
                   3. Loại hình giảm giá *
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setVoucherForm({ ...voucherForm, discount_type: 'PERCENTAGE' })}
-                    className={`py-2 px-3 rounded-xl border flex items-center justify-center gap-2 font-bold transition ${voucherForm.discount_type === 'PERCENTAGE'
+                    className={`py-2 px-3 rounded-xl border flex items-center justify-center gap-1.5 font-bold transition ${voucherForm.discount_type === 'PERCENTAGE'
                         ? 'bg-orange-500/20 border-orange-500 text-orange-300 shadow-sm'
                         : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-600'
                       }`}
                   >
-                    <Percent className="w-4 h-4" />
-                    Giảm theo % (Phần trăm)
+                    <Percent className="w-4 h-4 shrink-0" />
+                    Giảm theo %
                   </button>
                   <button
                     type="button"
                     onClick={() => setVoucherForm({ ...voucherForm, discount_type: 'FIXED_AMOUNT' })}
-                    className={`py-2 px-3 rounded-xl border flex items-center justify-center gap-2 font-bold transition ${voucherForm.discount_type === 'FIXED_AMOUNT'
+                    className={`py-2 px-3 rounded-xl border flex items-center justify-center gap-1.5 font-bold transition ${voucherForm.discount_type === 'FIXED_AMOUNT'
                         ? 'bg-orange-500/20 border-orange-500 text-orange-300 shadow-sm'
                         : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-600'
                       }`}
                   >
-                    <DollarSign className="w-4 h-4" />
-                    Giảm số tiền cố định (đ)
+                    <DollarSign className="w-4 h-4 shrink-0" />
+                    Giảm tiền món (đ)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoucherForm({ ...voucherForm, discount_type: 'FREE_SHIPPING' })}
+                    className={`py-2 px-3 rounded-xl border flex items-center justify-center gap-1.5 font-bold transition ${voucherForm.discount_type === 'FREE_SHIPPING'
+                        ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 shadow-sm'
+                        : 'bg-slate-900 border-slate-700 text-slate-400 hover:border-slate-600'
+                      }`}
+                  >
+                    <Bike className="w-4 h-4 shrink-0" />
+                    Giảm phí ship (đ)
                   </button>
                 </div>
               </div>
@@ -5291,6 +5307,8 @@ export default function AdminDashboard() {
                     <div className="text-white font-bold text-xs truncate mt-0.5">
                       {voucherForm.title || (voucherForm.discount_type === 'PERCENTAGE'
                         ? `Giảm ${voucherForm.discount_value || 0}%${voucherForm.max_discount_amount ? ` tối đa ${formatVND(voucherForm.max_discount_amount)}` : ''}`
+                        : voucherForm.discount_type === 'FREE_SHIPPING'
+                        ? `Freeship ${formatVND(voucherForm.discount_value || 0)}`
                         : `Giảm ${formatVND(voucherForm.discount_value || 0)}`)}
                     </div>
                     <div className="text-slate-400 text-[10px] flex items-center gap-2 mt-0.5">

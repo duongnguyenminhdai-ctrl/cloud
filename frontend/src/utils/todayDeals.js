@@ -51,6 +51,21 @@ export function estimateVoucherScore(voucher) {
   return value;
 }
 
+export function isShippingVoucher(voucher) {
+  if (!voucher) return false;
+  const applyTo = String(voucher.apply_to || voucher.voucherApplyTo || '').trim().toUpperCase();
+  if (applyTo === 'SHIPPING') return true;
+  if (applyTo === 'ORDER' || applyTo === 'FOOD') return false;
+  const discountType = String(voucher.discount_type || '').trim().toUpperCase();
+  if (discountType === 'FREE_SHIPPING') return true;
+  const code = String(voucher.code || voucher.voucher_code || voucher.voucherCode || '').trim().toUpperCase();
+  const issuerType = String(voucher.issuer_type || voucher.voucherIssuerType || '').trim().toUpperCase();
+  if (issuerType !== 'STORE' && discountType !== 'PERCENTAGE' && /^FREESHIP/i.test(code)) {
+    return true;
+  }
+  return false;
+}
+
 export function formatVoucherDealLabel(voucher) {
   if (!voucher) return 'Ưu đãi';
   const value = Number(voucher.discount_value) || 0;
@@ -61,7 +76,7 @@ export function formatVoucherDealLabel(voucher) {
   if (voucher.discount_type === 'PERCENTAGE') {
     return `Giảm ${value}%`;
   }
-  if (code.includes('FREESHIP') || title.includes('freeship') || title.includes('miễn phí giao')) {
+  if (isShippingVoucher(voucher) || code.includes('FREESHIP') || title.includes('freeship') || title.includes('miễn phí giao')) {
     return `Freeship ${formattedAmount}`;
   }
   return `Giảm ${formattedAmount}`;

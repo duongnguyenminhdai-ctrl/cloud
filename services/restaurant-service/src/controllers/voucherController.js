@@ -9,6 +9,29 @@ const { client, decrQuota, incrQuota, setQuota } = require('../config/redis');
 const { broadcastAdminEvent, broadcastPublicEvent, emitStoreUpdate } = require('../utils/realtimeHub');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 
+const ALLOWED_DISCOUNT_TYPES = ['PERCENTAGE', 'FIXED_AMOUNT', 'FREE_SHIPPING'];
+
+/**
+ * Xác định voucher có phải loại giảm phí vận chuyển (SHIPPING) hay giảm tiền món ăn (ORDER).
+ * Hỗ trợ tương thích ngược cho các mã Freeship cũ trong DB (VD: FREESHIP50 lưu FIXED_AMOUNT),
+ * nhưng vẫn giữ nguyên mã phần trăm như FREESHIP50K (Giảm 50% tiền món) thuộc nhóm ORDER.
+ */
+function isShippingVoucher(voucher) {
+  if (!voucher) return false;
+  const applyTo = String(voucher.apply_to || voucher.voucherApplyTo || '').trim().toUpperCase();
+  if (applyTo === 'SHIPPING') return true;
+  if (applyTo === 'ORDER' || applyTo === 'FOOD') return false;
+  const discountType = String(voucher.discount_type || '').trim().toUpperCase();
+  if (discountType === 'FREE_SHIPPING') return true;
+  const code = String(voucher.code || voucher.voucher_code || voucher.voucherCode || '').trim().toUpperCase();
+  const issuerType = String(voucher.issuer_type || voucher.voucherIssuerType || '').trim().toUpperCase();
+  if (issuerType !== 'STORE' && discountType !== 'PERCENTAGE' && /^FREESHIP/i.test(code)) {
+    return true;
+  }
+  return false;
+}
+exports.isShippingVoucher = isShippingVoucher;
+
 function emitVoucherUpdate(action, voucher, store = null) {
   const storeId = voucher?.store_id ? String(voucher.store_id) : (store?._id ? String(store._id) : null);
   broadcastAdminEvent('voucher.updated', { action, code: voucher?.code, storeId });
@@ -37,7 +60,8 @@ async function seedDefaultVouchers() {
           code: 'FREESHIP50',
           title: 'Freeship 15.000đ cho đơn từ 50.000đ',
           issuer_type: 'PLATFORM',
-          discount_type: 'FIXED_AMOUNT',
+          discount_type: 'FREE_SHIPPING',
+          apply_to: 'SHIPPING',
           discount_value: 15000,
           min_order_value: 50000,
           usage_limit: 500,
@@ -119,6 +143,19 @@ async function seedDefaultVouchers() {
         });
         await setQuota('voucher:quota:GIAM30K', 10000);
       }
+      // Chuẩn hóa FREESHIP50 cũ trong DB sang loại giảm phí vận chuyển (FREE_SHIPPING / SHIPPING)
+      if (typeof Voucher.updateOne === 'function') {
+        try {
+          await Promise.resolve(
+            Voucher.updateOne(
+              { code: 'FREESHIP50', $or: [{ apply_to: null }, { apply_to: { $exists: false } }] },
+              { $set: { discount_type: 'FREE_SHIPPING', apply_to: 'SHIPPING' } }
+            )
+          );
+        } catch {
+          // Bỏ qua lỗi cập nhật tương thích ngược nếu đang chạy trong môi trường mock
+        }
+      }
     }
   } catch (err) {
     console.warn('[Voucher] Lỗi seed voucher:', err.message);
@@ -136,7 +173,7 @@ if (mongoose.connection && mongoose.connection.readyState === 1) {
 /**
  * Helper dùng chung kiểm tra điều kiện hợp lệ & tính mức giảm giá Voucher (không trừ lượt)
  */
-async function validateVoucherForCheckout({ voucher_code, cart_total, store_id, currentUserId, authHeader }) {
+async function validateVoucherForCheckout({ voucher_code, cart_total, shipping_fee, store_id, currentUserId, authHeader }) {
   if (!voucher_code) {
     return { ok: false, status: 400, message: 'Vui lòng cung cấp mã voucher (voucher_code)' };
   }
@@ -233,20 +270,55 @@ async function validateVoucherForCheckout({ voucher_code, cart_total, store_id, 
     }
   }
 
+  const shippingVoucher = isShippingVoucher(voucher);
+  const applyTo = shippingVoucher ? 'SHIPPING' : 'ORDER';
+  const hasShippingFee =
+    shipping_fee !== undefined &&
+    shipping_fee !== null &&
+    shipping_fee !== '' &&
+    !isNaN(Number(shipping_fee));
+  const shipBase = hasShippingFee ? Math.max(0, Number(shipping_fee)) : null;
+
   let discountAmount = 0;
-  if (voucher.discount_type === 'PERCENTAGE') {
+  if (shippingVoucher) {
+    if (voucher.discount_type === 'PERCENTAGE') {
+      const baseForPct = shipBase !== null ? shipBase : total;
+      discountAmount = Math.round((baseForPct * voucher.discount_value) / 100);
+      if (voucher.max_discount_amount && discountAmount > voucher.max_discount_amount) {
+        discountAmount = voucher.max_discount_amount;
+      }
+    } else {
+      discountAmount = Math.max(0, Number(voucher.discount_value) || 0);
+    }
+    if (shipBase !== null) {
+      discountAmount = Math.min(discountAmount, shipBase);
+    }
+  } else if (voucher.discount_type === 'PERCENTAGE') {
     discountAmount = Math.round((total * voucher.discount_value) / 100);
     if (voucher.max_discount_amount && discountAmount > voucher.max_discount_amount) {
       discountAmount = voucher.max_discount_amount;
     }
+    discountAmount = Math.min(discountAmount, total);
   } else if (voucher.discount_type === 'FIXED_AMOUNT') {
-    discountAmount = voucher.discount_value;
+    discountAmount = Math.min(Math.max(0, Number(voucher.discount_value) || 0), total);
   }
 
-  discountAmount = Math.min(discountAmount, total);
-  const finalTotal = Math.max(0, total - discountAmount);
+  const shippingDiscount = shippingVoucher ? discountAmount : 0;
+  const foodDiscount = shippingVoucher ? 0 : discountAmount;
+  const finalTotal = Math.max(0, total - foodDiscount);
 
-  return { ok: true, voucher, cleanCode, total, discountAmount, finalTotal };
+  return {
+    ok: true,
+    voucher,
+    cleanCode,
+    total,
+    applyTo,
+    isShippingVoucher: shippingVoucher,
+    discountAmount,
+    shippingDiscount,
+    foodDiscount,
+    finalTotal
+  };
 }
 
 /**
@@ -255,11 +327,12 @@ async function validateVoucherForCheckout({ voucher_code, cart_total, store_id, 
  */
 exports.previewVoucher = async (req, res) => {
   try {
-    const { voucher_code, cart_total, store_id } = req.body || {};
+    const { voucher_code, cart_total, shipping_fee, store_id } = req.body || {};
     const currentUserId = req.user?.userId || req.user?.id || null;
     const validation = await validateVoucherForCheckout({
       voucher_code,
       cart_total,
+      shipping_fee,
       store_id,
       currentUserId,
       authHeader: req.headers?.authorization
@@ -272,7 +345,17 @@ exports.previewVoucher = async (req, res) => {
       });
     }
 
-    const { voucher, cleanCode, total, discountAmount, finalTotal } = validation;
+    const {
+      voucher,
+      cleanCode,
+      total,
+      applyTo,
+      isShippingVoucher: isShipVch,
+      discountAmount,
+      shippingDiscount,
+      foodDiscount,
+      finalTotal
+    } = validation;
     if (
       voucher.usage_limit !== undefined &&
       voucher.usage_limit !== null &&
@@ -287,17 +370,23 @@ exports.previewVoucher = async (req, res) => {
     return res.status(200).json({
       success: true,
       preview: true,
-      message: `Mã [${voucher.code}] hợp lệ! Dự kiến giảm ${discountAmount.toLocaleString('vi-VN')} đ.`,
+      message: isShipVch
+        ? `Mã [${voucher.code}] hợp lệ! Dự kiến giảm ${discountAmount.toLocaleString('vi-VN')} đ phí vận chuyển.`
+        : `Mã [${voucher.code}] hợp lệ! Dự kiến giảm ${discountAmount.toLocaleString('vi-VN')} đ.`,
       data: {
         voucher_code: voucher.code,
         title: voucher.title,
         issuer_type: voucher.issuer_type,
         store_id: voucher.store_id || null,
         discount_type: voucher.discount_type,
+        apply_to: applyTo,
+        is_shipping_voucher: isShipVch,
         discount_value: voucher.discount_value,
         max_discount_amount: voucher.max_discount_amount || null,
         min_order_value: voucher.min_order_value || 0,
         discount_amount: discountAmount,
+        shipping_discount: shippingDiscount,
+        food_discount: foodDiscount,
         original_total: total,
         final_total: finalTotal
       }
@@ -317,7 +406,7 @@ exports.previewVoucher = async (req, res) => {
  */
 exports.applyVoucher = async (req, res) => {
   try {
-    const { voucher_code, cart_total, store_id, preview, dry_run, userId } = req.body || {};
+    const { voucher_code, cart_total, shipping_fee, store_id, preview, dry_run, userId } = req.body || {};
     if (preview === true || dry_run === true) {
       return exports.previewVoucher(req, res);
     }
@@ -328,6 +417,7 @@ exports.applyVoucher = async (req, res) => {
     const validation = await validateVoucherForCheckout({
       voucher_code,
       cart_total,
+      shipping_fee,
       store_id,
       currentUserId,
       authHeader: req.headers?.authorization
@@ -340,7 +430,17 @@ exports.applyVoucher = async (req, res) => {
       });
     }
 
-    const { voucher, cleanCode, total, discountAmount, finalTotal } = validation;
+    const {
+      voucher,
+      cleanCode,
+      total,
+      applyTo,
+      isShippingVoucher: isShipVch,
+      discountAmount,
+      shippingDiscount,
+      foodDiscount,
+      finalTotal
+    } = validation;
 
     // 2.5 Kiểm tra số lượng còn lại bằng Redis (Concurrency Control / Race Condition Prevention)
     const redisQuotaKey = `voucher:quota:${voucher.code}`;
@@ -411,17 +511,23 @@ exports.applyVoucher = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: `Áp dụng mã [${voucher.code}] thành công! Bạn được giảm ${discountAmount.toLocaleString('vi-VN')} đ.`,
+      message: isShipVch
+        ? `Áp dụng mã [${voucher.code}] thành công! Bạn được giảm ${discountAmount.toLocaleString('vi-VN')} đ phí vận chuyển.`
+        : `Áp dụng mã [${voucher.code}] thành công! Bạn được giảm ${discountAmount.toLocaleString('vi-VN')} đ.`,
       data: {
         voucher_code: voucher.code,
         title: voucher.title,
         issuer_type: voucher.issuer_type,
         store_id: voucher.store_id || null,
         discount_type: voucher.discount_type,
+        apply_to: applyTo,
+        is_shipping_voucher: isShipVch,
         discount_value: voucher.discount_value,
         max_discount_amount: voucher.max_discount_amount || null,
         min_order_value: voucher.min_order_value || 0,
         discount_amount: discountAmount,
+        shipping_discount: shippingDiscount,
+        food_discount: foodDiscount,
         original_total: total,
         final_total: finalTotal
       }
@@ -594,13 +700,25 @@ exports.createVoucher = async (req, res) => {
       });
     }
 
+    const resolvedApplyTo =
+      req.body.apply_to === 'SHIPPING' || req.body.apply_to === 'ORDER'
+        ? req.body.apply_to
+        : isShippingVoucher({ code: cleanCode, discount_type, issuer_type: issuer_type || 'PLATFORM' })
+        ? 'SHIPPING'
+        : 'ORDER';
+
     const newVoucher = new Voucher({
       code: cleanCode,
-      title: title || `Giảm ${discount_value}${discount_type === 'PERCENTAGE' ? '%' : 'đ'}`,
+      title:
+        title ||
+        (discount_type === 'FREE_SHIPPING'
+          ? `Freeship ${Number(discount_value).toLocaleString('vi-VN')}đ`
+          : `Giảm ${discount_value}${discount_type === 'PERCENTAGE' ? '%' : 'đ'}`),
       issuer_type: issuer_type || 'PLATFORM',
       store_id: store_id || null,
       city_code: (req.body.city_code || 'ALL').toLowerCase().trim(),
       discount_type,
+      apply_to: resolvedApplyTo,
       discount_value: Number(discount_value),
       max_discount_amount: max_discount_amount ? Number(max_discount_amount) : null,
       min_order_value: min_order_value ? Number(min_order_value) : 0,
@@ -743,10 +861,10 @@ exports.adminCreateVoucher = async (req, res) => {
       });
     }
 
-    if (!discount_type || !['PERCENTAGE', 'FIXED_AMOUNT'].includes(discount_type)) {
+    if (!discount_type || !ALLOWED_DISCOUNT_TYPES.includes(discount_type)) {
       return res.status(400).json({
         success: false,
-        message: 'Loại giảm giá không hợp lệ (PERCENTAGE hoặc FIXED_AMOUNT)'
+        message: 'Loại giảm giá không hợp lệ (PERCENTAGE, FIXED_AMOUNT hoặc FREE_SHIPPING)'
       });
     }
 
@@ -786,12 +904,25 @@ exports.adminCreateVoucher = async (req, res) => {
       }
     }
 
+    const resolvedApplyTo =
+      req.body.apply_to === 'SHIPPING' || req.body.apply_to === 'ORDER'
+        ? req.body.apply_to
+        : isShippingVoucher({ code: cleanCode, discount_type, issuer_type })
+        ? 'SHIPPING'
+        : 'ORDER';
+
     const newVoucher = new Voucher({
       code: cleanCode,
-      title: title && title.trim() ? title.trim() : `Mã giảm ${numValue}${discount_type === 'PERCENTAGE' ? '%' : 'đ'}`,
+      title:
+        title && title.trim()
+          ? title.trim()
+          : discount_type === 'FREE_SHIPPING'
+          ? `Freeship ${numValue.toLocaleString('vi-VN')}đ`
+          : `Mã giảm ${numValue}${discount_type === 'PERCENTAGE' ? '%' : 'đ'}`,
       issuer_type: issuer_type === 'STORE' ? 'STORE' : 'PLATFORM',
       store_id: issuer_type === 'STORE' ? (store_id || null) : null,
       discount_type,
+      apply_to: resolvedApplyTo,
       discount_value: numValue,
       max_discount_amount: (discount_type === 'PERCENTAGE' && max_discount_amount) ? Number(max_discount_amount) : null,
       min_order_value: min_order_value ? Math.max(0, Number(min_order_value)) : 0,
@@ -852,8 +983,17 @@ exports.adminUpdateVoucher = async (req, res) => {
     }
 
     if (title !== undefined) voucher.title = title.trim();
-    if (discount_type && ['PERCENTAGE', 'FIXED_AMOUNT'].includes(discount_type)) {
+    if (discount_type && ALLOWED_DISCOUNT_TYPES.includes(discount_type)) {
       voucher.discount_type = discount_type;
+      if (discount_type === 'FREE_SHIPPING') {
+        voucher.apply_to = 'SHIPPING';
+      } else if (req.body.apply_to === 'ORDER' || req.body.apply_to === 'SHIPPING') {
+        voucher.apply_to = req.body.apply_to;
+      } else if (voucher.apply_to === 'SHIPPING') {
+        voucher.apply_to = 'ORDER';
+      }
+    } else if (req.body.apply_to === 'ORDER' || req.body.apply_to === 'SHIPPING') {
+      voucher.apply_to = req.body.apply_to;
     }
     if (discount_value !== undefined && Number(discount_value) > 0) {
       voucher.discount_value = Number(discount_value);
@@ -1139,8 +1279,17 @@ exports.merchantUpdateVoucher = async (req, res) => {
     } = req.body;
 
     if (title !== undefined) voucher.title = title.trim();
-    if (discount_type && ['PERCENTAGE', 'FIXED_AMOUNT'].includes(discount_type)) {
+    if (discount_type && ALLOWED_DISCOUNT_TYPES.includes(discount_type)) {
       voucher.discount_type = discount_type;
+      if (discount_type === 'FREE_SHIPPING') {
+        voucher.apply_to = 'SHIPPING';
+      } else if (req.body.apply_to === 'ORDER' || req.body.apply_to === 'SHIPPING') {
+        voucher.apply_to = req.body.apply_to;
+      } else if (voucher.apply_to === 'SHIPPING') {
+        voucher.apply_to = 'ORDER';
+      }
+    } else if (req.body.apply_to === 'ORDER' || req.body.apply_to === 'SHIPPING') {
+      voucher.apply_to = req.body.apply_to;
     }
     if (discount_value !== undefined && Number(discount_value) > 0) {
       voucher.discount_value = Number(discount_value);
