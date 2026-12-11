@@ -38,6 +38,14 @@
 
 ## 3. Hướng dẫn Trải nghiệm & Cài đặt Nhanh
 
+### So sánh nhanh 3 cách chạy hệ thống
+
+| Cách chạy | Cần `.env`? | Dữ liệu & Phạm vi tính năng |
+| :--- | :---: | :--- |
+| **1. Link trực tiếp (`https://lmh.id.vn`)** | **Không** | **Đầy đủ 100%** (sẵn dữ liệu quán/món thật trên MongoDB Atlas, sẵn VNPay Sandbox, Gmail OTP, Google OAuth, Firebase SMS, Cloudinary và Trợ lý AI Gemini qua AWS SSM). |
+| **2. Docker Compose** (`docker compose up --build -d`) | **Không bắt buộc** | **Chạy ngay toàn bộ luồng cốt lõi** trên MongoDB 7 local (5 DB độc lập), Redis, RabbitMQ: đăng ký/đăng nhập, tạo/duyệt quán, thực đơn/topping, giỏ đa quán, đặt món COD, Phương án B, giao hàng, ví & Xu. Chỉ cần tạo `.env` nếu muốn bật thêm VNPay / Gmail OTP / Google OAuth / Cloudinary / Gemini AI. |
+| **3. Node.js trực tiếp** (`npm start` từng service) | **Bắt buộc** | Cần tạo `.env` (tối thiểu `MONGO_URI_*` và `JWT_SECRET`) và tự cài sẵn MongoDB, Redis, RabbitMQ trên máy (dành cho phát triển/debug mã nguồn). |
+
 ### Cách 1: Trải nghiệm trực tiếp trên Production AWS *(Không cần cài đặt)*
 Truy cập ngay: **[https://lmh.id.vn](https://lmh.id.vn)**
 - Hệ thống chạy always-on trên **AWS ECS Fargate (`ap-southeast-1`)** qua ALB HTTPS.
