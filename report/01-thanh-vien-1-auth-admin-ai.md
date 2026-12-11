@@ -1,8 +1,8 @@
 # 01. SỔ TAY ÔN TẬP & VẤN ĐÁP — THÀNH VIÊN 1: NGUYỄN MINH ĐẠI DƯƠNG (`N23DCCN082`)
-## Phân hệ: Xác thực (Auth), Thu hồi Phiên Realtime, Quản trị Admin & Rút tiền, Hạ tầng Gateway, Khám phá & Trợ lý AI Gemini
+## Phân hệ: Auth Service, Bảo mật Phiên, Quản trị Hệ thống (+ Khám phá & Trợ lý AI Gemini)
 
 > **Thành viên phụ trách:** **Nguyễn Minh Đại Dương — `N23DCCN082`**
-> **Phạm vi phụ trách:** Bạn là người làm chủ "cửa ngõ" vào hệ thống FoodFast — từ lúc người dùng mở trang chủ/Intro, đăng nhập đa phương thức (bao gồm thông báo Google OAuth lần đầu & thu hồi phiên realtime 3 lớp), xác thực SĐT SMS, điểm danh tích Xu, quản lý hồ sơ, cho tới bảng điều khiển Quản trị viên (Admin + Quản lý yêu cầu rút tiền), API Gateway/Cloud Deploy và Trợ lý AI Gemini riêng cho FoodFast.
+> **Phạm vi phụ trách (theo `BAO_CAO_CUOI_KY.docx`):** Bạn là người làm chủ **Auth Service, Bảo mật phiên và Quản trị hệ thống** của FoodFast — từ lúc người dùng mở trang chủ/Intro, đăng nhập đa phương thức (bao gồm thông báo Google OAuth lần đầu & thu hồi phiên realtime 3 lớp), xác thực SĐT SMS, điểm danh tích Xu, quản lý hồ sơ, cho tới bảng điều khiển Quản trị viên (Admin + Quản lý yêu cầu rút tiền) và Trợ lý AI Gemini riêng cho FoodFast. *(Phần Hạ tầng AWS, CloudFormation, Gateway & CI/CD được chuyển giao cho Thành viên 3 — Lê Mạnh Hùng tại [`03-thanh-vien-3-order-payment-delivery.md`](./03-thanh-vien-3-order-payment-delivery.md)).*
 
 ---
 
@@ -25,7 +25,7 @@
 | `services/restaurant-service/src/config/foodfastKnowledge.md` | File điều lệ & cấu trúc web chính thức bơm vào `systemInstruction` của Gemini. |
 | `services/restaurant-service/src/controllers/rouletteController.js` | Hòm Món Ngon giải trí ("Hôm nay ăn gì?"): `spinRoulette`, `getRouletteConfig`, `updateRouletteConfig` (Admin quản lý món trong `RouletteConfig`). |
 | `services/restaurant-service/src/controllers/recommendationController.js` | `getRecommendedStores`: Gợi ý quán ăn theo tọa độ & thành phố kèm Redis Geo-Grid cache. |
-| `aws/01-foundation.yaml`, `aws/02-ecs-services.yaml`, `aws/03-ops-and-cicd.yaml`, `.github/workflows/deploy-aws.yml`, `frontend/Dockerfile.aws`, `frontend/nginx.aws.conf`, `gateway/nginx.conf`, `docker-compose.yml` | Hạ tầng chính thức trên **AWS ECS Fargate + ALB HTTPS (`https://lmh.id.vn`)** & GitHub OIDC CI/CD, Nginx Gateway local và Docker Compose (giữ `render.yaml`/`vercel.json` làm dự phòng). |
+| `services/auth-service/src/middleware/authMiddleware.js` & `securityMiddleware.js` | Xác thực JWT + đối chiếu `tokenVersion` (`verifyToken`, `requireAdmin`), kiểm tra `verifyInternalService` (`timingSafeEqual`), lọc đệ quy `sanitizeNoSql` chặn NoSQL Injection trên `body`/`query`/`params`. |
 
 ### 1.2 Frontend (`frontend/src/`)
 | File | Vai trò UI & Logic |
@@ -147,12 +147,12 @@ sequenceDiagram
     - Nếu để public, bất kỳ user nào mở Postman cũng tự cộng hàng triệu Xu cho mình. Hiện endpoint này bắt buộc header nội bộ `x-internal-service-key` kiểm tra bằng `crypto.timingSafeEqual` để chỉ `restaurant-service` (khi thưởng 1.000 Xu đánh giá đơn `DELIVERED`) hoặc `order-service` (khi hoàn Xu hủy đơn) được phép gọi.
 13. **Cơ chế chống nhận trùng quà điểm danh hàng ngày (`DailyCheckIn`) là gì?**
     - Lưu lịch sử ngày điểm danh theo định dạng `YYYY-MM-DD` giờ Việt Nam (`Asia/Ho_Chi_Minh`) và kiểm tra điều kiện nguyên tử khi cộng Xu / claim mốc thưởng (`3/7/14/25` ngày) để tránh lỗi race condition (TOCTOU) khi người dùng bấm liên tục 2 lần.
-14. **Trong `gateway/nginx.conf`, nhóm cấu hình CORS như thế nào thay vì dùng `*`?**
-    - Dùng directive `map $http_origin $cors_origin` chỉ cho phép các origin khớp regex `localhost`/`127.0.0.1` và `https://*.vercel.app`, kèm `Vary: Origin` và `proxy_hide_header` để tránh trùng lặp header CORS từ backend.
-15. **Khi deploy chính thức lên AWS (`https://lmh.id.vn`), làm sao trình duyệt gọi `/api/v1/*` tới 5 backend mà không dính lỗi CORS?**
-    - AWS Application Load Balancer ([`aws/01-foundation.yaml`](../aws/01-foundation.yaml)) đóng vai trò **Reverse Proxy HTTPS cùng nguồn (same-origin)** tại `https://lmh.id.vn`: mọi request `/api/v1/auth*`, `/api/v1/restaurants*`..., `/api/v1/orders*`, `/api/v1/payments*`, `/api/v1/deliveries*` đều đi qua đúng 1 domain `https://lmh.id.vn` và được ALB Listener Rules định tuyến vào 5 ECS Target Groups tương ứng. (Tương tự, Docker local dùng `gateway/nginx.conf` và cấu hình Vercel dự phòng dùng `vercel.json` `rewrites`).
-16. **So với Render Free Tier hay bị cold-start và hiện tượng nháy đen Sổ tay 3D khi mới lên AWS, nhóm đã xử lý tối ưu ra sao?**
-    - Chuyển chính thức sang **AWS ECS Fargate** (`ap-southeast-1`, `DesiredCount` always-on + Auto Scaling `1→3` tasks + Service Connect DNS nội bộ) giúp loại bỏ hoàn toàn độ trễ ngủ cold-start, vẫn giữ `timeout: 60000` và cơ chế auto-retry mạng tạm thời ở `client.js`. Riêng lỗi nháy đen khi lật trang Sổ tay 3D (`HomeSketchbookSection.jsx` / `meng-to-sketchbook.html`) trên AWS được khắc phục triệt để bằng 3 bước: chuyển 9 trang ảnh sang **WebP giảm từ `19.02 MB → 1.71 MB`**, cấu hình cache 7 ngày trong [`frontend/nginx.aws.conf`](../frontend/nginx.aws.conf) cho file tĩnh, và nạp trước vào RAM dạng **Blob URL** (`loadPageIntoRam`).
+14. **Luồng quản trị Yêu cầu rút tiền trên `AdminDashboard` (`AdminWithdrawalsPanel.jsx` & `withdrawalController.js`) xử lý duyệt, từ chối và xóa lệnh như thế nào để không lệch số dư ví quán?**
+    - Khi chủ quán tạo lệnh rút, `restaurant-service` trừ trước `availableBalance` và tạo bản ghi `WithdrawalRequest` ở trạng thái `PENDING` (đồng bộ ngược cả các lệnh `payouts` cũ qua `_backfillLegacyWithdrawals`). Trên `AdminWithdrawalsPanel.jsx`, Admin có thể lọc đa chiều (trạng thái, quán, ngày, số tiền, từ khóa) rồi: (1) bấm **Xác nhận đã chuyển** (`SUCCESS`), (2) bấm **Từ chối** (`REJECTED`) → backend tự động hoàn lại đúng số tiền vào `availableBalance` của quán và ghi sổ cái `walletTransactions`, hoặc (3) **Xóa 1 / Xóa hàng loạt** lệnh (có tùy chọn hoàn tiền nếu lệnh vẫn đang `PENDING`).
+15. **Làm sao Sổ tay Ký họa 3 miền (`HomeSketchbookSection.jsx` / `meng-to-sketchbook.html`) khắc phục hiện tượng nháy đen khi người dùng bấm lật trang?**
+    - Phía Frontend tối ưu triệt để bằng 2 lớp: chuyển toàn bộ 9 ảnh trang sách sang định dạng **WebP** giảm dung lượng từ `19.02 MB → 1.71 MB` (tải nhanh hơn ~11 lần), đồng thời nạp sẵn toàn bộ ảnh trang vào RAM dưới dạng **Blob URL** (`loadPageIntoRam`) trước khi lật trang 3D, kết hợp cấu hình cache tĩnh 7 ngày từ lớp Nginx (`frontend/nginx.aws.conf` do TV3 quản lý) giúp chuyển trang tức thì không còn khung đen.
+16. **Cơ chế kiểm tra phiên live fail-closed qua `GET /api/v1/auth/verify` bảo vệ hệ thống như thế nào khi tài khoản vừa bị khóa hoặc xóa?**
+    - Các thao tác ghi nhạy cảm ở 4 microservice khác (`order`, `payment`, `restaurant`, `delivery`) không chỉ tin vào chữ ký JWT cục bộ mà gọi trực tiếp `GET /api/v1/auth/verify` sang `auth-service` để đối chiếu `tokenVersion`, `isActive`, `lockedUntil` và `deletedAt` trong `auth_db`. Nếu tài khoản đã bị khóa/xóa, hệ thống trả ngay `403 ACCOUNT_LOCKED`/`ACCOUNT_DELETED`; nếu `auth-service` tạm thời không phản hồi, thao tác ghi trả `503` (fail-closed) thay vì cho đi qua mù quáng.
 17. **Tại sao dự án có `AdminLogin.jsx` riêng mà không hardcode sẵn mật khẩu Admin trên giao diện?**
     - Tránh lộ thông tin đăng nhập quản trị trong JS bundle công khai (đã kiểm toán và gỡ hoàn toàn mật khẩu mặc định khỏi `AdminLogin.jsx`).
 18. **Cách chống tấn công NoSQL Injection trên `auth-service` là gì?**

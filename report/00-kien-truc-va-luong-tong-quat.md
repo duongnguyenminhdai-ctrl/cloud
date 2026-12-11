@@ -62,6 +62,14 @@ flowchart LR
 | **Payment Service** | `services/payment-service` | `3003` | `payment_db` | Tạo link thanh toán VNPay Sandbox (HMAC-SHA512), xác thực VNPay Return URL & chống F5 replay, xử lý COD, phát event thanh toán |
 | **Delivery Service** | `services/delivery-service` | `3004` | `delivery_db` | Điều phối giao hàng (`FINDING_DRIVER` → `DELIVERED`), máy trạng thái vận đơn, tính cước động Surge Pricing + thời tiết Open-Meteo, Driver API |
 
+### Bảng phân công 3 thành viên (đồng bộ theo [`BAO_CAO_CUOI_KY.docx`](../docs/report-cloud/BAO_CAO_CUOI_KY.docx))
+
+| STT | Thành viên | MSSV | Phần việc phụ trách chính | Tài liệu chi tiết |
+| :---: | :--- | :---: | :--- | :--- |
+| 1 | **Nguyễn Minh Đại Dương** | `N23DCCN082` | Auth Service, Bảo mật phiên, Quản trị hệ thống *(+ Khám phá & Trợ lý AI Gemini)* | [`01-thanh-vien-1-auth-admin-ai.md`](./01-thanh-vien-1-auth-admin-ai.md) |
+| 2 | **Đinh Trung Kiên** | `N23DCCN033` | Restaurant Service, Thực đơn, Voucher, Ví đối tác *(+ Giỏ hàng Đa quán & Đánh giá 1.000 Xu)* | [`02-thanh-vien-2-merchant-menu-cart-review.md`](./02-thanh-vien-2-merchant-menu-cart-review.md) |
+| 3 | **Lê Mạnh Hùng** | `N23DCCN091` | Order, Payment, Delivery Service & **Hạ tầng AWS** *(ECS Fargate, ALB, CloudFormation, CI/CD)* | [`03-thanh-vien-3-order-payment-delivery.md`](./03-thanh-vien-3-order-payment-delivery.md) |
+
 ---
 
 ## 2. Nguyên tắc Database-per-Service tuyệt đối (Zero `useDb()`)

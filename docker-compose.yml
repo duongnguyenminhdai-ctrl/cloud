@@ -3,7 +3,31 @@ networks:
     name: food-net
     driver: bridge
 
+volumes:
+  mongodb-data:
+
 services:
+  # ============================================================================
+  # 0. Local MongoDB 7 (Fallback tự động khi không cấu hình MONGO_URI_* trong .env)
+  #    Vẫn tách bạch 5 database độc lập: auth_db, restaurant_db, order_db, payment_db, delivery_db
+  # ============================================================================
+  mongodb:
+    image: mongo:7
+    container_name: mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - food-net
+
   # ============================================================================
   # 1. Message Broker: RabbitMQ 3 Management
   # ============================================================================
@@ -60,11 +84,11 @@ services:
       - /usr/src/app/node_modules
     environment:
       PORT: 3005
-      MONGO_URI: ${MONGO_URI_AUTH}
-      MONGO_URI_AUTH: ${MONGO_URI_AUTH}
-      JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
-      REQUIRE_PHONE_VERIFICATION: ${REQUIRE_PHONE_VERIFICATION:-true}
+      MONGO_URI: ${MONGO_URI_AUTH:-mongodb://mongodb:27017/auth_db}
+      MONGO_URI_AUTH: ${MONGO_URI_AUTH:-mongodb://mongodb:27017/auth_db}
+      JWT_SECRET: ${JWT_SECRET:-foodfast_local_dev_jwt_secret_change_in_prod_32chars}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-foodfast_local_dev_internal_secret_32chars}
+      REQUIRE_PHONE_VERIFICATION: ${REQUIRE_PHONE_VERIFICATION:-false}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       EMAIL_USER: ${EMAIL_USER:-}
       EMAIL_APP_PASS: ${EMAIL_APP_PASS:-}
@@ -74,6 +98,8 @@ services:
       GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-http://localhost:8080/api/v1/auth/google/callback}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}
     depends_on:
+      mongodb:
+        condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
@@ -101,13 +127,13 @@ services:
       - /usr/src/app/node_modules
     environment:
       PORT: 3001
-      MONGO_URI: ${MONGO_URI_RESTAURANT}
-      MONGO_URI_RESTAURANT: ${MONGO_URI_RESTAURANT}
-      JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      MONGO_URI: ${MONGO_URI_RESTAURANT:-mongodb://mongodb:27017/restaurant_db}
+      MONGO_URI_RESTAURANT: ${MONGO_URI_RESTAURANT:-mongodb://mongodb:27017/restaurant_db}
+      JWT_SECRET: ${JWT_SECRET:-foodfast_local_dev_jwt_secret_change_in_prod_32chars}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-foodfast_local_dev_internal_secret_32chars}
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:3005}
       ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:3002}
-      REQUIRE_PHONE_VERIFICATION: ${REQUIRE_PHONE_VERIFICATION:-true}
+      REQUIRE_PHONE_VERIFICATION: ${REQUIRE_PHONE_VERIFICATION:-false}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -115,6 +141,8 @@ services:
       GEMINI_PROXY_URL: ${GEMINI_PROXY_URL:-}
       GEMINI_PROXY_SECRET: ${GEMINI_PROXY_SECRET:-}
     depends_on:
+      mongodb:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
       redis:
@@ -144,15 +172,17 @@ services:
       - /usr/src/app/node_modules
     environment:
       PORT: 3002
-      MONGO_URI: ${MONGO_URI_ORDER}
-      MONGO_URI_ORDER: ${MONGO_URI_ORDER}
-      JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      MONGO_URI: ${MONGO_URI_ORDER:-mongodb://mongodb:27017/order_db}
+      MONGO_URI_ORDER: ${MONGO_URI_ORDER:-mongodb://mongodb:27017/order_db}
+      JWT_SECRET: ${JWT_SECRET:-foodfast_local_dev_jwt_secret_change_in_prod_32chars}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-foodfast_local_dev_internal_secret_32chars}
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:3005}
       RESTAURANT_SERVICE_URL: ${RESTAURANT_SERVICE_URL:-http://restaurant-service:3001}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
     depends_on:
+      mongodb:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
       redis:
@@ -182,10 +212,10 @@ services:
       - /usr/src/app/node_modules
     environment:
       PORT: 3003
-      MONGO_URI: ${MONGO_URI_PAYMENT}
-      MONGO_URI_PAYMENT: ${MONGO_URI_PAYMENT}
-      JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      MONGO_URI: ${MONGO_URI_PAYMENT:-mongodb://mongodb:27017/payment_db}
+      MONGO_URI_PAYMENT: ${MONGO_URI_PAYMENT:-mongodb://mongodb:27017/payment_db}
+      JWT_SECRET: ${JWT_SECRET:-foodfast_local_dev_jwt_secret_change_in_prod_32chars}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-foodfast_local_dev_internal_secret_32chars}
       ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:3002}
       RESTAURANT_SERVICE_URL: ${RESTAURANT_SERVICE_URL:-http://restaurant-service:3001}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
@@ -194,6 +224,8 @@ services:
       VNP_URL: ${VNP_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
       VNP_RETURN_URL: ${VNP_RETURN_URL:-http://localhost:8080/api/v1/payments/vnpay-return}
     depends_on:
+      mongodb:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
     healthcheck:
@@ -221,15 +253,17 @@ services:
       - /usr/src/app/node_modules
     environment:
       PORT: 3004
-      MONGO_URI: ${MONGO_URI_DELIVERY}
-      MONGO_URI_DELIVERY: ${MONGO_URI_DELIVERY}
-      JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      MONGO_URI: ${MONGO_URI_DELIVERY:-mongodb://mongodb:27017/delivery_db}
+      MONGO_URI_DELIVERY: ${MONGO_URI_DELIVERY:-mongodb://mongodb:27017/delivery_db}
+      JWT_SECRET: ${JWT_SECRET:-foodfast_local_dev_jwt_secret_change_in_prod_32chars}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-foodfast_local_dev_internal_secret_32chars}
       AUTH_SERVICE_URL: ${AUTH_SERVICE_URL:-http://auth-service:3005}
       RESTAURANT_SERVICE_URL: ${RESTAURANT_SERVICE_URL:-http://restaurant-service:3001}
       ORDER_SERVICE_URL: ${ORDER_SERVICE_URL:-http://order-service:3002}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672}
     depends_on:
+      mongodb:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
     healthcheck:
@@ -253,7 +287,6 @@ services:
     ports:
       - "3000:3000"
     volumes:
-      - ./frontend/dist:/usr/share/nginx/html:ro
       - ./frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     environment:
       VITE_API_BASE_URL: http://localhost:8080/api/v1

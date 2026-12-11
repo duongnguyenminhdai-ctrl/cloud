@@ -1,8 +1,8 @@
 # 03. SỔ TAY ÔN TẬP & VẤN ĐÁP — THÀNH VIÊN 3: LÊ MẠNH HÙNG (`N23DCCN091`)
-## Phân hệ: Đặt đơn Đa quán & Đơn nhóm, Thống kê Doanh thu Quán, Luồng Phương án B, Thanh toán VNPay Sandbox, Quyết toán Tài chính, Điều phối Giao hàng & Surge Pricing
+## Phân hệ: Order, Payment, Delivery Service & Hạ tầng AWS (ECS Fargate, ALB, CloudFormation, CI/CD)
 
 > **Thành viên phụ trách:** **Lê Mạnh Hùng — `N23DCCN091`**
-> **Phạm vi phụ trách:** Bạn làm chủ "xương sống giao dịch và dòng tiền" của hệ thống FoodFast gồm 3 microservices (`order-service`, `payment-service`, `delivery-service`) — bao gồm cả API thống kê doanh thu quán theo ngày/tháng/năm và lớp kiểm tra phiên live fail-closed — cùng các trang `Checkout`, `OrdersPage`, `OrderTracking`, `GroupOrderPage` và Bản đồ/Tính cước phí.
+> **Phạm vi phụ trách (theo `BAO_CAO_CUOI_KY.docx`):** Bạn làm chủ cả **"xương sống giao dịch và dòng tiền"** gồm 3 microservices (`order-service`, `payment-service`, `delivery-service` — gồm API thống kê doanh thu quán theo ngày/tháng/năm, Luồng Phương án B, VNPay Sandbox, Quyết toán, Surge Pricing & Bản đồ) **LẪN toàn bộ Hạ tầng Đám mây AWS & CI/CD** của FoodFast (`https://lmh.id.vn` — VPC, ALB HTTPS, 6 ECS Fargate Services, Service Connect, SSM Parameter Store, CloudWatch/SNS/Budgets, CloudFormation `aws/01..03*.yaml`, GitHub Actions OIDC `.github/workflows/deploy-aws.yml`, `frontend/Dockerfile.aws`, `frontend/nginx.aws.conf`, `gateway/nginx.conf`, `docker-compose.yml`).
 
 ---
 
@@ -11,7 +11,7 @@
 ### 1.1 Backend (`order-service`, `payment-service`, `delivery-service`)
 | Service / File | Nhiệm vụ & Hàm trọng yếu cần mở ngay khi bị hỏi |
 | :--- | :--- |
-| `services/order-service/src/models/Order.js` & `GroupOrder.js` | Schema đơn hàng: tách bạch `status` (`PENDING` → `PREPARING` → `READY`/`FINDING_DRIVER` → `DRIVER_ASSIGNED` → `PICKED_UP` → `DELIVERING` → `DELIVERED`/`CANCELLED`) và `paymentStatus` (`UNPAID`/`PAID`/`COD`/`FAILED`/`REFUND_PENDING`/`REFUNDED`), cùng `clientRequestId`, `coinDiscount`, `coinsRefunded`, `vnpayRefundedToCoins`, `vnpayRefundCoinsAmount`, `voucherRedeemed`, `voucherReleased`, `storeVoucherDiscount`, `platformVoucherDiscount`, `shippingFee`. |
+| `services/order-service/src/models/Order.js` & `GroupOrder.js` | Schema đơn hàng: tách bạch `status` (`PENDING` → `PREPARING` → `READY`/`FINDING_DRIVER` → `DRIVER_ASSIGNED` → `PICKED_UP` → `DELIVERING` → `DELIVERED`/`CANCELLED`) và `paymentStatus` (`UNPAID`/`PAID`/`COD`/`FAILED`/`REFUND_PENDING`/`REFUNDED`), cùng `clientRequestId`, `coinDiscount`, `coinsRefunded`, `vnpayRefundedToCoins`, `vnpayRefundCoinsAmount`, `voucherRedeemed`, `voucherReleased`, `storeVoucherDiscount`, `platformVoucherDiscount`, `shippingDiscount`, `voucherApplyTo` (`FOOD`/`SHIPPING`), `shippingFee`. |
 | `services/order-service/src/controllers/orderController.js` | `createOrder` (idempotency theo `clientRequestId`, gọi `restaurant-service` xác thực trạng thái quán + giá món có/không topping, redeem voucher nguyên tử, trừ Xu qua `auth-service`, rollback nếu lỗi), `updateOrderStatus` (phân quyền Admin/Driver/Merchant/Customer, luật hủy đơn, hoàn Xu + **quy đổi tiền VNPay `PAID` thành Xu**, hoàn Voucher, phát `order.ready`/`order.cancelled`), `getRestaurantRevenueStats` (thống kê doanh thu thật theo Ngày/Tháng/Năm & khoảng lịch giờ VN `+07:00`, gọi Internal HTTP lấy cấu hình quán & tính quyết toán), `modifyOrderItems`, `streamOrders`, 4 Internal APIs (`internalGetOrderById`, `internalGetOrdersByStore`, `internalGetReadyQueue`, `internalSyncDeliveryStatus`). |
 | `services/order-service/src/controllers/groupOrderController.js` | Đặt đơn nhóm ("Lập kèo ăn trưa"): `createGroupRoom`, `joinGroupRoom`, `addGroupItem`, `removeGroupItem`, `lockGroupRoom`, `checkoutGroupRoom`, `streamGroupRoom` (SSE realtime đồng bộ giỏ nhóm). |
 | `services/order-service/src/config/redis.js` & `utils/realtimeHub.js` | **Redis Pub/Sub SSE Backplane** cho `order-service` (`foodfast:<prefix>:sse:order`, `rediss://` TLS Upstash, lọc chống lặp theo `INSTANCE_ID`, luôn publish kể cả khi local `clients.size === 0`) giúp `emitOrderEvent` và `emitGroupOrderEvent` đồng bộ tức thì xuyên ECS tasks kèm fallback RAM. |
@@ -29,15 +29,26 @@
 ### 1.2 Frontend (`frontend/src/`)
 | File | Vai trò UI & Logic |
 | :--- | :--- |
-| `frontend/src/pages/Checkout.jsx` | Thanh toán **Đa quán** (`activeGroups`, `selectedStoreIds` tick chọn quán, `?store=` đặt riêng 1 quán), tính khoảng cách & phí ship riêng từng quán (`shippingByStoreMap`), áp Voucher riêng từng quán (`appliedVouchersByStore`), phân bổ FoodFast Xu (`coinAllocationByStore`), tạo 1 đơn/quán (`clientRequestId` riêng từng đơn, `toPersistableOrderImage`), Box Demo Surge Pricing (6 nút gồm **Nắng ráo (+0k)** & **Giờ thường 15h (+0k)** so sánh trực tiếp). |
+| `frontend/src/pages/Checkout.jsx` | Thanh toán **Đa quán** (`activeGroups`, `selectedStoreIds` tick chọn quán, `?store=` đặt riêng 1 quán), tính khoảng cách & phí ship riêng từng quán (`shippingByStoreMap`), áp Voucher riêng từng quán (`appliedVouchersByStore`, hiển thị tách bạch **Giảm phí vận chuyển** cho mã `FREE_SHIPPING`/`FREESHIP*` vs giảm tiền món), phân bổ FoodFast Xu (`coinAllocationByStore`), tạo 1 đơn/quán (`clientRequestId` riêng từng đơn, `toPersistableOrderImage`), Box Demo Surge Pricing (6 nút gồm **Nắng ráo (+0k)** & **Giờ thường 15h (+0k)** so sánh trực tiếp). |
 | `frontend/src/pages/OrdersPage.jsx` | 4 tab quản lý đơn của khách: **Đang đến**, **Lịch sử**, **Đơn nháp/Giỏ hàng** (nhóm theo quán), **Đánh giá** (gửi đánh giá nhận 1.000 Xu). |
 | `frontend/src/pages/OrderTracking.jsx` | Theo dõi đơn realtime (SSE), hiển thị Timeline chuẩn Phương án B, bản đồ Leaflet + đường đi OSRM (`geocoding.js`, `deliveryEstimate.js`), nút **Hủy đơn** (khi `PENDING`) và **Thanh toán lại VNPay** (`handleRetryVNPay` cho đơn `VNPAY` `UNPAID`). |
 | `frontend/src/pages/GroupOrderPage.jsx` | Phòng đặt đơn nhóm chia sẻ mã phòng `roomCode`, đồng bộ món của các thành viên qua SSE, trưởng nhóm khóa phòng và checkout. |
 | `frontend/src/components/AddressPickerModal.jsx` & `frontend/src/utils/pricingEngine.js` | Chọn vị trí trên bản đồ OpenStreetMap/Leaflet + tìm địa chỉ Nominatim/Photon + tính phí ship động phía Client (ngưỡng mưa thực tế Open-Meteo `>= 0.2 mm`). |
 
+### 1.3 Hạ tầng AWS, API Gateway & CI/CD (`aws/`, `.github/workflows/`, `gateway/`)
+| File | Nhiệm vụ & Cấu hình trọng yếu cần mở ngay khi bị hỏi |
+| :--- | :--- |
+| `aws/01-foundation.yaml` | CloudFormation Stack nền tảng (`ap-southeast-1`): VPC Public Subnets, Security Groups, 6 kho ảnh **Amazon ECR**, **Application Load Balancer (ALB)** HTTPS 443 (`https://lmh.id.vn`, chứng chỉ ACM, `idle_timeout=180s` cho SSE, Stickiness cho Frontend & Socket.IO), Listener Rules định tuyến `/api/v1/*` tới 5 Target Groups, và namespace **ECS Service Connect** nội bộ. |
+| `aws/02-ecs-services.yaml` | CloudFormation Stack dịch vụ: 6 **Amazon ECS Fargate** Services (`frontend`, `auth`, `restaurant`, `order`, `payment`, `delivery`), Auto Scaling (`1 → 3` tasks theo CPU/RAM), Deployment Circuit Breaker (tự rollback nếu container mới lỗi), Service Connect DNS nội bộ (`http://auth-service:3005`, `http://restaurant-service:3001`, `http://order-service:3002`), tiêm biến bí mật từ **AWS SSM Parameter Store** (`REDIS_URL`, `MONGO_URI_*`, `JWT_SECRET`, `INTERNAL_SERVICE_SECRET`...), `RABBITMQ_PREFIX=aws`, `ENABLE_DELIVERY_SIMULATION=false`, CloudWatch Log Groups & Alarms. |
+| `aws/03-ops-and-cicd.yaml` | CloudFormation Stack vận hành & bảo mật CI/CD: **AWS Budgets** + **SNS** cảnh báo chi phí và **IAM Role GitHub OIDC** (xác thực không cần lưu `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` tĩnh trên GitHub). |
+| `.github/workflows/deploy-aws.yml` & `.github/workflows/ci.yml` | Pipeline CI/CD tự động: chạy `npm test` + `npm run test:e2e` + `vite build` + kiểm tra chính sách `SPARKLES_COUNT=0`, sau đó dùng OIDC build/push 6 Docker images lên ECR và rolling-update 6 ECS Fargate services không downtime. |
+| `frontend/Dockerfile.aws` & `frontend/nginx.aws.conf` | Multi-stage Docker build (Node 20 → Nginx Alpine :3000) cho Frontend trên ECS; cấu hình SPA fallback `try_files`, security headers và `Cache-Control: public, max-age=604800` (7 ngày) cho tài nguyên tĩnh/WebP. |
+| `gateway/nginx.conf` & `docker-compose.yml` | API Gateway cục bộ (cổng `8080 -> 80`) với CORS allowlist (`map $http_origin $cors_origin`), proxy SSE tắt buffering (`proxy_buffering off`), chuyển tiếp `X-Correlation-Id`, giới hạn body `20M`; chạy toàn bộ stack bằng Docker Compose (đồng thời giữ `render.yaml`/`vercel.json` làm dự phòng tham chiếu). |
+| `tests/e2e/awsInfrastructureAudit.test.js` | Bộ kiểm thử tự động kiểm tra tính nhất quán của `aws/01..03*.yaml`, `.github/workflows/deploy-aws.yml`, Service Connect DNS và không rò rỉ secret. |
+
 ---
 
-## 2. Giải thích Sâu 6 Luồng Nghiệp vụ & Công thức Cốt lõi
+## 2. Giải thích Sâu 7 Luồng Nghiệp vụ, Công thức & Hạ tầng AWS Cốt lõi
 
 ### Luồng 1: Luồng Đơn hàng Chuẩn (Phương án B — Không nhảy cóc qua Bếp Quán)
 Đây là luồng nghiệp vụ quan trọng nhất của toàn bộ đồ án. **Tuyệt đối phải thuộc sơ đồ chuyển trạng thái này:**
@@ -127,9 +138,26 @@ $$\text{Tiền Quán Nhận} = (\text{taxableRevenue} - \text{platformCommission
   - Thời tiết mưa bão (Open-Meteo real-time `precipitation >= 0.2 mm`): **+5.000đ**.
 - **Bản đồ:** Dùng **OpenStreetMap + Leaflet** hiển thị bản đồ, **Nominatim / Photon** cho tìm kiếm & reverse geocoding địa chỉ (`AddressPickerModal.jsx`), **OSRM** vẽ lộ trình đường bộ thực tế và công thức Haversine × `1.25` (hệ số đường bộ) ước tính cước phí.
 
+### Luồng 7: Kiến trúc Hạ tầng AWS ECS Fargate, ALB, Service Connect & CI/CD GitHub OIDC
+```mermaid
+flowchart LR
+    DEV["Git Push -> main"] --> GHA["GitHub Actions<br/>(ci.yml + deploy-aws.yml)"]
+    GHA -->|"OIDC AssumeRole<br/>(0 static AWS keys)"| ECR["Amazon ECR<br/>(6 Docker Repos)"]
+    ECR -->|"Rolling Update +<br/>Circuit Breaker"| ECS["AWS ECS Fargate Cluster<br/>(6 Services • Auto Scaling 1->3)"]
+    USER["Người dùng<br/>https://lmh.id.vn"] --> ALB["AWS ALB (HTTPS 443)<br/>idle_timeout=180s • Same-Origin Proxy"]
+    ALB -->|"/api/v1/* & /*"| ECS
+    ECS <-->|"Service Connect DNS<br/>http://*-service:300x"| ECS
+    SSM["SSM Parameter Store<br/>(Secrets)"] -.-> ECS
+    ECS -.-> CW["CloudWatch Logs ([cid=...])<br/>+ Alarms + AWS Budgets/SNS"]
+```
+- **Triển khai Infrastructure as Code (IaC) 3 tầng CloudFormation:**
+  1. `aws/01-foundation.yaml`: Khởi tạo mạng VPC, Security Groups, 6 ECR repos, ALB HTTPS (`https://lmh.id.vn`) cùng Listener Rules định tuyến `/api/v1/auth*`, `/api/v1/restaurants*`, `/api/v1/orders*`, `/api/v1/payments*`, `/api/v1/deliveries*` và namespace Service Connect.
+  2. `aws/02-ecs-services.yaml`: Triển khai 6 ECS Fargate services always-on (không cold-start), cấu hình Auto Scaling `1 → 3` tasks, Circuit Breaker tự rollback nếu task mới không pass healthcheck, tiêm secret an toàn từ SSM Parameter Store và thiết lập `RABBITMQ_PREFIX=aws`, `ENABLE_DELIVERY_SIMULATION=false`.
+  3. `aws/03-ops-and-cicd.yaml`: Thiết lập giám sát ngân sách (AWS Budgets + SNS) và IAM Role xác thực qua **GitHub OIDC** để `.github/workflows/deploy-aws.yml` tự động test → build → push ECR → rolling-update ECS mà không cần lưu AWS Access Key tĩnh.
+
 ---
 
-## 3. Bộ 20 Câu hỏi & Đáp án Vấn đáp Chuyên sâu (Thành viên 3)
+## 3. Bộ 27 Câu hỏi & Đáp án Vấn đáp Chuyên sâu (Thành viên 3)
 
 1. **"Phương án B" trong luồng đơn hàng nghĩa là gì và vì sao lại quan trọng?**
    - Phương án B quy định thanh toán (`paymentStatus`) và chế biến (`Order.status`) tách biệt: đơn VNPay chưa trả tiền không hiện trên bếp; khi thanh toán VNPay thành công (`payment.success`), hệ thống chỉ đổi `paymentStatus = 'PAID'` chứ **không tự nhảy thẳng sang `FINDING_DRIVER`**. Chủ quán phải tự xác nhận nấu (`PREPARING`) rồi bấm nấu xong (`FINDING_DRIVER` phát `order.ready`) thì `delivery-service` mới gọi tài xế.
@@ -175,3 +203,13 @@ $$\text{Tiền Quán Nhận} = (\text{taxableRevenue} - \text{platformCommission
     - Tuân thủ nguyên tắc Zero `useDb()`: `order-service` không chọc trực tiếp `restaurant_db` mà gọi Internal HTTP `GET /api/v1/stores/internal/:id` lấy `commissionRate` và `merchantType` của quán, rồi chạy `calculateMerchantSettlement(order, storeConfig)` cho từng đơn hoàn tất trong khoảng thời gian yêu cầu.
 22. **Khi `order-service` chạy nhiều container trên AWS ECS, làm sao `OrderTracking` và phòng đặt nhóm `GroupOrderPage` nhận cập nhật realtime không bị mất tin, và làm sao truy vết 1 đơn lỗi qua 5 service?**
     - Để đồng bộ SSE đa replica, `order-service` kết nối Upstash Redis (qua SSM `REDIS_URL` trong `OrderTaskDefinition`) và dùng Redis Pub/Sub (`foodfast:<prefix>:sse:order`, `INSTANCE_ID` chống lặp) phát cả `emitOrderEvent` lẫn `emitGroupOrderEvent` xuyên mọi container ECS (tự fallback RAM nếu Redis ngắt). Để truy vết lỗi, mọi HTTP call nội bộ và message RabbitMQ (`order.created` → `payment.success` → `order.ready`) đều mang chung `X-Correlation-Id` giữ bởi `AsyncLocalStorage` (`correlation.js`), cho phép lọc trọn chuỗi log trên AWS CloudWatch bằng 1 mã `[cid=...]` duy nhất.
+23. **Khi deploy chính thức lên AWS (`https://lmh.id.vn`), làm sao trình duyệt gọi `/api/v1/*` tới 5 backend mà không dính lỗi CORS, và vì sao ALB đặt `idle_timeout=180s`?**
+    - AWS Application Load Balancer ([`aws/01-foundation.yaml`](../aws/01-foundation.yaml)) đóng vai trò **Reverse Proxy HTTPS cùng nguồn (same-origin)** tại `https://lmh.id.vn`: mọi request `/api/v1/auth*`, `/api/v1/restaurants*`..., `/api/v1/orders*`, `/api/v1/payments*`, `/api/v1/deliveries*` đều đi qua đúng 1 domain `https://lmh.id.vn` và được ALB Listener Rules định tuyến thẳng tới 5 ECS Target Groups tương ứng. Đặt `idle_timeout=180s` giúp giữ kết nối **SSE (`/stream`)** và Socket.IO ổn định, không bị ALB cắt sớm sau 60s mặc định.
+24. **Trong `gateway/nginx.conf` (chạy Docker local) và `frontend/nginx.aws.conf` (chạy trên ECS), nhóm cấu hình bảo mật và tối ưu tải trang như thế nào?**
+    - `gateway/nginx.conf` dùng `map $http_origin $cors_origin` chỉ cho phép origin hợp lệ (`localhost`/`127.0.0.1`/`lmh.id.vn`/`*.vercel.app`) thay vì `*`, tắt buffering cho các đường dẫn SSE (`proxy_buffering off`), chuyển tiếp `X-Correlation-Id` và giới hạn body `20M`. `frontend/nginx.aws.conf` cấu hình SPA fallback, security headers và `Cache-Control` 7 ngày cho tài nguyên tĩnh/ảnh WebP để loại bỏ độ trễ tải lại.
+25. **Vì sao nhóm chọn AWS ECS Fargate + Service Connect thay vì dùng EC2 tự cài Docker hay Kubernetes (EKS)?**
+    - ECS Fargate là serverless container: không phải quản trị/vá lỗi OS máy chủ EC2, vẫn đáp ứng đủ container orchestration cho 6 services (Auto Scaling `1 → 3` tasks, Service Connect DNS nội bộ `http://order-service:3002`, Circuit Breaker tự rollback). So với EKS, ECS Fargate tiết kiệm chi phí control plane (~73 USD/tháng của EKS) và gọn nhẹ hơn nhiều về cấu hình CloudFormation cho quy mô đồ án & SME.
+26. **Pipeline CI/CD (`.github/workflows/deploy-aws.yml`) triển khai lên AWS không cần lưu Access Key tĩnh bằng cách nào? Nếu bản deploy mới bị lỗi crash container thì sao?**
+    - Dùng **GitHub OIDC (`aws/03-ops-and-cicd.yaml`)**: GitHub Actions xin token ngắn hạn từ IAM Role qua OIDC trust policy, không bao giờ lưu `AWS_ACCESS_KEY_ID` tĩnh trong Secrets. Khi rolling-update trên ECS, Deployment Circuit Breaker (`aws/02-ecs-services.yaml`) kiểm tra healthcheck của task mới; nếu container mới crash liên tục, ECS tự động **rollback** về revision ổn định trước đó mà không làm sập production.
+27. **Tại sao chuyển từ Render Free Tier sang AWS ECS Fargate lại khắc phục triệt để độ trễ cold-start, và các file `render.yaml`/`vercel.json` cũ hiện dùng làm gì?**
+    - Render Free Tier tự cho service ngủ sau 15 phút không có traffic (cold-start mất 30–60s). Trên AWS ECS Fargate (`ap-southeast-1`), các service chạy `DesiredCount >= 1` always-on và giao tiếp nội bộ qua Service Connect trong cùng VPC nên phản hồi tức thì. Các file `render.yaml`/`vercel.json` chỉ giữ lại trong repo ở mức tham chiếu dự phòng, hệ thống thực tế vận hành 100% trên AWS (`https://lmh.id.vn`).
