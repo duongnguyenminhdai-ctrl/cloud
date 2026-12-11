@@ -36,40 +36,19 @@
 
 ---
 
-## 3. Hướng dẫn Trải nghiệm & Cài đặt Nhanh
+## 3. Hướng dẫn Cài đặt & Chạy Hệ thống
 
-### So sánh nhanh 3 cách chạy hệ thống
-
-| Cách chạy | Cần `.env`? | Dữ liệu & Phạm vi tính năng |
-| :--- | :---: | :--- |
-| **1. Link trực tiếp (`https://lmh.id.vn`)** | **Không** | **Đầy đủ 100%** (sẵn dữ liệu quán/món thật trên MongoDB Atlas, sẵn VNPay Sandbox, Gmail OTP, Google OAuth, Firebase SMS, Cloudinary và Trợ lý AI Gemini qua AWS SSM). |
-| **2. Docker Compose** (`docker compose up --build -d`) | **Không bắt buộc** | **Chạy ngay toàn bộ luồng cốt lõi** trên MongoDB 7 local (5 DB độc lập), Redis, RabbitMQ: đăng ký/đăng nhập, tạo/duyệt quán, thực đơn/topping, giỏ đa quán, đặt món COD, Phương án B, giao hàng, ví & Xu. Chỉ cần tạo `.env` nếu muốn bật thêm VNPay / Gmail OTP / Google OAuth / Cloudinary / Gemini AI. |
-| **3. Node.js trực tiếp** (`npm start` từng service) | **Bắt buộc** | Cần tạo `.env` (tối thiểu `MONGO_URI_*` và `JWT_SECRET`) và tự cài sẵn MongoDB, Redis, RabbitMQ trên máy (dành cho phát triển/debug mã nguồn). |
-
-### Cách 1: Trải nghiệm trực tiếp trên Production AWS *(Không cần cài đặt)*
-Truy cập ngay: **[https://lmh.id.vn](https://lmh.id.vn)**
-- Hệ thống chạy always-on trên **AWS ECS Fargate (`ap-southeast-1`)** qua ALB HTTPS.
-- Hỗ trợ đầy đủ luồng Khách hàng, Chủ quán (`/merchant`), Quản trị viên (`/admin`), Thanh toán VNPay Sandbox & COD, Trợ lý AI FoodFast và theo dõi đơn hàng thời gian thực.
-
----
-
-### Cách 2: Chạy nhanh toàn bộ hệ thống cục bộ bằng Docker Compose *(Khuyến nghị — 1 lệnh, không cần `.env`)*
+### Cách 1: Chạy nhanh toàn bộ hệ thống cục bộ bằng Docker Compose *(Khuyến nghị)*
 
 **Yêu cầu môi trường:**
-- Chỉ cần [Docker Desktop](https://www.docker.com/products/docker-desktop/) *(không cần cài Node.js hay tạo tài khoản MongoDB Atlas trên máy)*.
+- Chỉ cần [Docker Desktop](https://www.docker.com/products/docker-desktop/) *(không cần cài Node.js trên máy)*.
 
 **Chạy ngay với 1 lệnh duy nhất:**
 ```bash
 docker compose up --build -d
 ```
-- Mặc định khi không có file `.env`, Docker Compose tự khởi động **10 container**: **MongoDB 7 cục bộ** (vẫn tách 5 DB độc lập `auth_db`..`delivery_db`), **Redis**, **RabbitMQ**, **5 Microservices**, **Frontend** (tự build bên trong Docker) và **Nginx API Gateway**.
-- *(Tùy chọn)* Nếu muốn dùng MongoDB Atlas hoặc bật tích hợp bên thứ ba (VNPay Sandbox, Gmail OTP, Google OAuth, Cloudinary, Gemini AI), chỉ cần tạo `.env` từ mẫu rồi chạy lại:
-  ```bash
-  # Windows PowerShell
-  Copy-Item .env.example .env
-  # macOS / Linux
-  cp .env.example .env
-  ```
+- **Nếu trong gói nộp bài đã có sẵn file `.env`:** Docker Compose tự động nạp đầy đủ cấu hình (MongoDB Atlas, VNPay Sandbox, Email OTP, Google OAuth, Cloudinary, Trợ lý AI Gemini...) và khởi chạy toàn bộ hệ thống ngay lập tức.
+- **Nếu tải từ GitHub (chưa có `.env`):** Docker Compose tự khởi động **MongoDB 7 cục bộ** (5 DB độc lập `auth_db`..`delivery_db`), Redis, RabbitMQ, 5 Microservices, Frontend và Nginx Gateway để chạy toàn bộ luồng cốt lõi; có thể tạo `.env` từ `.env.example` khi cần bật thêm các tích hợp bên thứ ba.
 
 **Kiểm tra & Truy cập sau khi khởi động (~30–60 giây):**
 - **Ứng dụng FoodFast (qua Nginx API Gateway):** [http://localhost:8080](http://localhost:8080)
@@ -85,6 +64,12 @@ docker compose logs -f
 # Dừng và gỡ container
 docker compose down
 ```
+
+---
+
+### Cách 2: Trải nghiệm trên môi trường AWS Production *(khi mở demo/bảo vệ)*
+- Địa chỉ triển khai: **[https://lmh.id.vn](https://lmh.id.vn)** *(AWS ECS Fargate — Region `ap-southeast-1`)*.
+- *Lưu ý:* Để tiết kiệm chi phí hạ tầng AWS ngoài giờ bảo vệ, cụm ECS có thể được tạm dừng khi không demo; vui lòng sử dụng **Cách 1 (Docker Compose)** để kiểm thử cục bộ bất cứ lúc nào.
 
 ---
 
